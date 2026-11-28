@@ -1,4 +1,4 @@
-﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Pester 5. Sandbox review window (src/SecurityReview/app/QuarantineReview.ps1). The script runs UI code at top level,
 # so it is never dot-sourced here: only its function definitions are extracted with the parser and defined.
 
@@ -391,7 +391,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
                 }
             } finally { Pop-Location }
         }
-        $script:ReviewStates = 'empty', 'password', 'analysing', 'result', 'decision-recorded', 'result-findings', 'result-attachments'
+        $script:ReviewStates = 'empty', 'password', 'analysing', 'result', 'decision-recorded', 'result-findings', 'result-attachments', 'result-explanation'
         function Invoke-ReviewShots([string]$dir) {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:ReviewPath, '-Screenshot', $dir, '-ScreenshotResult', $script:ResultJson)
@@ -422,6 +422,49 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         try { $r = Invoke-ReviewShots $dir } finally { Remove-Item Env:\QRA_UI_FALLBACK -ErrorAction SilentlyContinue }
         $r.Exit | Should -Be 0 -Because $r.Output
         foreach ($s in $script:ReviewStates) { Test-Path -LiteralPath (Join-Path $dir "review-$s.png") | Should -BeTrue -Because $s }
+    }
+
+    It 'opens the first additional High observation and copies exactly the explanation in the saved report' {
+        if (-not $script:HavePython) { Set-ItResult -Skipped -Because 'python is not on PATH'; return }
+        $app = Join-Path $TestDrive 'explain-app'
+        Copy-Item -LiteralPath (Split-Path -Parent $script:ReviewPath) -Destination $app -Recurse
+        $copy = Join-Path $app 'QuarantineReview.ps1'
+        $source = [IO.File]::ReadAllText($copy)
+        # Substitute the clipboard sink only. The real WinForms button and its click handler still run.
+        $source = $source.Replace('[Windows.Forms.Clipboard]::SetText($explainText.Text)', '$script:CapturedCopy = $explainText.Text')
+        $probe = @'
+        $notice = $decPanel.Controls | Where-Object AccessibleName -eq 'Additional high-severity attachment observations'
+        $jump = $decPanel.Controls | Where-Object AccessibleName -eq 'Open first high-severity attachment observation'
+        if ($notice.Text -ne 'Explain this attachment found 1 high-severity observations that this recommendation does not use yet. Review them before releasing.') { throw 'Unexpected Decision notice' }
+        $tabs.SelectedTab = $tDecision
+        $jump.PerformClick()
+        if ($tabs.SelectedTab -ne $tFindings -or -not $script:ExplainOpen) { throw 'Observation button did not open the Evidence panel' }
+        if ($explainText.Text -notmatch '\[High\] LNK_ENCODED_COMMAND') { throw 'Observation evidence missing from the panel' }
+        $bExplainCopy.PerformClick()
+        if ($script:CapturedCopy -cne $explainText.Text) { throw 'Copy changed the shown panel text' }
+        [IO.File]::WriteAllText((Join-Path $Screenshot 'copied.txt'), $script:CapturedCopy)
+        $bExplainClose.PerformClick()
+        if ($tabs.SelectedTab -ne $tDecision) { throw 'Close did not return to Decision' }
+        [void]$form.Close()
+        exit 0
+'@
+        $source = $source.Replace("        Save-ShotImage 'result'", $probe)
+        [IO.File]::WriteAllText($copy, $source, [Text.UTF8Encoding]::new($true))
+        $json = Join-Path $TestDrive 'explain-result.json'
+        $report = Join-Path $TestDrive 'explain-report.txt'
+        $dir = Join-Path $TestDrive 'explain-probe'
+        Push-Location $script:Repo
+        try {
+            & python -B tests/make_samples.py --explain-lnk --out $TestDrive
+            $LASTEXITCODE | Should -Be 0
+            'Sample-Pass-123' | & python -I -B -X utf8 src/SecurityReview/app/inspect_eml.py --input (Join-Path $TestDrive 'explain-lnk.zip') --password-stdin --json-out $json --text-out $report
+            $LASTEXITCODE | Should -Be 0
+        } finally { Pop-Location }
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
+        $copied = [IO.File]::ReadAllText((Join-Path $dir 'copied.txt'))
+        $saved = [IO.File]::ReadAllText($report)
+        $saved.Contains($copied) | Should -BeTrue
     }
 }
 

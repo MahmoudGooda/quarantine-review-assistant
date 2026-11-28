@@ -205,19 +205,71 @@ class Explanation:
                                                item.get('part', ''), item.get('offset', -1), item['evidence']))
         summary = [{'sentence': row['sentence'], 'indicator_id': row['id'], 'where': row['where'],
                     'evidence': row['evidence']} for row in self.indicators[:4]]
-        if not any(severity[row['severity'].lower()] >= severity['medium'] for row in self.indicators):
+        no_strong = not any(severity[row['severity'].lower()] >= severity['medium'] for row in self.indicators)
+        if no_strong:
             summary.insert(0, {'sentence': NO_STRONG, 'where': self.where,
                                'evidence': 'No High or Medium observations in the recorded inspection'})
         coverage = self.coverage
-        summary = summary[:4] + [{'sentence': coverage['reason'], 'where': self.where, 'evidence': coverage['evidence']}]
+        summary = summary[:3 if no_strong else 4] + [{'sentence': coverage['reason'], 'where': self.where, 'evidence': coverage['evidence']}]
         if coverage['status'] != 'Parsed':
             self.limit(SUBMISSIONS, coverage['evidence'])
         if not self.limitations:
             self.limit('QRA inspected static structure and did not determine behavior when opened.', 'Static inspection')
-        return {'explain_schema': 1, 'identity': self.identity, 'coverage': coverage, 'indicators': self.indicators,
-                'summary': summary, 'limitations': self.limitations, 'children': self.children,
-                'new_high_count': sum(row['severity'] == 'High' and row['id'] not in self.legacy_ids
-                                      for row in self.indicators)}
+        new_high = [row['id'] for row in self.indicators if row['severity'] == 'High' and row['id'] not in self.legacy_ids]
+        result = {'explain_schema': 1, 'identity': self.identity, 'coverage': coverage, 'indicators': self.indicators,
+                  'summary': summary, 'limitations': self.limitations, 'children': self.children,
+                  'new_high_count': len(new_high), 'first_new_high': new_high[0] if new_high else None}
+        result['text'] = render_explanation(result)
+        return result
+
+
+def render_explanation(explain):
+    identity = explain['identity']
+    coverage = explain['coverage']
+    lines = [f"Detected type · {identity['detected_type']}",
+             f"Coverage · {coverage['status']} · {coverage['reason']}", '', 'Summary']
+
+    def add_evidence(row):
+        where = row['where']
+        if 'part' in row:
+            where += f" > {row['part']}"
+        if 'stream_offset' in row:
+            where += f" · decoded stream at byte {row['stream_offset']}"
+        if 'offset' in row:
+            where += f" · byte {row['offset']}"
+        lines.extend([f"  Evidence · {row['evidence']}", f'  Where · {where}'])
+
+    for row in explain['summary']:
+        lines.append(row['sentence'])
+        add_evidence(row)
+    size = identity['size']
+    mismatch = {True: 'Yes', False: 'No', None: 'Undetermined'}[identity['mismatch']]
+    lines.extend(['', 'Identity', identity['name'], f"Where · {coverage['where']}",
+                  f"Declared extension · {identity['declared_extension'] or 'Unavailable'}",
+                  f"Size · {f'{size:,} bytes' if size is not None else 'Unavailable'}",
+                  f"SHA-256 · {identity['sha256'] or 'Unavailable'}", f'Type mismatch · {mismatch}'])
+    if explain['indicators']:
+        lines.extend(['', 'Indicators'])
+        for row in explain['indicators']:
+            attack = f" · ATT&CK {row['attack']}" if row['attack'] else ''
+            lines.append(f"[{row['severity']}] {row['id']}{attack} · {row['sentence']}")
+            add_evidence(row)
+    lines.extend(['', 'Limitations'])
+    for row in explain['limitations']:
+        lines.append(row['sentence'])
+        add_evidence(row)
+    return '\n'.join(lines)
+
+
+def explanations(result):
+    def descend(explain):
+        yield explain
+        for child in explain['children']:
+            yield from descend(child['explain'])
+
+    for node, _ in nodes(result):
+        if node.get('explain'):
+            yield from descend(node['explain'])
 
 
 def in_bounds(data, offset, size):

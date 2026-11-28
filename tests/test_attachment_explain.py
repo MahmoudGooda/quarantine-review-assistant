@@ -127,3 +127,25 @@ def test_truncated_binary_attachment_reports_partial_coverage(tmp_path, name, or
     assert process.returncode in (0, 3), process.stderr
     for node in json.loads(output.read_bytes())['messages'][0]['children']:
         assert node['explain']['coverage']['status'] in {'Partially parsed', 'Not parsed'}
+
+
+def test_lnk_notice_and_panel_text_are_in_the_saved_report(tmp_path):
+    from make_samples import explain_lnk
+
+    path = write_message(tmp_path, [('shortcut.lnk', explain_lnk()), ('inventory.bin', b'\0\x01\x02')])
+    output = tmp_path / 'report.json'
+    report_path = tmp_path / 'report.txt'
+    process = run_cli(path, '', output, '--password-stdin', '--text-out', str(report_path))
+    assert process.returncode == 0, process.stderr
+    report = json.loads(output.read_bytes())
+    saved = report_path.read_text(encoding='utf-8')
+    notice = ('Explain this attachment found 1 high-severity observations that this recommendation does not use yet. '
+              'Review them before releasing.')
+    assert saved.count(notice) == 1
+    assert notice not in json.dumps(report['decision'])
+    for node in report['messages'][0]['children']:
+        block = node['explain']['text']
+        assert saved.count(block) == 1
+        assert node['explain']['identity']['name'] in block
+        assert '\nLimitations\n' in block
+    assert '[High] LNK_ENCODED_COMMAND' in report['messages'][0]['children'][0]['explain']['text']

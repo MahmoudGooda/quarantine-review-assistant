@@ -2582,6 +2582,8 @@ def render_text(r: dict) -> str:
     if c:
         w(f"Container      : {c.get('kind', '')}  entries={c.get('entries', '-')}  encryption={c.get('encryption', '-')}  messages={c.get('messages', '-')}")
     d = r.get('decision') or {}
+    explanations = list(attachment_explain.explanations(r))
+    new_high = sum(explain['new_high_count'] for explain in explanations)
     if d:
         dots = {'red': 'X', 'amber': '!', 'green': 'OK', 'blue': 'i', 'grey': '-'}
         w('')
@@ -2594,6 +2596,10 @@ def render_text(r: dict) -> str:
             w(f"  Microsoft: {d['microsoft_note']}")
         w('#' * 78)
         w('')
+        if new_high:
+            w(f'Explain this attachment found {new_high} high-severity observations that this recommendation does not use yet. '
+              'Review them before releasing.')
+            w('')
         w('SCORECARD')
         for sc in d.get('scorecard', []):
             w(f"  [{dots.get(sc['status'], '?'):>2}] {sc['question']:<44} {sc['answer']}")
@@ -2702,6 +2708,13 @@ def render_text(r: dict) -> str:
                 w('      | ' + line[:150])
     if r.get('other'):
         tree(r['other'])
+    if explanations:
+        w('')
+        w('ATTACHMENT EXPLANATIONS')
+        w('-' * 78)
+        for explain in explanations:
+            w(explain['text'])
+            w('')
     if r.get('urls'):
         w('')
         w('LINKS (defanged)')

@@ -338,6 +338,14 @@ def explain_binary_fixtures():
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', default=str(Path(__file__).parent / '.samples'))
+    ap.add_argument('--explain-lnk', action='store_true', help='Generate one synthetic shortcut review for WinForms tests.')
     args = ap.parse_args()
+    if args.explain_lnk:
+        out_dir = Path(args.out)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        mail = build_eml('Synthetic shortcut review', 'This message is a synthetic demonstration.',
+                         attachments=[('review-shortcut.lnk', 'application', 'octet-stream', explain_lnk())])
+        (out_dir / 'explain-lnk.zip').write_bytes(package(mail, 'zipcrypto'))
+        raise SystemExit(0)
     made = build_all(Path(args.out))
     print(json.dumps({k: {**v, 'path': str(v['path'])} for k, v in made.items()}, indent=2))

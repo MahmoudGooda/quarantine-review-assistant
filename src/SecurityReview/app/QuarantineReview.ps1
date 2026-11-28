@@ -348,6 +348,45 @@ $findDetail.Dock = 'Bottom'; $findDetail.Height = 104; $findDetail.Font = New-Fo
 $findDetail.Text = 'Select a finding to see its full location and details.'
 $tFindings.Controls.Add($lvFindings); $tFindings.Controls.Add($findDetail)
 
+$explainToolbar = New-Object System.Windows.Forms.TableLayoutPanel
+$explainToolbar.Dock = 'Top'; $explainToolbar.AutoSize = $true; $explainToolbar.ColumnCount = 2
+[void]$explainToolbar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent', 100)))
+[void]$explainToolbar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('AutoSize')))
+$explainSelector = New-Object System.Windows.Forms.ComboBox
+$explainSelector.Dock = 'Fill'; $explainSelector.DropDownStyle = 'DropDownList'; $explainSelector.DisplayMember = 'Label'
+$explainSelector.Anchor = 'Left,Right'; $explainSelector.TabIndex = 0; $explainSelector.Enabled = $false
+$bExplain = New-QraButton 'Explain this attachment' 'Secondary'
+$bExplain.Size = New-Object Drawing.Size(190, 34); $bExplain.TabIndex = 1; $bExplain.Enabled = $false
+$explainToolbar.Controls.Add($explainSelector, 0, 0); $explainToolbar.Controls.Add($bExplain, 1, 0)
+
+$explainPanel = New-Object System.Windows.Forms.Panel
+$explainPanel.Dock = 'Fill'; $explainPanel.Visible = $false; $explainPanel.TabIndex = 2
+$explainText = New-ReadOnlyText $false
+$explainText.BorderStyle = 'FixedSingle'; $explainText.TabIndex = 0; $explainText.ForeColor = $C.Text
+$explainFooter = New-Object System.Windows.Forms.FlowLayoutPanel
+$explainFooter.Dock = 'Bottom'; $explainFooter.AutoSize = $true; $explainFooter.WrapContents = $true; $explainFooter.TabIndex = 1
+$bExplainCopy = New-QraButton 'Copy (Sandbox only)' 'Secondary'
+$bExplainCopy.Size = New-Object Drawing.Size(175, 34); $bExplainCopy.TabIndex = 0
+$bExplainClose = New-QraButton 'Close' 'Secondary'
+$bExplainClose.Size = New-Object Drawing.Size(90, 34); $bExplainClose.TabIndex = 1
+$explainHint = New-Object System.Windows.Forms.Label
+$explainHint.AutoSize = $true; $explainHint.Dock = 'Bottom'; $explainHint.ForeColor = $C.TextMuted
+$explainHint.Text = 'Ctrl+S saves the report to the host Reports folder when report export is enabled.'
+$explainCopyStatus = New-Object System.Windows.Forms.Label
+$explainCopyStatus.AutoSize = $true; $explainCopyStatus.ForeColor = $C.Text; $explainCopyStatus.Anchor = 'Left'
+$explainFooter.Controls.AddRange(@($bExplainCopy, $bExplainClose, $explainCopyStatus))
+$explainPanel.Controls.AddRange(@($explainText, $explainFooter, $explainHint))
+$tFindings.Controls.Add($explainPanel); $tFindings.Controls.Add($explainToolbar)
+$explainToolbar.TabIndex = 0; $lvFindings.TabIndex = 1; $findDetail.TabIndex = 2
+$script:ExplainOpen = $false; $script:ExplainReturnFocus = $null; $script:FirstNewHigh = $null
+
+Set-Access $explainToolbar 'Attachment explanation controls'
+Set-Access $explainSelector 'Attachments' 'Select an attachment and press Enter to see its explanation.'
+Set-Access $bExplain 'Explain this attachment'; Set-Access $explainPanel 'Attachment explanation panel'
+Set-Access $explainText 'Attachment explanation text'; Set-Access $explainFooter 'Explanation actions'
+Set-Access $bExplainCopy 'Copy (Sandbox only)'; Set-Access $bExplainClose 'Close attachment explanation'
+Set-Access $explainHint 'Saving an explanation'; Set-Access $explainCopyStatus 'Copy status'
+
 $tAttach = New-Tab 'Attachments'
 $attSplit = New-Object System.Windows.Forms.SplitContainer
 $attSplit.Dock = 'Fill'
@@ -841,6 +880,18 @@ function Show-Decision($r) {
     $cardFlow.Controls.AddRange(@($t1, $t2, $t3, $t4))
     if ($d.microsoft_note) { $cardFlow.Controls.Add((New-WrapLabel ("Microsoft: " + [string]$d.microsoft_note) 9.5 'Bold' $onBack)) }
     $card.Controls.Add($cardFlow)
+
+    if ($script:FirstNewHigh) {
+        $newHigh = 0
+        foreach ($item in $explainSelector.Items) { $newHigh += [int]$item.Node.explain.new_high_count }
+        $notice = New-WrapLabel "Explain this attachment found $newHigh high-severity observations that this recommendation does not use yet. Review them before releasing." 9.5 'Regular' $C.Text
+        Set-Access $notice 'Additional high-severity attachment observations'
+        $jump = New-QraButton 'Open first observation' 'Secondary'
+        $jump.Size = New-Object Drawing.Size((S 195), (S 34))
+        Set-Access $jump 'Open first high-severity attachment observation'
+        $jump.Add_Click({ param($sender, $eventArgs) Open-AttachmentExplanation $script:FirstNewHigh $sender -FirstHigh })
+        $decPanel.Controls.AddRange(@($notice, $jump))
+    }
     [void]$decPanel.Controls.Add($card)
 
     # --- scorecard
@@ -1179,6 +1230,7 @@ function Clear-Results {
     $decision.Text = $script:DecisionDefault; $decision.ForeColor = $C.TextMuted
     foreach ($lv in @($lvSummary, $lvFindings, $lvLinks, $lvHeaders)) { $lv.Items.Clear() }
     $tree.Nodes.Clear(); $nodeDetails.Text = ''; $bodyText.Text = ''; $rawText.Text = ''; $findDetail.Text = 'Select a finding to see its full location and details.'
+    if ($explainSelector) { Set-ExplanationChoices $null }
     Set-VerdictColor $C.Surface
     $vLevel.Text = 'No analysis yet'; $vLevel.ForeColor = $C.TextMuted
     $vHead.Text = 'Select a package on the left and click Analyze.'; $vHead.ForeColor = $C.TextMuted
@@ -1229,10 +1281,11 @@ function Get-NodeText($n) {
     return $label
 }
 
-function Add-TreeNode($parentCollection, $n) {
+function Add-TreeNode($parentCollection, $n, [switch]$FoundByExplain) {
     $where = [string]$n.where
     $worst = if ($where) { Get-WorstSeverity $where $true } else { $null }
-    $tn = New-Object System.Windows.Forms.TreeNode((Get-NodeText $n))
+    $label = if ($FoundByExplain) { [string]$n.explain.identity.name + ' (found by Explain)' } else { Get-NodeText $n }
+    $tn = New-Object System.Windows.Forms.TreeNode($label)
     $tn.Tag = $n
     if ($worst) {
         $tn.ForeColor = $Sev[$worst].Fore
@@ -1240,8 +1293,79 @@ function Add-TreeNode($parentCollection, $n) {
     }
     if ($n.note) { $tn.ToolTipText = [string]$n.note }
     [void]$parentCollection.Add($tn)
-    foreach ($ch in @($n.children)) { if ($ch) { [void](Add-TreeNode $tn.Nodes $ch) } }
+    foreach ($ch in @($n.children)) { if ($ch) { [void](Add-TreeNode $tn.Nodes $ch -FoundByExplain:$FoundByExplain) } }
+    foreach ($ch in @($n.explain.children)) { if ($ch) { [void](Add-TreeNode $tn.Nodes $ch -FoundByExplain) } }
     return $tn
+}
+
+function Get-ExplanationChoices($node, [switch]$FoundByExplain) {
+    if (-not $node) { return }
+    if ($node.explain) {
+        $label = [string]$node.explain.coverage.where
+        if ($FoundByExplain) { $label += ' (found by Explain)' }
+        [pscustomobject]@{ Label = $label; Node = $node }
+    }
+    foreach ($child in @($node.children)) { Get-ExplanationChoices $child -FoundByExplain:$FoundByExplain }
+    foreach ($child in @($node.explain.children)) { Get-ExplanationChoices $child -FoundByExplain }
+}
+
+function Set-ExplanationChoices($report) {
+    Close-AttachmentExplanation -SkipFocus
+    $script:FirstNewHigh = $null
+    $explainSelector.BeginUpdate()
+    try {
+        $explainSelector.Items.Clear()
+        $roots = @($report.messages) + @($report.other)
+        foreach ($root in $roots) {
+            foreach ($item in @(Get-ExplanationChoices $root)) {
+                [void]$explainSelector.Items.Add($item)
+                if (-not $script:FirstNewHigh -and $item.Node.explain.new_high_count) { $script:FirstNewHigh = $item }
+            }
+        }
+        $explainSelector.Enabled = $explainSelector.Items.Count -gt 0
+        if ($explainSelector.Enabled) { $explainSelector.SelectedIndex = 0 }
+        $bExplain.Enabled = $explainSelector.Enabled
+    } finally { $explainSelector.EndUpdate() }
+}
+
+function ConvertTo-ExplanationDisplayText($explain) {
+    return ([string]$explain.text -replace '\r?\n', "`r`n")
+}
+
+function Open-AttachmentExplanation($item, $origin, [switch]$FirstHigh) {
+    if (-not $item) { return }
+    if (-not $script:ExplainOpen) { $script:ExplainReturnFocus = $origin }
+    $script:ExplainOpen = $true
+    $tabs.SelectedTab = $tFindings
+    if ($explainSelector.SelectedItem -ne $item) { $explainSelector.SelectedItem = $item }
+    $lvFindings.Visible = $false; $findDetail.Visible = $false; $explainPanel.Visible = $true
+    $explainText.Text = ConvertTo-ExplanationDisplayText $item.Node.explain
+    $explainCopyStatus.Text = ''
+    $start = 0
+    if ($FirstHigh) {
+        $start = [Math]::Max(0, $explainText.Text.IndexOf('[High] ' + $item.Node.explain.first_new_high, [StringComparison]::Ordinal))
+    }
+    [void]$explainText.Focus()
+    $explainText.Select($start, 0); $explainText.ScrollToCaret()
+}
+
+function Close-AttachmentExplanation([switch]$SkipFocus) {
+    $script:ExplainOpen = $false
+    $explainPanel.Visible = $false; $lvFindings.Visible = $true; $findDetail.Visible = $true
+    $explainText.Clear(); $explainCopyStatus.Text = ''
+    $origin = $script:ExplainReturnFocus; $script:ExplainReturnFocus = $null
+    if (-not $SkipFocus -and $origin) {
+        if ($origin -is [Windows.Forms.TreeView]) { $tabs.SelectedTab = $tAttach }
+        if ($origin.Parent -eq $decPanel) { $tabs.SelectedTab = $tDecision }
+        if ($origin.CanFocus) { [void]$origin.Focus() } elseif ($bExplain.CanFocus) { [void]$bExplain.Focus() }
+    }
+}
+
+function Get-ExplanationChoice($node, [string]$where) {
+    foreach ($item in $explainSelector.Items) {
+        if ($node -and [object]::ReferenceEquals($item.Node, $node)) { return $item }
+        if (-not $node -and $where -and [string]$item.Node.where -ceq $where) { return $item }
+    }
 }
 
 function Show-NodeDetails($n) {
@@ -1293,6 +1417,7 @@ function Show-Result($r) {
         return
     }
     $script:Result = $r
+    Set-ExplanationChoices $r
     $asm = $r.assessment
     $lvl = [string]$asm.level
     $dd = $r.decision
@@ -1768,7 +1893,38 @@ $bBrowse.Add_Click({
     if ($dlg.ShowDialog() -eq 'OK') { Refresh-Files $dlg.FileName }
 })
 $tree.Add_AfterSelect({ param($s, $e) Show-NodeDetails $e.Node.Tag })
+$tree.Add_NodeMouseDoubleClick({ param($s, $e) Open-AttachmentExplanation (Get-ExplanationChoice $e.Node.Tag) $s })
+$tree.Add_KeyDown({ param($s, $e)
+    if ($e.KeyCode -ne 'Enter' -or -not $s.SelectedNode) { return }
+    $item = Get-ExplanationChoice $s.SelectedNode.Tag
+    if ($item) { $e.SuppressKeyPress = $true; Open-AttachmentExplanation $item $s }
+})
 $lvFindings.Add_SelectedIndexChanged({ Show-FindingDetail })
+$lvFindings.Add_DoubleClick({ param($s, $e)
+    if ($s.SelectedItems.Count) { Open-AttachmentExplanation (Get-ExplanationChoice $null $s.SelectedItems[0].Tag.where) $s }
+})
+$lvFindings.Add_KeyDown({ param($s, $e)
+    if ($e.KeyCode -ne 'Enter' -or -not $s.SelectedItems.Count) { return }
+    $item = Get-ExplanationChoice $null $s.SelectedItems[0].Tag.where
+    if ($item) { $e.SuppressKeyPress = $true; Open-AttachmentExplanation $item $s }
+})
+$bExplain.Add_Click({ param($s, $e) Open-AttachmentExplanation $explainSelector.SelectedItem $s })
+$explainSelector.Add_DoubleClick({ param($s, $e) Open-AttachmentExplanation $s.SelectedItem $s })
+$explainSelector.Add_KeyDown({ param($s, $e)
+    if ($e.KeyCode -eq 'Enter' -and -not $s.DroppedDown -and $s.SelectedItem) {
+        $e.SuppressKeyPress = $true; Open-AttachmentExplanation $s.SelectedItem $s
+    }
+})
+$explainSelector.Add_SelectionChangeCommitted({ param($s, $e)
+    if ($script:ExplainOpen) { Open-AttachmentExplanation $s.SelectedItem $s }
+})
+$bExplainClose.Add_Click({ Close-AttachmentExplanation })
+$bExplainCopy.Add_Click({
+    try {
+        [Windows.Forms.Clipboard]::SetText($explainText.Text)
+        $explainCopyStatus.Text = 'Copied'
+    } catch { $explainCopyStatus.Text = 'Clipboard busy. Try again.' }
+})
 Enable-RowTips $lvFindings
 Enable-RowTips $lvLinks
 $bClear.Add_Click({ Clear-Results; $attPwd.Clear(); $pwdBox.Clear(); $status.Text = ''; Refresh-Files $null })
@@ -1932,6 +2088,11 @@ if ($Screenshot) {
         Save-ShotImage 'decision-recorded'
         $tabs.SelectedTab = $tFindings
         Save-ShotImage 'result-findings'
+        if ($explainSelector.Items.Count) {
+            Open-AttachmentExplanation $explainSelector.SelectedItem $bExplain
+            Save-ShotImage 'result-explanation'
+            Close-AttachmentExplanation -SkipFocus
+        }
         $tabs.SelectedTab = $tAttach
         [System.Windows.Forms.Application]::DoEvents()
         Save-ShotImage 'result-attachments'
