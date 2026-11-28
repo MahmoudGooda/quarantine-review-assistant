@@ -3,8 +3,10 @@ import hashlib
 import json
 import runpy
 
+import pytest
+
 from check_stdlib import violations
-from make_samples import build_eml
+from make_samples import build_eml, explain_binary_fixtures
 from test_analyzer import ANALYZER, run_cli
 
 
@@ -70,3 +72,58 @@ def test_deadline_returns_partial_coverage_without_changing_legacy_result(tmp_pa
     for node in expired['messages'][0]['children']:
         assert node['explain']['coverage']['status'] == 'Partially parsed'
         assert node['explain']['coverage']['reason'] == 'Time budget reached'
+
+
+@pytest.mark.parametrize(('name', 'expected'), [
+    ('header.exe', {'PE_HEADER', 'PE_SECTION', 'PE_CLAIMED_TIMESTAMP', 'PE_IMPORT_DOWNLOAD', 'PE_IMPORT_PROCESS_EXECUTION'}),
+    ('invoice.pdf', {'TYPE_MISMATCH', 'PE_HEADER'}),
+    ('managed.exe', {'PE_DOTNET'}),
+    ('shortcut.lnk', {'LNK_TARGET', 'LNK_ARGUMENTS', 'LNK_WORKING_DIRECTORY', 'LNK_ICON_LOCATION', 'LNK_LOLBIN', 'LNK_ENCODED_COMMAND'}),
+    ('legacy.doc', {'OLE_DIRECTORY_ENTRY', 'OLE_MACRO_STORAGE'}),
+    ('template.docm', {'MACROS', 'MACRO_CT', 'REMOTE_TEMPLATE', 'OOXML_EXTERNAL_REL', 'OOXML_DOCTYPE'}),
+    ('plain.pdf', {'PDF_AUTO_JS', 'PDF_OBFUSCATED', 'PDF_KEYWORD_COUNTS', 'PDF_URI'}),
+    ('stream.pdf', {'PDF_AUTO_JS', 'PDF_OBFUSCATED', 'PDF_KEYWORD_COUNTS', 'PDF_URI', 'PDF_FLATE_STREAM'}),
+])
+def test_binary_parser_indicators_through_isolated_cli(tmp_path, name, expected):
+    data = dict(explain_binary_fixtures())[name]
+    path = write_message(tmp_path, [(name, data)])
+    output = tmp_path / 'report.json'
+    process = run_cli(path, '', output, '--password-stdin')
+    assert process.returncode in (0, 3), process.stderr
+    report = json.loads(output.read_bytes())
+    explain = report['messages'][0]['children'][0]['explain']
+    by_id = {row['id']: row for row in explain['indicators']}
+    assert expected <= by_id.keys()
+    for code in expected:
+        row = by_id[code]
+        assert row['where'].startswith('Message 1 > "')
+        assert row['evidence'] and row['sentence']
+    if name == 'invoice.pdf':
+        assert explain['identity']['mismatch'] is True
+    if name == 'shortcut.lnk':
+        assert by_id['LNK_ENCODED_COMMAND']['severity'] == 'High'
+        assert explain['new_high_count'] == 1
+        assert 'LNK_ENCODED_COMMAND' not in {row['code'] for row in report['findings']}
+    if name.endswith('.pdf') and name != 'invoice.pdf':
+        assert 'hxxps://docs[.]example/review' in by_id['PDF_URI']['evidence']
+        assert by_id['PDF_URI']['offset'] >= 0
+    if name == 'managed.exe':
+        assert any('does not decompile' in row['sentence'] for row in explain['limitations'])
+    if name == 'legacy.doc':
+        assert any('Macro source code is not decompressed' in row['sentence'] for row in explain['limitations'])
+    if name == 'template.docm':
+        assert explain['coverage']['status'] == 'Partially parsed'
+        assert by_id['OOXML_DOCTYPE']['part'] == '"word/settings[.]xml"'
+
+
+@pytest.mark.parametrize(('name', 'original'), explain_binary_fixtures(), ids=lambda value: value if isinstance(value, str) else None)
+def test_truncated_binary_attachment_reports_partial_coverage(tmp_path, name, original):
+    cut_at = [1, len(original) // 2]
+    # Mutate the signature, leaving the rest of the structure present.
+    samples = [original[:size] for size in cut_at] + [bytes((original[0] ^ 0xff,)) + original[1:]]
+    path = write_message(tmp_path, [(name, data) for data in samples])
+    output = tmp_path / 'report.json'
+    process = run_cli(path, '', output, '--password-stdin')
+    assert process.returncode in (0, 3), process.stderr
+    for node in json.loads(output.read_bytes())['messages'][0]['children']:
+        assert node['explain']['coverage']['status'] in {'Partially parsed', 'Not parsed'}

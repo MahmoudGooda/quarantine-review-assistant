@@ -1021,6 +1021,9 @@ def analyze_ooxml(rep: Report, node: dict, zf: zipfile.ZipFile, where: str, budg
     is_office = any(n == '[content_types].xml' for n in lower)
     if not is_office:
         return False
+    explain_state = rep.attachment_data.get(id(node))
+    if explain_state is not None:
+        explain_state.update(office_names=names, office_parts=[], office_gaps=[])
     node['tags'].append('Office Open XML document')
     if any(n.endswith('vbaproject.bin') for n in lower):
         rep.add('high', 'MACROS', 'Document contains VBA macros', 'vbaProject.bin present. Never enable editing/content.', where)
@@ -1037,13 +1040,19 @@ def analyze_ooxml(rep: Report, node: dict, zf: zipfile.ZipFile, where: str, budg
         if info.is_dir():
             continue
         if not n.endswith(('.rels', '.xml')):
+            if explain_state is not None:
+                explain_state['office_gaps'].append((info.filename, 'Binary package part'))
             rep.fail(f'{where} > {info.filename}: Office component was not inspected.')
             continue
         try:
             content, _ = read_zip_entry(zf, info, budget, limit=4 * 1024 * 1024)
         except ReviewError as exc:
+            if explain_state is not None:
+                explain_state['office_gaps'].append((info.filename, str(exc)))
             rep.fail(f'{where} > {info.filename}: {exc}')
             continue
+        if explain_state is not None:
+            explain_state['office_parts'].append((info.filename, content))
         encoding = 'utf-16' if content.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
         try:
             txt = content.decode(encoding)

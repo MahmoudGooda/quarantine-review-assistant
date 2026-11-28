@@ -254,6 +254,87 @@ def build_all(out_dir: Path) -> dict[str, dict]:
     return result
 
 
+def explain_pe(*, clr=False):
+    """PE metadata with a non-executable section and no entry point or instructions."""
+    data = bytearray(1024)
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 60, 128)
+    data[128:132] = b'PE\0\0'
+    struct.pack_into('<HHIIIHH', data, 132, 0x14c, 1, 1767574800, 0, 0, 224, 0)
+    opt = 152
+    struct.pack_into('<H', data, opt, 0x10b)
+    struct.pack_into('<I', data, opt + 60, 512)
+    struct.pack_into('<H', data, opt + 68, 3)
+    struct.pack_into('<I', data, opt + 92, 16)
+    struct.pack_into('<II', data, opt + 96 + 8, 0x1000, 40)
+    section = opt + 224
+    data[section:section + 8] = b'.idata\0\0'
+    struct.pack_into('<IIII', data, section + 8, 512, 0x1000, 512, 512)
+    struct.pack_into('<I', data, section + 36, 0x40000040)
+    struct.pack_into('<5I', data, 512, 0x1040, 0, 0, 0x1050, 0x1040)
+    struct.pack_into('<3I', data, 576, 0x1060, 0x1080, 0)
+    data[592:604] = b'fixture.dll\0'
+    data[610:629] = b'URLDownloadToFileW\0'
+    data[642:657] = b'CreateProcessW\0'
+    if clr:
+        struct.pack_into('<II', data, opt + 96 + 14 * 8, 0x1100, 72)
+        struct.pack_into('<IHH', data, 768, 72, 2, 5)
+    return bytes(data)
+
+
+def explain_lnk():
+    # Relative target and Unicode StringData. The dummy argument decodes to no command.
+    header = bytearray(76)
+    header[:20] = bytes.fromhex('4c000000 0114020000000000c000000000000046')
+    struct.pack_into('<I', header, 20, 0xf8)
+    values = ('powershell.exe', r'C:\Synthetic', '-enc AA==', 'placeholder.ico')
+    return bytes(header) + b''.join(struct.pack('<H', len(s)) + s.encode('utf-16-le') for s in values) + bytes(4)
+
+
+def explain_ole():
+    header = bytearray(512)
+    header[:8] = bytes.fromhex('d0cf11e0a1b11ae1')
+    struct.pack_into('<5H', header, 24, 0x3e, 3, 0xfffe, 9, 6)
+    struct.pack_into('<9I', header, 40, 0, 1, 1, 0, 4096, 0xfffffffe, 0, 0xfffffffe, 0)
+    struct.pack_into('<109I', header, 76, 0, *([0xffffffff] * 108))
+    fat = struct.pack('<128I', 0xfffffffd, 0xfffffffe, *([0xffffffff] * 126))
+    directory = bytearray(512)
+    for slot, name, kind, child in ((0, 'Root Entry', 5, 1), (128, 'Macros', 2, 0xffffffff)):
+        label = (name + '\0').encode('utf-16-le')
+        directory[slot:slot + len(label)] = label
+        struct.pack_into('<HBBIII', directory, slot + 64, len(label), kind, 1, 0xffffffff, 0xffffffff, child)
+        struct.pack_into('<I', directory, slot + 116, 0xfffffffe)
+    return bytes(header) + fat + directory
+
+
+def explain_pdf(*, compressed=False):
+    fields = b'/OpenAction << /S /J#61vaScript /JS () >> /URI (https://docs.example/review)'
+    if compressed:
+        stream = zlib.compress(b'<< ' + fields + b' >>')
+        body = b'<< /Type /ObjStm /N 1 /First 0 /Filter /FlateDecode /Length %d >>\nstream\n' % len(stream)
+        body += stream + b'\nendstream'
+    else:
+        body = b'<< ' + fields + b' >>'
+    return b'%PDF-1.5\n1 0 obj\n' + body + b'\nendobj\n%%EOF\n'
+
+
+def explain_office():
+    return zipcrypto_free_zip([
+        ('[Content_Types].xml', b'<Types><Override ContentType="application/vnd.ms-word.document.macroEnabled.main+xml" /></Types>'),
+        ('word/vbaProject.bin', b'placeholder without VBA'),
+        ('word/_rels/settings.xml.rels', b'<Relationships><Relationship Type="synthetic/attachedTemplate" '
+         b'TargetMode="External" Target="https://template.invalid/review" /></Relationships>'),
+        ('word/settings.xml', b'<!DOCTYPE settings><settings/>'),
+    ])
+
+
+def explain_binary_fixtures():
+    pe = explain_pe()
+    return [('header.exe', pe), ('invoice.pdf', pe), ('managed.exe', explain_pe(clr=True)),
+            ('shortcut.lnk', explain_lnk()), ('legacy.doc', explain_ole()), ('template.docm', explain_office()),
+            ('plain.pdf', explain_pdf()), ('stream.pdf', explain_pdf(compressed=True))]
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', default=str(Path(__file__).parent / '.samples'))
