@@ -86,6 +86,32 @@ Describe 'Review window: source conventions' {
     }
 }
 
+Describe 'Review window: explanations for newly reached files' {
+    BeforeAll { Import-ReviewFunction 'Get-ExplanationChoices', 'Add-TreeNode', 'Get-NodeText', 'Get-WorstSeverity' }
+
+    It 'shows an Explain child in both the selector and attachment tree' {
+        $child = [pscustomobject]@{
+            name = 'one file'; kind = 'text'; where = ''
+            explain = [pscustomobject]@{ identity = @{ name = '"one file"' }; coverage = @{ where = 'Message 1 > "wrapper" > "one file"' } }
+        }
+        $parent = [pscustomobject]@{
+            name = 'wrapper'; kind = 'iso'; where = ''
+            explain = [pscustomobject]@{ coverage = @{ where = 'Message 1 > "wrapper"' }; children = @($child) }
+        }
+        $entries = @(Get-ExplanationChoices $parent)
+        $entries.Count | Should -Be 2
+        $entries[1].Label | Should -Be 'Message 1 > "wrapper" > "one file" (found by Explain)'
+        [object]::ReferenceEquals($entries[1].Node, $child) | Should -BeTrue
+        $view = New-Object Windows.Forms.TreeView
+        try {
+            $branch = Add-TreeNode $view.Nodes $parent
+            $branch.Nodes.Count | Should -Be 1
+            $branch.Nodes[0].Text | Should -Be '"one file" (found by Explain)'
+            [object]::ReferenceEquals($branch.Nodes[0].Tag, $child) | Should -BeTrue
+        } finally { $view.Dispose() }
+    }
+}
+
 Describe 'Review window: step state' {
     BeforeAll { Import-ReviewFunction 'Get-ReviewStepState' }
 

@@ -29,7 +29,7 @@ def samples() -> dict:
 
 def run_cli(package: Path, stdin: str, out_json: Path, *extra: str) -> subprocess.CompletedProcess:
     cmd = [sys.executable, '-I', '-B', '-X', 'utf8', str(ANALYZER), '--input', str(package), '--json-out', str(out_json), *extra]
-    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120)
+    return subprocess.run(cmd, input=stdin, capture_output=True, encoding='utf-8', timeout=120)
 
 
 def analyze(sample: dict, tmp_path: Path) -> tuple[subprocess.CompletedProcess, dict]:

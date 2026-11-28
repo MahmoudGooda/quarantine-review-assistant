@@ -348,6 +348,64 @@ def explain_script_fixtures():
     return [('markers.js', marker), ('wrapper.html', embedded), ('drawing.svg', svg), ('utf16.ps1', ps), ('unknown.bin', unknown)]
 
 
+def explain_iso(*, joliet=False, payload=None, filename='REVIEW.LNK'):
+    sector = 2048
+    image = bytearray(24 * sector)
+    contents = explain_lnk() if payload is None else payload
+
+    def dual(value, width):
+        return value.to_bytes(width, 'little') + value.to_bytes(width, 'big')
+
+    def record(block, size, flags, name):
+        data = bytearray(33 + len(name) + (len(name) % 2 == 0))
+        data[:2] = bytes((len(data), 0))
+        data[2:10] = dual(block, 4)
+        data[10:18] = dual(size, 4)
+        data[25] = flags
+        data[28:32] = dual(1, 2)
+        data[32] = len(name)
+        data[33:33 + len(name)] = name
+        return data
+
+    def directory(descriptor_block, directory_block, wide):
+        offset = descriptor_block * sector
+        image[offset:offset + 7] = bytes((2 if wide else 1,)) + b'CD001\x01'
+        image[offset + 80:offset + 88] = dual(len(image) // sector, 4)
+        image[offset + 128:offset + 132] = dual(sector, 2)
+        image[offset + 156:offset + 190] = record(directory_block, sector, 2, b'\0')
+        if wide:
+            image[offset + 88:offset + 91] = b'%/E'
+        label = 'Review Synthétique.lnk;1'.encode('utf-16-be') if wide else (filename + ';1').encode('ascii')
+        records = record(directory_block, sector, 2, b'\0') + record(directory_block, sector, 2, b'\x01')
+        records += record(22, len(contents), 0, label)
+        start = directory_block * sector
+        image[start:start + len(records)] = records
+
+    directory(16, 20, False)
+    if joliet:
+        directory(17, 21, True)
+    end = (18 if joliet else 17) * sector
+    image[end:end + 7] = b'\xffCD001\x01'
+    image[22 * sector:22 * sector + len(contents)] = contents
+    return bytes(image)
+
+
+def explain_udf():
+    data = bytearray(19 * 2048)
+    for sector, descriptor in enumerate((b'BEA01', b'NSR03', b'TEA01'), 16):
+        start = sector * 2048
+        data[start:start + 7] = b'\0' + descriptor + b'\x01'
+    return bytes(data)
+
+
+def explain_onenote():
+    header = bytearray(1024)
+    header[:16] = bytes.fromhex('e4525c7b8cd8a74daeb15378d02996d3')
+    payload = explain_lnk()
+    chunk = bytes.fromhex('e716e3bd65261145a4c48d4d0b7a9eac') + struct.pack('<QIQ', len(payload), 0, 0) + payload
+    return bytes(header) + chunk + bytes(-len(chunk) % 8) + bytes.fromhex('22a7fb71790f0b4abb13899256426b24')
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', default=str(Path(__file__).parent / '.samples'))

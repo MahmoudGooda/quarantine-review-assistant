@@ -16,7 +16,7 @@ import zlib
 NO_STRONG = 'No strong indicators found. This is not a safe verdict.'
 SUBMISSIONS = 'For deeper analysis, consider Submissions in the Microsoft Defender portal.'
 LNK_HEADER = bytes.fromhex('4c000000 0114020000000000c000000000000046')
-DOMAIN = re.compile(r'(?i)(?<![\w.\-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}(?![\w.\-])')
+DOMAIN = re.compile(r'(?i)(?<![\w.\-])(?:[^\W_](?:(?:[^\W_]|-){0,61}[^\W_])?\.)+(?!\d)[^\W_](?:[^\W_]|-){1,62}(?![\w.\-])')
 IPV4 = re.compile(r'(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])')
 IPV6 = re.compile(r'(?i)(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])')
 SCHEME = re.compile(r'(?i)\b(https?|ftp)(?=://)')
@@ -218,6 +218,7 @@ class Explanation:
         child = Explanation(node, where, name, self.passwords, self.deadline, self.legacy, self.budget, self.traversal)
         node['where'] = where
         try:
+            child.check()
             inspect_attachment(child, node, {'payload': data, 'depth': depth, 'nested': True, 'limits': [reason] if reason else []})
         except ExplanationLimit as exc:
             child.partial(str(exc), 'Nested attachment listed in the report')
@@ -389,7 +390,7 @@ def inspect_pe(ex, data):
     machine_label = PE_MACHINE.get(machine, f'0x{machine:04x}')
     subsystem_label = PE_SUBSYSTEM.get(subsystem, str(subsystem))
     ex.add('PE_HEADER', 'info', 'The PE header identifies a Windows executable format and its intended environment.',
-           f'Machine {machine_label}; subsystem {subsystem_label}', offset=pe)
+           f'Machine {machine_label} · subsystem {subsystem_label}', offset=pe)
     timestamp = datetime.fromtimestamp(claimed, timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
     ex.add('PE_CLAIMED_TIMESTAMP', 'info', 'The header gives a claimed compile time which can be changed.', timestamp, offset=pe + 8)
     sections = []
@@ -402,9 +403,9 @@ def inspect_pe(ex, data):
             raise InvalidStructure('A PE section extends beyond the file or overlaps its headers.')
         sections.append((rva, max(size, virtual_size), raw, size))
         scan = min(scan_left, size)
-        evidence = f'{ex.quote(name.rstrip(bytes(1)).decode("ascii", errors="replace"))}; {size} file bytes'
+        evidence = f'{ex.quote(name.rstrip(bytes(1)).decode("ascii", errors="replace"))} · {size} file bytes'
         if scan or not size:
-            evidence += f'; entropy {entropy(data[raw:raw + scan]):.2f} bits per byte across {scan} bytes'
+            evidence += f' · entropy {entropy(data[raw:raw + scan]):.2f} bits per byte across {scan} bytes'
         ex.add('PE_SECTION', 'info', 'A section table entry shows how the program file is organized.', evidence, offset=offset)
         if scan < size:
             ex.partial('Section entropy scan limit reached', f'{scan} of {size} bytes in a section', offset=offset)
@@ -1006,7 +1007,7 @@ def inspect_script(ex, text, depth, label):
             raise ExplanationLimit('Encoded block decode budget or size limit reached')
         block = match[0]
         ex.add('EMBEDDED_BLOB', 'medium', LEGACY_SENTENCES['EMBEDDED_BLOB'],
-               f'{length} encoded characters; entropy {entropy(block):.2f} bits per character', text_offset=match.start())
+               f'{length} encoded characters · entropy {entropy(block):.2f} bits per character', text_offset=match.start())
         if length % 4:
             continue
         try:
@@ -1023,6 +1024,217 @@ def inspect_script(ex, text, depth, label):
     ex.limit('QRA examined script text and did not determine its behavior when run.', 'Static source inspection')
 
 
+DISC_SECTOR = 2048
+JOLIET_ESCAPE = {b'%/@', b'%/C', b'%/E'}
+ONE_HEADER = bytes.fromhex('e4525c7b8cd8a74daeb15378d02996d3')
+ONE_OBJECT_HEADER = bytes.fromhex('e716e3bd65261145a4c48d4d0b7a9eac')
+ONE_OBJECT_FOOTER = bytes.fromhex('22a7fb71790f0b4abb13899256426b24')
+
+
+def disc_descriptors(data):
+    primary, joliet, udf = None, None, None
+    terminated = False
+    area = range(16 * DISC_SECTOR, min(len(data) - 6, 80 * DISC_SECTOR), DISC_SECTOR)
+    for offset in area:
+        tag = data[offset + 1:offset + 6]
+        if tag in (b'NSR02', b'NSR03') and data[offset] == 0:
+            udf = offset
+        if tag != b'CD001' or data[offset + 6] != 1 or terminated:
+            continue
+        kind = data[offset]
+        if kind == 1 and primary is None:
+            primary = offset
+        elif kind == 2 and data[offset + 88:offset + 91] in JOLIET_ESCAPE and joliet is None:
+            joliet = offset
+        elif kind == 255:
+            terminated = True
+    return primary, joliet, udf, terminated
+
+
+def dual_number(data, offset, width):
+    if not in_bounds(data, offset, width * 2):
+        raise InvalidStructure('An ISO number extends outside its volume record.')
+    little = int.from_bytes(data[offset:offset + width], 'little')
+    big = int.from_bytes(data[offset + width:offset + width * 2], 'big')
+    if little != big:
+        raise InvalidStructure('The two byte orders of an ISO number disagree.')
+    return little
+
+
+def disc_record(data, offset, boundary, block_size):
+    length = data[offset]
+    if length < 34 or offset + length > boundary:
+        raise InvalidStructure('An ISO directory record is truncated or crosses its block.')
+    count = data[offset + 32]
+    if not count or 33 + count > length:
+        raise InvalidStructure('An ISO name extends outside its directory record.')
+    extent = dual_number(data, offset + 2, 4) + data[offset + 1]
+    size = dual_number(data, offset + 10, 4)
+    name = data[offset + 33:offset + 33 + count]
+    flags = data[offset + 25]
+    interleaved = bool(data[offset + 26] or data[offset + 27])
+    return length, extent * block_size, size, name, flags, interleaved
+
+
+def inspect_disc(ex, data, descriptors, depth):
+    primary, joliet, udf, terminated = descriptors
+    if primary is None and udf is not None:
+        ex.identity['detected_type'] = 'UDF-only disk image'
+        ex.cover('Not parsed', 'This UDF-only image has no readable ISO 9660 primary volume descriptor.', 'UDF recognition descriptor')
+        ex.limit('QRA did not list files in the UDF-only image.', 'UDF recognition descriptor', offset=udf)
+        return
+    if primary is None or not terminated:
+        raise InvalidStructure('The ISO primary volume descriptor or terminator could not be confirmed.')
+    ex.identity['detected_type'] = 'ISO 9660 disk image with Joliet' if joliet is not None else 'ISO 9660 disk image'
+    if joliet is not None:
+        ex.add('ISO_JOLIET', 'info', 'The image has a Joliet directory with Unicode names.',
+               ex.quote(data[joliet + 88:joliet + 91].decode('ascii')), offset=joliet + 88)
+    if udf is not None:
+        ex.partial('The UDF view of this image was outside this inspection', 'UDF recognition descriptor', offset=udf)
+    seen_files = set()
+    records_left = ex.legacy['MAX_ZIP_ITEMS']
+    directory_bytes_left = ex.legacy['MAX_TEXT_SCAN']
+    for descriptor, wide in ((joliet, True), (primary, False)):
+        if descriptor is None:
+            continue
+        if not in_bounds(data, descriptor, DISC_SECTOR):
+            raise InvalidStructure('An ISO volume descriptor is truncated.')
+        block_size = dual_number(data, descriptor + 128, 2)
+        if block_size not in (512, 1024, 2048):
+            raise InvalidStructure('The ISO image declares an unsupported logical block size.')
+        volume_size = dual_number(data, descriptor + 80, 4) * block_size
+        if not descriptor + DISC_SECTOR <= volume_size <= len(data):
+            raise InvalidStructure('The ISO volume size extends past the available image.')
+        _, start, size, _, flags, _ = disc_record(data, descriptor + 156, descriptor + DISC_SECTOR, block_size)
+        if not flags & 2:
+            raise InvalidStructure('The ISO root record does not identify a directory.')
+        directories = [(start, size, (), 0)]
+        visited = set()
+        while directories:
+            ex.check()
+            start, size, prefix, level = directories.pop()
+            if level > 32 or size > directory_bytes_left:
+                raise ExplanationLimit('ISO directory scan or path depth limit reached')
+            if start in visited or not 0 < start <= volume_size or not 0 < size <= volume_size - start:
+                ex.partial('An ISO directory extent could not be followed', 'Repeated or invalid directory extent', offset=start)
+                continue
+            visited.add(start)
+            directory_bytes_left -= size
+            position, end = start, start + size
+            while position < end:
+                ex.check()
+                block_end = min(end, ((position // block_size) + 1) * block_size)
+                if data[position] == 0:
+                    position = block_end
+                    continue
+                record_at = position
+                length, content, file_size, raw_name, flags, interleaved = disc_record(data, position, block_end, block_size)
+                position += length
+                if raw_name in (b'\0', b'\x01'):
+                    continue
+                if records_left <= 0:
+                    raise ExplanationLimit('ISO directory entry count limit reached')
+                records_left -= 1
+                name = raw_name.decode('utf-16-be' if wide else 'ascii', errors='replace')
+                name = re.sub(r';\d+\Z', '', name).removesuffix('.')
+                path = '/'.join((*prefix, name or '[unnamed]'))
+                unusual = interleaved or bool(flags & 128)
+                if flags & 2 and not unusual:
+                    directories.append((content, file_size, (*prefix, name), level + 1))
+                    continue
+                if (content, file_size) in seen_files and not wide and joliet is not None:
+                    continue
+                if wide:
+                    seen_files.add((content, file_size))
+                evidence = ex.quote(path)
+                ex.add('ISO_FILE_ENTRY', 'info', 'The disc directory lists this entry and its size.',
+                       f'{evidence} · {file_size} bytes', offset=record_at)
+                reason, payload = '', None
+                if unusual:
+                    reason = 'Multi-extent or interleaved ISO data was outside this inspection'
+                elif content > volume_size or file_size > volume_size - content:
+                    reason = 'ISO extent extends beyond the available volume'
+                elif file_size > min(ex.legacy['MAX_READ_ENTRY'], ex.remaining()):
+                    reason = 'ISO file decode budget or size limit reached'
+                else:
+                    payload = data[content:content + file_size]
+                ex.add_child(path, payload, depth + 1, size=file_size, reason=reason)
+    ex.limit('QRA read the disc directory without mounting the image or running any files.', 'Static ISO directory inspection')
+
+
+def inspect_onenote(ex, data, depth):
+    if not data.startswith(ONE_HEADER) or len(data) < 1024:
+        raise InvalidStructure('The full OneNote section header could not be confirmed.')
+    scan_end = min(len(data), ex.legacy['MAX_TEXT_SCAN'])
+    cursor, count = 1024, 0
+    while cursor < scan_end:
+        ex.check()
+        offset = data.find(ONE_OBJECT_HEADER, cursor, scan_end)
+        if offset < 0:
+            break
+        cursor = offset + len(ONE_OBJECT_HEADER)
+        if offset % 8 or not in_bounds(data, offset, 36):
+            ex.partial('A OneNote file object header was malformed or truncated', 'File data object marker', offset=offset)
+            continue
+        size, = unpack(data, '<Q', offset + 16)
+        start = offset + 36
+        footer = offset + ((36 + size + 7) & ~7)
+        end = footer + len(ONE_OBJECT_FOOTER)
+        if end > len(data) or data[footer:end] != ONE_OBJECT_FOOTER:
+            ex.partial('A OneNote file object footer could not be confirmed', 'File data object marker and declared size', offset=offset)
+            continue
+        cursor = end
+        count += 1
+        ex.add('ONENOTE_EMBEDDED_FILE', 'medium', 'The OneNote section contains a bounded embedded file object.',
+               f'Object {count}, {size} data bytes between matching object markers', offset=offset)
+        if size > min(ex.legacy['MAX_READ_ENTRY'], ex.remaining()):
+            ex.add_child(f'OneNote embedded file {count}', None, depth + 1, size=size, reason='OneNote file decode budget or size limit reached')
+        else:
+            ex.add_child(f'OneNote embedded file {count}', data[start:start + size], depth + 1)
+    if scan_end < len(data):
+        ex.partial('OneNote file-object scan limit reached', f'{scan_end} of {len(data)} bytes')
+    ex.limit('QRA looked for embedded file objects. It did not interpret the notebook revision tree or recover original object filenames.',
+             'OneNote file-object boundaries')
+
+
+def inspect_nested_mime(ex, data, depth):
+    if depth >= ex.legacy['MAX_DEPTH']:
+        raise ExplanationLimit('Attachment nesting limit reached')
+    if len(data) > ex.legacy['MAX_EML']:
+        raise ExplanationLimit('Nested message size limit reached')
+    try:
+        message = ex.legacy['BytesParser'](policy=ex.legacy['policy'].default).parsebytes(data)
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raise InvalidStructure('The nested message could not be parsed as MIME.') from None
+
+    def gap(detail):
+        ex.partial('A nested MIME part was outside this inspection', ex.quote(detail))
+
+    for part in ex.legacy['mime_leaves'](message, gap, 'Nested message'):
+        ex.check()
+        content_type = part.get_content_type()
+        try:
+            name = part.get_filename()
+        except (LookupError, ValueError, TypeError, AttributeError):
+            name = '[invalid filename]'
+        if (content_type in ('text/plain', 'text/html') and not name and
+                part.get_content_disposition() != 'attachment'):
+            continue
+        name = name or ('attached-message.eml' if content_type == 'message/rfc822' else '[unnamed]')
+        try:
+            payload = ex.legacy['mime_attachment_bytes'](part, content_type)
+        except (LookupError, ValueError, TypeError, UnicodeError, RecursionError):
+            payload = None
+        if payload is None:
+            reason = 'Nested MIME attachment bytes could not be decoded'
+        elif part.defects:
+            reason = 'Nested MIME attachment has a decoding defect'
+        else:
+            reason = ''
+        ex.add_child(name, payload, depth + 1, reason=reason)
+    ex.limit('QRA inspected nested MIME attachments without recomputing the message recommendation.', 'Nested MIME part tree')
+
+
 def inspect_attachment(ex, node, state):
     data = state.get('payload')
     findings = state.get('findings', ())
@@ -1036,6 +1248,9 @@ def inspect_attachment(ex, node, state):
         kind = node['kind']
         detected = node['signature'] or 'Unknown binary'
         ext = node['ext']
+        disc = disc_descriptors(data) if kind in ('iso', 'unknown', 'text') and len(data) >= 16 * DISC_SECTOR else None
+        if disc and (disc[0] is not None or disc[2] is not None):
+            kind, detected = 'iso', 'ISO 9660 disk image' if disc[0] is not None else 'UDF-only disk image'
         if kind == 'pe' and pe_offset(data) is None:
             kind, detected = 'unknown', 'Unconfirmed MZ header'
             ex.partial('The MZ prefix is present and the PE signature could not be confirmed', 'MZ prefix')
@@ -1043,20 +1258,27 @@ def inspect_attachment(ex, node, state):
             kind, detected = 'unknown', 'Unconfirmed shortcut header'
             ex.partial('The full shortcut header could not be confirmed', 'Shortcut header prefix')
         ex.identity['detected_type'] = detected
-        family = ex.legacy['EXT_FAMILY'].get(kind, {'.lnk'} if kind == 'lnk' else None)
+        extra_families = {'lnk': {'.lnk'}, 'iso': {'.iso', '.img', '.udf'}, 'onenote': {'.one'}}
+        family = ex.legacy['EXT_FAMILY'].get(kind, extra_families.get(kind))
         if ext and family:
             mismatch = ext not in family and not (kind == 'zip' and ext in ex.legacy['ARCHIVE_EXT'])
             ex.identity['mismatch'] = mismatch
             if mismatch:
-                ex.add('TYPE_MISMATCH', 'high' if kind in ('pe', 'lnk', 'html') else 'medium',
+                ex.add('TYPE_MISMATCH', 'high' if kind in ('pe', 'lnk', 'html', 'iso', 'onenote') else 'medium',
                        LEGACY_SENTENCES['TYPE_MISMATCH'], f'{ex.quote(ext)} and {detected}')
         readers = {'pe': inspect_pe, 'lnk': inspect_lnk, 'ole': inspect_ole, 'pdf': inspect_pdf}
         state['extension'] = ext
-        if kind in readers or kind == 'zip':
+        if kind in readers or kind in ('zip', 'iso', 'onenote') or (kind == 'eml' and state.get('nested')):
             ex.cover('Parsed', 'QRA read the supported file structure within its limits.', detected)
             try:
                 if kind == 'zip':
                     inspect_zip(ex, data, state)
+                elif kind == 'iso':
+                    inspect_disc(ex, data, disc or (None, None, None, False), state.get('depth', 0))
+                elif kind == 'onenote':
+                    inspect_onenote(ex, data, state.get('depth', 0))
+                elif kind == 'eml':
+                    inspect_nested_mime(ex, data, state.get('depth', 0))
                 else:
                     readers[kind](ex, data)
             except InvalidStructure as exc:
@@ -1073,7 +1295,7 @@ def inspect_attachment(ex, node, state):
                 ex.cover('Parsed', 'QRA read the supported script or markup within its limits.', label)
                 inspect_script(ex, text, state.get('depth', 0), label)
             else:
-                if kind in ('unknown', 'text') and ext in ({'.lnk'} | set(SCRIPT_FORMATS) | set().union(*(
+                if kind in ('unknown', 'text') and ext in ({'.lnk', '.iso', '.udf', '.one'} | set(SCRIPT_FORMATS) | set().union(*(
                         ex.legacy['EXT_FAMILY'][k] for k in ('pe', 'pdf', 'ole', 'zip')))):
                     ex.partial('The declared file type could not be confirmed from its structure', ex.quote(ext))
                 if kind not in ('eml', 'rtf'):
@@ -1086,6 +1308,9 @@ def inspect_attachment(ex, node, state):
             else:
                 ex.cover('Not parsed', 'This file type has no structural reader in this inspection.', detected)
     for reason in state.get('limits', ()):
+        if reason in {'Disk image contents were not inspected.', 'OneNote contents were not inspected.'} and (
+                node.get('kind') == 'onenote' or node.get('kind') == 'iso'):
+            continue
         if node.get('kind') == 'pdf' and reason == 'PDF object stream contents were not inspected.' and any(
                 item['id'] == 'PDF_FLATE_STREAM' for item in ex.indicators):
             continue

@@ -1052,7 +1052,10 @@ def analyze_ooxml(rep: Report, node: dict, zf: zipfile.ZipFile, where: str, budg
             rep.fail(f'{where} > {info.filename}: {exc}')
             continue
         if explain_state is not None:
-            explain_state['office_parts'].append((info.filename, content))
+            if info.file_size > 2_000_000 and info.file_size > 200 * max(1, info.compress_size):
+                explain_state['office_gaps'].append((info.filename, 'ZIP compression ratio limit reached'))
+            else:
+                explain_state['office_parts'].append((info.filename, content))
         encoding = 'utf-16' if content.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
         try:
             txt = content.decode(encoding)
@@ -1531,6 +1534,33 @@ def redact_report_passwords(result: dict, passwords):
 
 
 # =========================================================================== message inspection
+def mime_leaves(msg, fail, where):
+    """Walk MIME parts, keeping each attached message as a single attachment."""
+    def leaves(part, level=0):
+        if level > 40:
+            fail(f'{where}: MIME nesting limit reached. Further parts were not inspected.')
+            return
+        if part.defects:
+            fail(f'{where}: Malformed MIME structure ({type(part.defects[0]).__name__}).')
+        if part.get_content_type() == 'message/rfc822' and part is not msg:
+            yield part
+        elif part.is_multipart():
+            for sub in part.iter_parts():
+                yield from leaves(sub, level + 1)
+        else:
+            yield part
+
+    return leaves(msg)
+
+
+def mime_attachment_bytes(part, ctype):
+    if ctype != 'message/rfc822':
+        return part.get_payload(decode=True)
+    inner = part.get_payload()
+    inner = inner[0] if isinstance(inner, list) and inner else inner
+    return inner.as_bytes(policy=policy.default.clone(max_line_length=0)) if hasattr(inner, 'as_bytes') else None
+
+
 def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: str, depth: int = 0) -> dict:
     if len(data) > MAX_EML:
         raise ReviewError(f'Message exceeds {size_fmt(MAX_EML)} limit.')
@@ -1551,24 +1581,7 @@ def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: 
     body_text_parts, body_html_parts = [], []
     attachments = []
 
-    def leaves(part, level=0):
-        """Walk MIME tree but treat attached messages (message/rfc822) as single attachments."""
-        if level > 40:
-            rep.fail(f'{where}: MIME nesting limit reached. Further parts were not inspected.')
-            return
-        if part.defects:
-            rep.fail(f'{where}: Malformed MIME structure ({type(part.defects[0]).__name__}).')
-        ctype = part.get_content_type()
-        if ctype == 'message/rfc822' and part is not msg:
-            yield part
-            return
-        if part.is_multipart():
-            for sub in part.iter_parts():
-                yield from leaves(sub, level + 1)
-            return
-        yield part
-
-    for part in leaves(msg):
+    for part in mime_leaves(msg, rep.fail, where):
         ctype = part.get_content_type()
         try:
             filename = part.get_filename()
@@ -1632,12 +1645,7 @@ def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: 
         node['children'].append(an)
         name_flags(rep, an, filename or '', awhere)
         try:
-            if ctype == 'message/rfc822':
-                inner = part.get_payload()
-                inner = inner[0] if isinstance(inner, list) and inner else inner
-                payload = inner.as_bytes(policy=policy.default.clone(max_line_length=0)) if hasattr(inner, 'as_bytes') else None
-            else:
-                payload = part.get_payload(decode=True)
+            payload = mime_attachment_bytes(part, ctype)
         except Exception as exc:
             rep.skipped(an, awhere, f'Could not decode attachment: {safe(exc)}')
             rep.add('low', 'DECODE_FAIL', 'Attachment could not be decoded', str(exc), awhere)

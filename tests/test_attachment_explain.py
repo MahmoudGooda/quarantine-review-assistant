@@ -6,7 +6,7 @@ import runpy
 import pytest
 
 from check_stdlib import violations
-from make_samples import build_eml, explain_binary_fixtures, explain_script_fixtures
+from make_samples import build_eml, explain_binary_fixtures, explain_iso, explain_onenote, explain_script_fixtures, explain_udf
 from test_analyzer import ANALYZER, run_cli
 
 
@@ -206,3 +206,67 @@ def test_decoded_payload_obeys_the_legacy_depth_and_budget(tmp_path):
     assert explain['coverage']['status'] == 'Partially parsed'
     assert 'nesting limit' in explain['coverage']['reason'].lower()
     assert not explain['children']
+
+
+@pytest.mark.parametrize(('name', 'data', 'indicator', 'child_fragment'), [
+    ('plain.iso', explain_iso(), 'ISO_FILE_ENTRY', 'REVIEW[.]LNK'),
+    ('joliet.iso', explain_iso(joliet=True), 'ISO_JOLIET', 'Review Synthétique[.]lnk'),
+    ('notebook.one', explain_onenote(), 'ONENOTE_EMBEDDED_FILE', 'OneNote embedded file 1'),
+])
+def test_disc_and_notebook_pass_embedded_files_to_shortcut_reader(tmp_path, name, data, indicator, child_fragment):
+    path = write_message(tmp_path, [(name, data)])
+    output = tmp_path / 'report.json'
+    proc = run_cli(path, '', output, '--password-stdin')
+    assert proc.returncode == 3, proc.stderr
+    report = json.loads(output.read_bytes())
+    assert report['complete'] is False
+    assert report['decision']['outcome'] == 'RERUN'
+    node, = report['messages'][0]['children']
+    assert not node['children']
+    explain = node['explain']
+    assert indicator in {row['id'] for row in explain['indicators']}
+    child, = explain['children']
+    assert child_fragment in child['explain']['identity']['name']
+    assert child_fragment in child['explain']['coverage']['where']
+    assert 'LNK_ENCODED_COMMAND' in {row['id'] for row in child['explain']['indicators']}
+    assert 'LNK_ENCODED_COMMAND' in proc.stdout
+    assert 'found 1 high-severity observations' in proc.stdout
+
+
+def test_udf_only_and_truncated_nested_containers_report_limitations(tmp_path):
+    iso = explain_iso()
+    one = explain_onenote()
+    invalid_disc = bytearray(iso)
+    invalid_disc[16 * 2048 + 158] ^= 128
+    path = write_message(tmp_path, [('only.udf', explain_udf()), ('truncated.iso', iso[:-4096]),
+                                    ('flipped.iso', bytes(invalid_disc)), ('truncated.one', one[:-8]),
+                                    ('damaged.one', bytes([one[0] ^ 0xff]) + one[1:])])
+    output = tmp_path / 'report.json'
+    proc = run_cli(path, '', output, '--password-stdin')
+    assert proc.returncode in (0, 3), proc.stderr
+    nodes = json.loads(output.read_bytes())['messages'][0]['children']
+    udf, *damaged = [node['explain'] for node in nodes]
+    assert udf['identity']['detected_type'] == 'UDF-only disk image'
+    assert udf['coverage']['status'] == 'Not parsed'
+    assert any('UDF-only' in row['sentence'] for row in udf['limitations'])
+    for explain in damaged:
+        assert explain['coverage']['status'] in ('Partially parsed', 'Not parsed')
+        assert explain['limitations']
+
+
+def test_disc_child_email_uses_the_mime_attachment_walk(tmp_path):
+    email = build_eml('Synthetic nested message', 'Body only.', attachments=[
+        ('inner.txt', 'text', 'plain', b'https://inside.example/review'),
+    ])
+    image = explain_iso(payload=email, filename='ATTACHED.EML')
+    path = write_message(tmp_path, [('message-disc.iso', image)])
+    output = tmp_path / 'report.json'
+    proc = run_cli(path, '', output, '--password-stdin')
+    assert proc.returncode == 3, proc.stderr
+    report = json.loads(output.read_bytes())
+    disc, = report['messages'][0]['children']
+    message, = disc['explain']['children']
+    inner, = message['explain']['children']
+    assert '"ATTACHED[.]EML" > "inner[.]txt"' in inner['explain']['coverage']['where']
+    assert 'hxxps://inside[.]example/review' in inner['explain']['text']
+    assert report['urls'] == []
