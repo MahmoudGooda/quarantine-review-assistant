@@ -889,7 +889,7 @@ function Show-Decision($r) {
         $jump = New-QraButton 'Open first observation' 'Secondary'
         $jump.Size = New-Object Drawing.Size((S 195), (S 34))
         Set-Access $jump 'Open first high-severity attachment observation'
-        $jump.Add_Click({ param($sender, $eventArgs) Open-AttachmentExplanation $script:FirstNewHigh $sender -FirstHigh })
+        $jump.Add_Click({ param($sourceControl, $clickEvent) Open-AttachmentExplanation $script:FirstNewHigh $sourceControl -FirstHigh })
         $decPanel.Controls.AddRange(@($notice, $jump))
     }
     [void]$decPanel.Controls.Add($card)

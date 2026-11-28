@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import runpy
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -137,6 +138,8 @@ def test_lnk_notice_and_panel_text_are_in_the_saved_report(tmp_path):
     output, report_path = build_explain_renderer_report(tmp_path)
     report = json.loads(output.read_bytes())
     saved = report_path.read_text(encoding='utf-8')
+    assert report['container']['kind'] == 'zip'
+    assert report['container']['password_status'] == 'ok'
     notice = ('Explain this attachment found 1 high-severity observations that this recommendation does not use yet. '
               'Review them before releasing.')
     assert saved.count(notice) == 1
@@ -148,6 +151,20 @@ def test_lnk_notice_and_panel_text_are_in_the_saved_report(tmp_path):
         assert '\nLimitations\n' in block
     assert '[High] LNK_ENCODED_COMMAND' in report['messages'][0]['children'][0]['explain']['text']
     assert RENDERER_EVIDENCE in saved
+
+
+def test_renderer_fixture_propagates_analyzer_failure(tmp_path):
+    from make_samples import RENDERER_EVIDENCE, build_explain_renderer_report, zipcrypto_zip
+
+    source = tmp_path / 'different-password.zip'
+    mail = build_eml('Synthetic input', 'Test fixture.')
+    source.write_bytes(zipcrypto_zip([('message.eml', mail)], 'Different-fixture-password'))
+
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        build_explain_renderer_report(tmp_path, source=source)
+    assert failure.value.returncode == 3
+    report = (tmp_path / 'explain-renderer.txt').read_text(encoding='utf-8')
+    assert RENDERER_EVIDENCE not in report
 
 
 def test_script_indicators_and_explain_only_zip_children(tmp_path):

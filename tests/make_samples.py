@@ -19,6 +19,8 @@ import json
 import random
 import runpy
 import struct
+import subprocess
+import sys
 import zlib
 from email.message import EmailMessage
 from email.utils import format_datetime
@@ -420,8 +422,8 @@ def explain_onenote():
     return bytes(header) + chunk + bytes(-len(chunk) % 8) + bytes.fromhex('22a7fb71790f0b4abb13899256426b24')
 
 
-def build_explain_renderer_report(out_dir):
-    """Use real report formatters with deterministic, neutral evidence for UI tests."""
+def build_explain_renderer_input(out_dir):
+    """Build the encrypted package used by the renderer tests."""
     out_dir.mkdir(parents=True, exist_ok=True)
     hostile_name = 'report\u202e https://files.invalid/' + 'x' * 150 + '.bin'
     mail = build_eml('Synthetic attachment review', 'This message is a synthetic demonstration.', attachments=[
@@ -429,11 +431,24 @@ def build_explain_renderer_report(out_dir):
          explain_lnk(relative_target='review-fixture.exe', arguments='review argument placeholder')),
         (hostile_name, 'application', 'octet-stream', b'\0\x01\x02'),
     ])
-    source = out_dir / 'explain-renderer.eml'
-    source.write_bytes(mail)
+    source = out_dir / 'explain-renderer.zip'
+    source.write_bytes(package(mail, 'zipcrypto'))
+    return source
+
+
+def build_explain_renderer_report(out_dir, *, source=None):
+    """Require a successful isolated CLI run before adding neutral UI evidence."""
+    if source is None:
+        source = build_explain_renderer_input(out_dir)
     backend = Path(__file__).resolve().parents[1] / 'src' / 'SecurityReview' / 'app' / 'inspect_eml.py'
+    json_path = out_dir / 'explain-renderer.json'
+    text_path = out_dir / 'explain-renderer.txt'
+    cmd = [sys.executable, '-I', '-B', '-X', 'utf8', str(backend), '--input', str(source),
+           '--password-stdin', '--json-out', str(json_path), '--text-out', str(text_path)]
+    # Supply the exact password bytes without the parent shell choosing a pipe encoding.
+    subprocess.run(cmd, input=(OUTER_PASSWORD + '\n').encode('ascii'), check=True, timeout=120)
+    report = json.loads(json_path.read_bytes())
     analyzer = runpy.run_path(str(backend))
-    report = analyzer['inspect_input'](source, {}, analyzer['Progress'](None))
     explain = report['messages'][0]['children'][0]['explain']
     observation = {'id': 'LNK_ENCODED_COMMAND', 'severity': 'High', 'sentence': 'This synthetic observation exercises the report controls.',
                    'evidence': RENDERER_EVIDENCE, 'where': explain['coverage']['where'], 'attack': '', 'offset': 78}
@@ -442,8 +457,6 @@ def build_explain_renderer_report(out_dir):
     explain['new_high_count'] = 1
     explain['first_new_high'] = observation['id']
     explain['text'] = analyzer['attachment_explain'].render_explanation(explain)
-    json_path = out_dir / 'explain-renderer.json'
-    text_path = out_dir / 'explain-renderer.txt'
     json_path.write_text(json.dumps(report, ensure_ascii=True), encoding='utf-8')
     text_path.write_text(analyzer['render_text'](report), encoding='utf-8')
     return json_path, text_path
@@ -452,10 +465,18 @@ def build_explain_renderer_report(out_dir):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', default=str(Path(__file__).parent / '.samples'))
-    ap.add_argument('--explain-renderer', action='store_true', help='Generate a neutral synthetic report for WinForms tests.')
+    renderer = ap.add_mutually_exclusive_group()
+    renderer.add_argument('--explain-renderer-input', action='store_true', help='Generate an encrypted renderer test package.')
+    renderer.add_argument('--explain-renderer', type=Path, help='Analyze the given test package and add neutral renderer evidence.')
     args = ap.parse_args()
+    if args.explain_renderer_input:
+        build_explain_renderer_input(Path(args.out))
+        raise SystemExit(0)
     if args.explain_renderer:
-        build_explain_renderer_report(Path(args.out))
+        try:
+            build_explain_renderer_report(Path(args.out), source=args.explain_renderer)
+        except subprocess.CalledProcessError as exc:
+            raise SystemExit(exc.returncode) from None
         raise SystemExit(0)
     made = build_all(Path(args.out))
     print(json.dumps({k: {**v, 'path': str(v['path'])} for k, v in made.items()}, indent=2))

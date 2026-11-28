@@ -484,14 +484,19 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
 '@
         $source = $source.Replace("        Save-ShotImage 'result'", $probe)
         [IO.File]::WriteAllText($copy, $source, [Text.UTF8Encoding]::new($true))
+        $fixture = Join-Path $TestDrive 'explain-renderer.zip'
         $json = Join-Path $TestDrive 'explain-renderer.json'
         $report = Join-Path $TestDrive 'explain-renderer.txt'
         $dir = Join-Path $TestDrive 'explain-probe'
         Push-Location $script:Repo
         try {
-            & python -B tests/make_samples.py --explain-renderer --out $TestDrive
-            $LASTEXITCODE | Should -Be 0
+            & python -B tests/make_samples.py --explain-renderer-input --out $TestDrive
+            $LASTEXITCODE | Should -Be 0 -Because 'the renderer input package must be generated successfully'
+            & python -B tests/make_samples.py --explain-renderer $fixture --out $TestDrive
+            $LASTEXITCODE | Should -Be 0 -Because 'the isolated analyzer must succeed before the neutral evidence is applied'
         } finally { Pop-Location }
+        $result = Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json
+        $result.container.password_status | Should -Be 'ok'
         $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
         $copied = [IO.File]::ReadAllText((Join-Path $dir 'copied.txt'))
