@@ -74,6 +74,7 @@ everything nested in it in memory, and builds a report. Limits on size, depth an
 | `container` | Package details, encryption, password status and message count. A multi-message package sets `requires_individual_review` and returns a `RERUN` decision with no actionable sender or block list. |
 | `messages[]` | One node per email: `headers`, `auth`, `alignment`, `eop`, `eop_category`, `received`, `body_preview`, `attachment_count`, `children[]` |
 | `children[]` | Attachment and archive-entry nodes: `name`, `where`, `size`, `signature`, `encryption`, `hashes`, `tags`, `note`, `children[]` |
+| `children[].explain` | Schema 1 attachment identity, coverage, evidence, summary, limitations, display text, and additional children found by Explain. [Attachment explanation guide](explain-attachment.md) |
 | `findings[]` | `severity` (`high`, `medium`, `low`, `info`), `code`, `title`, `detail`, `where`, `attack` |
 | `urls[]` | `url`, `defanged`, `host`, `flags[]`, `severity`, `sources[]`, `anchor` |
 | `assessment` | `level` (`HIGH RISK`, `SUSPICIOUS`, `NO STRONG INDICATORS`, `INCOMPLETE`), `headline`, `advice`, `counts`, `suspicious_links` |

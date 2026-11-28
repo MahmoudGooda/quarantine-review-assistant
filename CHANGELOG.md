@@ -5,6 +5,14 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-11-28
+
+### Added
+
+- **Explain this attachment** in Findings and in saved reports. Inspect file identity, static evidence, and coverage at each attachment level. Includes bounded reads of PE, shortcut, Office, PDF, script and markup files, ISO/Joliet and OneNote objects.
+- The Decision tab points to the first additional High observation when the recommendation does not use it. Existing recommendation inputs and audit records retain their previous behavior.
+- Windows CI runs the full Pester suite under both Windows PowerShell 5.1 and PowerShell 7. Tests pin the network-call list and verify that the analyzer imports only the Python standard library and repository modules.
+
 ## [2.3.1] - 2026-11-27
 
 ### Added
@@ -131,7 +139,8 @@ First release from the public repository.
 
 Used internally before the repository was published. It was never released publicly; it is listed only because the 2.2.0 fixes refer to it.
 
-[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/MahmoudGooda/quarantine-review-assistant/releases/tag/v2.2.0

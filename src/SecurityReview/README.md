@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.1
+# Quarantine Review Assistant v2.3.2
 
 Offline review of emails held in **Microsoft Defender / EOP quarantine**, done inside a disposable,
 network-less **Windows Sandbox**. It inventories the message, its attachments and anything nested in them
@@ -130,6 +130,7 @@ and a **Change** link; later steps are dimmed but you can open any of them at an
 * **Tabs**
   * **Summary:** sender, authentication, Microsoft's own verdict, and each attachment with what it contains.
   * **Findings:** every indicator, colour-coded, with its exact location (`Message 1 > Invoice.zip > pay.html`). Hover a cell that is cut off to see its full text; select a row to read the title, severity, full location, ATT&CK ID and details in the box underneath. The severity is always written as a word, never colour alone.
+    Use the attachment selector and **Explain this attachment** to read the file identity, coverage, evidence, and limitations. **Copy (Sandbox only)** copies the explanation inside the Sandbox. **Ctrl+S** includes it in both report files.
   * **Attachments:** a tree of the whole chain. Click a node for its hashes (SHA256/SHA1/MD5) and findings.
   * **Links:** every URL, defanged and not clickable, with the reason it was flagged.
   * **Headers:** SPF, DKIM, DMARC, compauth, EOP fields (CAT, SFV, SCL, BCL, CIP, CTRY) and Received hops.
@@ -218,6 +219,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\QraUi.ps1` | Shared UI kit for both windows (scaling, colours, fonts, painted controls) |
 | `app\QuarantineReview.ps1` | Review GUI (Sandbox) |
 | `app\inspect_eml.py` | Offline analyzer (standard library only) |
+| `app\attachment_explain.py` | Static attachment evidence and explanation formatting (standard library only) |
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |
 | `Reports\`, `Profiles\`, `Tools\Python\` | Created by the launcher |

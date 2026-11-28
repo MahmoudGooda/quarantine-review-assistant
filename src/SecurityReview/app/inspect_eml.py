@@ -39,7 +39,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-VERSION = '2.3.1'
+VERSION = '2.3.2'
 
 # Isolated mode excludes the script directory from the import search path.
 _explain_spec = importlib.util.spec_from_file_location('attachment_explain', Path(__file__).with_name('attachment_explain.py'))

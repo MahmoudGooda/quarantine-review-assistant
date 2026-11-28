@@ -9,9 +9,12 @@ Quarantine Review Assistant helps an IT admin look inside a suspicious message t
 downloads the message as a password-protected ZIP, and the tool inspects it inside a disposable Windows Sandbox that has no
 network. It then gives a recommendation (delete, keep, release after checks). The admin still acts in Microsoft Defender.
 
+Version 2.3.2 adds static attachment explanations with no new dependencies, network calls or execution of sample content.
+The analyzer reads the file structure in memory. A reviewer can consider Submissions in the Microsoft Defender portal when the explanation identifies an inspection gap.
+
 It never:
 
-- **executes** anything from a message or attachment (no automated test proves a negative; the analyzer is one Python file that imports only the standard library and starts no process, and `tests/test_analyzer.py::test_case` analyzes every synthetic sample through the CLI).
+- **executes** anything from a message or attachment (the analyzer imports only the standard library and repository modules, starts no process, and `tests/test_analyzer.py::test_case` analyzes the synthetic regression samples through the CLI).
 - **renders** HTML, opens attachments or loads remote content (no dedicated test; the analyzer only reads text and bytes, and the review window shows text only).
 - **extracts to disk on the host**. Archives are read in memory, and message parsing runs only inside the Sandbox (no dedicated analyzer test; the analyzer writes only the report files it is told to). For the optional intake (`tests/powershell/ReleaseRequests.Tests.ps1`, "ReleaseRequests: Save-RrExport" > "saves a valid encrypted ZIP once, as the only file anywhere (Incoming and TEMP)"): only encrypted `*.zip` files are ever written.
 - **uploads** anything. The only network calls are the ones listed under [Network calls](#network-calls) (`tests/powershell/Docs.Tests.ps1`: Network URLs are documented).
@@ -25,7 +28,7 @@ It never:
 |---|---|---|
 | Launcher | Your PC (host) | Windows PowerShell 5.1 and WinForms. Checks the PC, downloads Python once, writes the Sandbox profile, starts the Sandbox. |
 | Review window | Inside Windows Sandbox | A PowerShell window that sends the password to the analyzer and shows its report. |
-| Analyzer | Inside Windows Sandbox only | One Python file (`inspect_eml.py`) using only the Python standard library. |
+| Analyzer | Inside Windows Sandbox only | `inspect_eml.py` and `attachment_explain.py`, using the Python standard library. |
 
 **How PowerShell is started.** `Start-Here.cmd` contains this line:
 
@@ -104,7 +107,7 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 
 1. Compare the SHA-256 of the downloaded ZIP with the `.sha256` file next to it on the [Releases](https://github.com/MahmoudGooda/quarantine-review-assistant/releases) page.
 2. Check that the CI run for the release tag passed.
-3. Compare the ZIP's contents with the tagged source. Everything is plain-text PowerShell plus one Python file.
+3. Compare the ZIP's contents with the tagged source. The runtime scripts are plain-text PowerShell and Python.
 
 **Releases are not code-signed yet (planned for v2.8).**
 

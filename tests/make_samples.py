@@ -414,8 +414,10 @@ if __name__ == '__main__':
     if args.explain_lnk:
         out_dir = Path(args.out)
         out_dir.mkdir(parents=True, exist_ok=True)
+        hostile_name = 'report\u202e https://files.invalid/' + 'x' * 150 + '.bin'
         mail = build_eml('Synthetic shortcut review', 'This message is a synthetic demonstration.',
-                         attachments=[('review-shortcut.lnk', 'application', 'octet-stream', explain_lnk())])
+                         attachments=[('review-shortcut.lnk', 'application', 'octet-stream', explain_lnk()),
+                                      (hostile_name, 'application', 'octet-stream', b'\x00\x01\x02')])
         (out_dir / 'explain-lnk.zip').write_bytes(package(mail, 'zipcrypto'))
         raise SystemExit(0)
     made = build_all(Path(args.out))

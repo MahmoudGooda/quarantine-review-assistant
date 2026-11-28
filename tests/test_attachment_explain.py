@@ -1,12 +1,14 @@
 """Exercise the isolated CLI and the explanation's input limits."""
+import base64
 import hashlib
 import json
 import runpy
+from types import SimpleNamespace
 
 import pytest
 
 from check_stdlib import violations
-from make_samples import build_eml, explain_binary_fixtures, explain_iso, explain_onenote, explain_script_fixtures, explain_udf
+from make_samples import build_eml, explain_binary_fixtures, explain_iso, explain_onenote, explain_pe, explain_script_fixtures, explain_udf
 from test_analyzer import ANALYZER, run_cli
 
 
@@ -270,3 +272,106 @@ def test_disc_child_email_uses_the_mime_attachment_walk(tmp_path):
     assert '"ATTACHED[.]EML" > "inner[.]txt"' in inner['explain']['coverage']['where']
     assert 'hxxps://inside[.]example/review' in inner['explain']['text']
     assert report['urls'] == []
+
+
+def test_decoded_pe_has_a_confirmed_executable_observation(tmp_path):
+    source = b'<html><script>/* ' + base64.b64encode(explain_pe()) + b' */</script></html>'
+    path = write_message(tmp_path, [('wrapper.html', source)])
+    output = tmp_path / 'report.json'
+    proc = run_cli(path, '', output, '--password-stdin')
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(output.read_bytes())
+    child, = report['messages'][0]['children'][0]['explain']['children']
+    explain = child['explain']
+    indicators = {entry['id']: entry for entry in explain['indicators']}
+    assert indicators['EXECUTABLE']['evidence'] == 'MZ header with a PE signature'
+    assert indicators['EXECUTABLE']['offset'] == 128
+    assert indicators['EXECUTABLE']['severity'] == 'High'
+    assert 'found 1 high-severity observations' in proc.stdout
+    assert 'EXECUTABLE' not in {entry['code'] for entry in report['findings']}
+
+
+@pytest.fixture(scope='module')
+def reader_context():
+    analyze = runpy.run_path(str(ANALYZER))['inspect_input']
+    legacy = analyze.__globals__
+    helpers = legacy['attachment_explain']
+
+    def evidence(name):
+        return helpers.Explanation({'ext': ''}, f'Message 1 > "{name}"', name, (), float('inf'),
+                                   legacy, legacy['Budget'](), {'children': 0})
+
+    return SimpleNamespace(helpers=helpers, evidence=evidence)
+
+
+@pytest.mark.parametrize(('reader', 'name', 'code', 'offset'), [
+    ('inspect_pe', 'header.exe', 'PE_HEADER', 128),
+    ('inspect_lnk', 'shortcut.lnk', 'LNK_TARGET', 78),
+    ('inspect_ole', 'legacy.doc', 'OLE_MACRO_STORAGE', 1152),
+    ('inspect_pdf', 'plain.pdf', 'PDF_AUTO_JS', 20),
+])
+def test_reader_reports_evidence_at_the_byte_that_supports_it(reader_context, reader, name, code, offset):
+    evidence = reader_context.evidence(name)
+    getattr(reader_context.helpers, reader)(evidence, dict(explain_binary_fixtures())[name])
+    matches = [indicator for indicator in evidence.indicators if indicator['id'] == code]
+    assert len(matches) == 1
+    assert matches[0]['offset'] == offset
+
+
+def test_office_never_passes_a_doctype_part_to_the_xml_parser(reader_context, monkeypatch):
+    helpers = reader_context.helpers
+    evidence = reader_context.evidence('declarations.docm')
+    parsed = []
+    original = helpers.ElementTree.fromstring
+
+    def record_parse(data):
+        parsed.append(data)
+        return original(data)
+
+    monkeypatch.setattr(helpers.ElementTree, 'fromstring', record_parse)
+    allowed = b'<document/>'
+    blocked = '<?xml version="1.0"?><!DOCTYPE document><document/>'.encode('utf-16')
+    helpers.inspect_office(evidence, {'office_parts': [('allowed.xml', allowed), ('blocked.xml', blocked)]})
+    assert parsed == [allowed]
+    assert evidence.coverage['status'] == 'Partially parsed'
+    assert evidence.indicators[0]['id'] == 'OOXML_DOCTYPE'
+
+
+def test_iso_and_onenote_readers_use_their_structural_boundaries(reader_context):
+    helpers = reader_context.helpers
+    iso = reader_context.evidence('disc.iso')
+    image = explain_iso()
+    helpers.inspect_disc(iso, image, helpers.disc_descriptors(image), 0)
+    assert [row['id'] for row in iso.indicators] == ['ISO_FILE_ENTRY']
+    assert iso.indicators[0]['offset'] == 2048 * 20 + 68
+
+    one = reader_context.evidence('section.one')
+    helpers.inspect_onenote(one, explain_onenote(), 0)
+    assert [row['id'] for row in one.indicators] == ['ONENOTE_EMBEDDED_FILE']
+    assert one.indicators[0]['offset'] == 1024
+
+
+def test_source_parser_distinguishes_function_markers_from_addresses(reader_context):
+    script = reader_context.evidence('marker.js')
+    reader_context.helpers.inspect_script(script, '// eval( https://docs.example/review', 0, 'JavaScript source')
+    offsets = {row['id']: row['text_offset'] for row in script.indicators}
+    assert offsets['SCRIPT_DYNAMIC_CODE'] == 3
+    assert offsets['ATTACHMENT_URL'] == 9
+
+
+def test_short_or_truncated_source_and_fallback_attachments_have_coverage(tmp_path):
+    fixtures = dict(explain_script_fixtures())
+    variants = [(name, data[:1 if name.endswith('.js') else 2]) for name, data in fixtures.items()]
+    variants.extend([
+        ('wrapper.html', fixtures['wrapper.html'].split(b'</script>', 1)[0]),
+        ('drawing.svg', fixtures['drawing.svg'][:-3]),
+        ('drawing.svg', b'!' + fixtures['drawing.svg'][1:]),
+        ('utf16.ps1', fixtures['utf16.ps1'][:-1]),
+        ('unknown.bin', bytes([fixtures['unknown.bin'][0] ^ 0xff]) + fixtures['unknown.bin'][1:]),
+    ])
+    path = write_message(tmp_path, variants)
+    output = tmp_path / 'report.json'
+    proc = run_cli(path, '', output, '--password-stdin')
+    assert proc.returncode in (0, 3), proc.stderr
+    for node in json.loads(output.read_bytes())['messages'][0]['children']:
+        assert node['explain']['coverage']['status'] in ('Partially parsed', 'Not parsed'), node['name']

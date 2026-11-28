@@ -469,6 +469,13 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         $bExplainCopy.PerformClick()
         if ($script:CapturedCopy -cne $explainText.Text) { throw 'Copy changed the shown panel text' }
         [IO.File]::WriteAllText((Join-Path $Screenshot 'copied.txt'), $script:CapturedCopy)
+        $explainSelector.SelectedIndex = 1
+        $bExplain.PerformClick()
+        $quoted = [string]$explainSelector.SelectedItem.Node.explain.identity.name
+        if ($quoted.Contains([char]0x202E) -or -not $quoted.Contains('\u202e')) { throw 'Bidi formatting was lost' }
+        if (-not $quoted.Contains('hxxps://files[.]invalid')) { throw 'Defanging was lost' }
+        if ($quoted.Length -gt 120 -or -not $quoted.EndsWith(([string][char]0x2026 + '"'))) { throw 'Filename cap was lost' }
+        if (-not $explainText.Text.Contains($quoted)) { throw 'Panel did not display the formatted filename' }
         $bExplainClose.PerformClick()
         if ($tabs.SelectedTab -ne $tDecision) { throw 'Close did not return to Decision' }
         [void]$form.Close()

@@ -185,8 +185,8 @@ class Explanation:
         if self.identity['size'] is None:
             self.identity['size'] = node.get('declared_size')
 
-    def quote(self, value, *, evidence=False, defang=True):
-        return quote_data(value, self.passwords, evidence=evidence, defang=defang)
+    def quote(self, value, *, evidence=False, cap=120):
+        return quote_data(value, self.passwords, cap, evidence=evidence)
 
     def check(self):
         if time.monotonic() >= self.deadline:
@@ -368,7 +368,7 @@ IMPORT_GROUPS = {
 }
 
 
-def inspect_pe(ex, data):
+def inspect_pe(ex, data, *, explain_only=False):
     pe = pe_offset(data)
     machine, section_count, claimed, _, _, opt_size, _ = unpack(data, '<HHIIIHH', pe + 4)
     opt = pe + 24
@@ -387,6 +387,9 @@ def inspect_pe(ex, data):
         raise InvalidStructure('The PE section table or declared header size is malformed.')
     if directories > (len(optional) - directory) // 8:
         raise InvalidStructure('The PE data directories extend beyond the optional header.')
+    if explain_only:
+        ex.add('EXECUTABLE', 'high', 'This nested file has the headers of a Windows executable.',
+               'MZ header with a PE signature', offset=pe)
     machine_label = PE_MACHINE.get(machine, f'0x{machine:04x}')
     subsystem_label = PE_SUBSYSTEM.get(subsystem, str(subsystem))
     ex.add('PE_HEADER', 'info', 'The PE header identifies a Windows executable format and its intended environment.',
@@ -556,9 +559,10 @@ def inspect_lnk(ex, data):
         if name in LOLBINS:
             ex.add('LNK_LOLBIN', 'medium', 'The shortcut names a Windows utility that can run commands or load additional code.',
                    ex.quote(target), offset=offset)
-        if name == 'powershell' and ENCODED_OPTION.search(arguments):
+        option = ENCODED_OPTION.search(arguments) if name == 'powershell' else None
+        if option:
             ex.add('LNK_ENCODED_COMMAND', 'high', 'The shortcut targets PowerShell and supplies an encoded-command option.',
-                   f'{ex.quote(target)} with {ex.quote(arguments)}', offset=argument_offset)
+                   f'{ex.quote(target, cap=56)} with {ex.quote(option[0].strip(), cap=56)}', offset=argument_offset)
     if not targets:
         ex.partial('No target path could be read from the supported shortcut fields', 'Shell Link flags')
     ex.limit('QRA did not resolve or run the shortcut target.', 'Static Shell Link inspection')
@@ -978,6 +982,10 @@ def inspect_printable(ex, data, text=None):
 
 def inspect_script(ex, text, depth, label):
     inspect_printable(ex, b'', text)
+    if label in {'HTML document', 'HTML Application', 'SVG image', 'Windows Script File'}:
+        script = re.search(r'<script(?=[\s>])', text, re.I)
+        if script and not re.search(r'</script\s*>', text[script.end():], re.I):
+            ex.partial('The script element has no closing tag in the inspected text', ex.quote(script[0]), text_offset=script.start())
     for code, (pattern, sentence) in SCRIPT_SIGNALS.items():
         match = re.search(pattern, text, flags=re.I)
         if match:
@@ -993,6 +1001,8 @@ def inspect_script(ex, text, depth, label):
             ex.limit('QRA did not interpret the encoded command as program instructions.', ex.quote(option[0]), text_offset=match.start() + option.start())
             break
     if label == 'SVG image':
+        if not re.search(r'</svg\s*>|<svg\b[^>]{0,4096}/>\s*\Z', text, flags=re.I):
+            ex.partial('The end of the SVG root could not be confirmed', 'SVG root marker')
         marker = re.search(r'<script\b|\bonload\s*=|<foreignobject\b', text, flags=re.I)
         if marker:
             ex.add('SVG_ACTIVE', 'high', LEGACY_SENTENCES['SVG_ACTIVE'], ex.quote(marker[0]), text_offset=marker.start())
@@ -1279,6 +1289,8 @@ def inspect_attachment(ex, node, state):
                     inspect_onenote(ex, data, state.get('depth', 0))
                 elif kind == 'eml':
                     inspect_nested_mime(ex, data, state.get('depth', 0))
+                elif kind == 'pe':
+                    inspect_pe(ex, data, explain_only=bool(state.get('nested')))
                 else:
                     readers[kind](ex, data)
             except InvalidStructure as exc:
@@ -1294,8 +1306,13 @@ def inspect_attachment(ex, node, state):
                 ex.identity['detected_type'] = label
                 ex.cover('Parsed', 'QRA read the supported script or markup within its limits.', label)
                 inspect_script(ex, text, state.get('depth', 0), label)
+                if ext == '.svg' and label != 'SVG image':
+                    ex.partial('The declared SVG format could not be confirmed', ex.quote(ext))
+                if len(data) % 2 and raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+                    ex.partial('The UTF-16 text has a truncated code unit', 'UTF-16 byte order mark and odd file size')
             else:
-                if kind in ('unknown', 'text') and ext in ({'.lnk', '.iso', '.udf', '.one'} | set(SCRIPT_FORMATS) | set().union(*(
+                if kind in ('unknown', 'text') and ext in ({'.lnk', '.iso', '.udf', '.one'} | set(SCRIPT_FORMATS) |
+                        ex.legacy['HTML_EXT'] | set().union(*(
                         ex.legacy['EXT_FAMILY'][k] for k in ('pe', 'pdf', 'ole', 'zip')))):
                     ex.partial('The declared file type could not be confirmed from its structure', ex.quote(ext))
                 if kind not in ('eml', 'rtf'):
