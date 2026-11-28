@@ -14,5 +14,145 @@
     "messages": 1
   },
   "max_severity": "info",
-  "attachment_count": 0
+  "attachment_count": 0,
+  "legacy_v2_3_1": {
+    "findings": [
+      {
+        "severity": "info",
+        "code": "EOP_VERDICT",
+        "title": "Microsoft filtering verdict: None (CAT:NONE)",
+        "detail": "SFV:NSPM SCL:1 - from X-Forefront-Antispam-Report.",
+        "where": "Message 1",
+        "attack": ""
+      }
+    ],
+    "urls": [],
+    "complete": true,
+    "decision": {
+      "outcome": "RELEASE",
+      "auth_only": false,
+      "spoof_pair": "",
+      "title": "RELEASE AFTER QUICK CHECKS",
+      "color": "green",
+      "summary": "No real threat indicators. Likely a false positive - confirm the checks and release.",
+      "confidence": "High",
+      "why": "All four independent checks are green and the sender is authenticated.",
+      "message_type": "Ordinary message",
+      "microsoft_note": "",
+      "scorecard": [
+        {
+          "id": "sender",
+          "question": "Is the sender who they claim to be?",
+          "status": "green",
+          "answer": "Yes - DKIM authenticates sender.example (aligned).",
+          "evidence": []
+        },
+        {
+          "id": "files",
+          "question": "Are the attachments dangerous?",
+          "status": "green",
+          "answer": "No attachments.",
+          "evidence": []
+        },
+        {
+          "id": "links",
+          "question": "Do the links lead somewhere dangerous?",
+          "status": "green",
+          "answer": "No links.",
+          "evidence": []
+        },
+        {
+          "id": "ask",
+          "question": "Does it try to trick someone into acting?",
+          "status": "green",
+          "answer": "No manipulation patterns found.",
+          "evidence": []
+        },
+        {
+          "id": "microsoft",
+          "question": "What did Microsoft decide?",
+          "status": "grey",
+          "answer": "None",
+          "evidence": [
+            "compauth pass reason 100: Passed: SPF passed, or DKIM passed with aligned domains"
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "id": "expected",
+          "text": "The recipient was expecting this message (ask them).",
+          "required": true
+        },
+        {
+          "id": "known",
+          "text": "The sender is a known contact or an existing business relationship.",
+          "required": true
+        }
+      ],
+      "if_all_yes": "Release - and submit to Microsoft as a false positive.",
+      "if_any_no": "Do not release. Delete and block (see steps).",
+      "steps": {
+        "DELETE": [
+          "Defender portal > Email & collaboration > Review > Quarantine: select the message > Delete messages (permanent).",
+          "If the recipient asked for release: Deny the release request.",
+          "Submissions > Emails > Submit to Microsoft > \"Should have been blocked\" and tick Block all emails from this sender/domain (Tenant Allow/Block List).",
+          "Block the link domains and file hashes listed under \"Block list\" (Tenant Allow/Block List > URLs / Files).",
+          "Find other copies: Explorer / Threat Explorer (Defender for Office 365) or Content search, filtered by sender and subject; remove them.",
+          "If anyone already clicked, replied, called or entered a password: reset the password, revoke sessions, check MFA methods and inbox rules."
+        ],
+        "VERIFY": [
+          "Leave the message in quarantine.",
+          "Contact the sender through a channel you already trust (phone number from your records, Teams) - never via details in this email.",
+          "Ask the recipient whether they expected it.",
+          "Answer the checks on the left. The recommendation updates: release only if every required check is \"Yes\"."
+        ],
+        "RELEASE": [
+          "Quarantine: select the message > Release > Release to all recipients.",
+          "Tick \"Submit the message to Microsoft to improve detection\" so it learns from the false positive.",
+          "Only if you trust this sender long-term, also allow similar messages (creates a temporary Tenant Allow/Block List entry; default 30 days). Not available for malware/high-confidence phishing - use Submissions for those.",
+          "Do NOT add the domain to anti-spam allowed lists or create mail-flow rules that bypass filtering (Microsoft secure-by-default ignores them for high-confidence threats)."
+        ],
+        "RELEASE_SPOOF": [
+          "Quarantine: select the message > Release > Release to all recipients.",
+          "Submissions > Emails > Submit to Microsoft > \"Should not have been blocked\", and turn on the option to allow emails with similar attributes. For a spoof detection this adds the sender + sending-infrastructure pair to Tenant Allow/Block List > Spoofed senders.",
+          "Recurring sender? Add that domain pair yourself in Tenant Allow/Block List > Spoofed senders > Add (Allow, External) - see \"Spoof allow pair\" below. It allows only this sender from this infrastructure, not anyone using the domain.",
+          "Do NOT add the whole domain to anti-spam allowed domains or create a mail-flow rule that bypasses filtering.",
+          "Tell the sender (via their usual contact) that their SPF/DKIM/DMARC does not cover the service they send from, so they can fix it. Their domain is spoofable until they do."
+        ],
+        "BULK": [
+          "If the user wants it: Quarantine > Release to that user (or let them release it themselves).",
+          "Prefer per-user decisions (the user's Safe Senders list) over organisation-wide allows for marketing mail.",
+          "If many users want this sender, review the bulk threshold (BCL) in your anti-spam policy rather than allow-listing.",
+          "If nobody wants it: delete it, or leave it to expire."
+        ],
+        "RERUN": [
+          "Fix the error shown (usually the download password, or a file too large to inspect) and click Analyze again.",
+          "If it still cannot be analysed: keep it quarantined and treat it as suspicious."
+        ]
+      },
+      "iocs": {
+        "sender": "",
+        "sender_domain": "",
+        "urls": [],
+        "domains": [],
+        "sha256": [],
+        "origin_ip": "198.51.100.20",
+        "not_blocked": []
+      },
+      "disclaimer": "Confidence reflects how strongly the offline evidence and Microsoft's verdict agree. No static review is 100% - your checks close the gap."
+    },
+    "assessment": {
+      "level": "NO STRONG INDICATORS",
+      "headline": "No strong indicators found - this is NOT a safe verdict.",
+      "advice": "Still verify the sender and business context. Static checks cannot see zero-day exploits, QR images or links that turn malicious later.",
+      "counts": {
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+        "info": 1
+      },
+      "suspicious_links": 0
+    }
+  }
 }

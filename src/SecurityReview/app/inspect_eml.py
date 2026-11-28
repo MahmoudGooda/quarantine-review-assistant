@@ -21,12 +21,14 @@ import hashlib
 import hmac
 import html
 import io
+import importlib.util
 import json
 import lzma
 import os
 import re
 import struct
 import sys
+import time
 import unicodedata
 import zipfile
 import zlib
@@ -38,6 +40,12 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 VERSION = '2.3.1'
+
+# Isolated mode excludes the script directory from the import search path.
+_explain_spec = importlib.util.spec_from_file_location('attachment_explain', Path(__file__).with_name('attachment_explain.py'))
+attachment_explain = importlib.util.module_from_spec(_explain_spec)
+_explain_spec.loader.exec_module(attachment_explain)
+EXPLAIN_SECONDS = 500
 
 # --------------------------------------------------------------------------- limits
 MAX_SOURCE = 150 * 1024 * 1024          # input file on disk
@@ -654,8 +662,18 @@ class Report:
         self._reported_errors: set[str] = set()
         self.complete = True
         self.urls: dict[str, dict] = {}
+        self.attachment_data = {}
+        self.attachment_at = {}
+
+    def attachment(self, node, raw_name, where):
+        state = {'name': raw_name or node['name'], 'findings': [], 'limits': []}
+        self.attachment_data[id(node)] = state
+        self.attachment_at[where] = state
 
     def add(self, severity: str, code: str, title: str, detail: str = '', where: str = ''):
+        state = self.attachment_at.get(where)
+        if state is not None:
+            state['findings'].append((severity, code, title, detail, ATTACK.get(code, '')))
         key = (code, title, where)
         for f in self.findings:
             if (f['code'], f['title'], f['where']) == key:
@@ -674,6 +692,9 @@ class Report:
     def skipped(self, node: dict, where: str, reason: str):
         node['note'] = reason
         self.fail(f'{where}: {reason}')
+        state = self.attachment_data.get(id(node))
+        if state is not None:
+            state['limits'].append(reason)
 
 
 # =========================================================================== URL analysis
@@ -1095,6 +1116,7 @@ def new_node(name: str, kind_hint: str = '') -> dict:
 
 
 def name_flags(rep: Report, node: dict, raw_name: str, where: str):
+    rep.attachment(node, raw_name, where)
     name = raw_name or ''
     base = name.replace('\\', '/').split('/')[-1]
     ext = ext_of(base)
@@ -1128,6 +1150,8 @@ def analyze_blob(rep: Report, node: dict, data: bytes, where: str, budget: Budge
                  is_attachment: bool = True):
     """Fingerprint and deep-inspect bytes that belong to an attachment or archive entry."""
     node['where'] = where
+    rep.attachment_data[id(node)]['payload'] = data
+    rep.attachment_data[id(node)]['depth'] = depth
     node['size'] = len(data)
     node['hashes'] = hashes(data)
     kind, desc = identify(data)
@@ -2417,6 +2441,7 @@ def assess(rep: Report) -> dict:
 
 
 def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | None = None) -> dict:
+    deadline = time.monotonic() + EXPLAIN_SECONDS
     rep = Report()
     budget = Budget()
     size = path.stat().st_size
@@ -2503,6 +2528,8 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
                 result['container']['kind'] = 'archive'
                 root = new_node(path.name)
                 root['where'] = path.name
+                rep.attachment(root, path.name, path.name)
+                rep.attachment_data[id(root)].update(payload=data, depth=0)
                 rep.add('info', 'NOT_QUARANTINE', 'No email found in this ZIP', 'Reviewed as a stand-alone archive.', path.name)
                 progress('Inspecting archive...')
                 ctx['candidates'] = outer_cands
@@ -2524,7 +2551,11 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
     result['unlocked'] = ctx.get('unlocked', [])
     result['assessment'] = assess(rep)
     result['decision'] = build_decision(result, rep, (config or {}).get('trusted_partner_domains', []))
+    # Redaction reconstructs the legacy tree. Capture the corresponding nodes before it runs.
+    original_nodes = list(attachment_explain.nodes(result))
     redact_report_passwords(result, ctx['report_passwords'])
+    attachment_explain.populate(result, original_nodes, rep.attachment_data, budget.used,
+                                ctx['report_passwords'], deadline, globals())
     return result
 
 

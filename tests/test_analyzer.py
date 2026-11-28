@@ -61,6 +61,8 @@ def test_case(case: str, samples: dict, tmp_path: Path):
     proc, rep = analyze(sample, tmp_path)
 
     assert proc.returncode == exp['exit_code'], proc.stderr
+    frozen = exp['legacy_v2_3_1']
+    assert {key: rep[key] for key in frozen} == frozen
     assert rep['assessment']['level'] == exp['assessment_level']
 
     for key, want in exp.get('decision', {}).items():
