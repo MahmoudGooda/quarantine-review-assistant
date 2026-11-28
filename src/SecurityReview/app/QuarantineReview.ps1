@@ -1776,7 +1776,21 @@ function Start-Analysis {
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
     try {
-        if (-not $proc.Start()) { throw 'Python did not start.' }
+        # The redirected writer can emit its encoding preamble before the raw byte write.
+        $savedInputEncoding = $null
+        try {
+            if ($psi.PSObject.Properties['StandardInputEncoding']) {
+                $psi.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+            } elseif ([Console]::InputEncoding.GetPreamble().Length) {
+                # Framework uses the console encoding when it creates the stdin writer.
+                $savedInputEncoding = [Console]::InputEncoding
+                [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+            }
+            $started = $proc.Start()
+        } finally {
+            if ($savedInputEncoding) { [Console]::InputEncoding = $savedInputEncoding }
+        }
+        if (-not $started) { throw 'Python did not start.' }
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
         $bytes = [System.Text.Encoding]::ASCII.GetBytes($secret + "`n")

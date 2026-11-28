@@ -505,6 +505,75 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
     }
 }
 
+Describe 'Review window: production analyzer input' {
+    It 'sends the package password and one LF without a BOM on <Version>' -ForEach @(
+        @{ Version = '5.1'; Program = 'powershell.exe' }
+        @{ Version = '7'; Program = 'pwsh.exe' }
+    ) {
+        $dir = Join-Path $TestDrive "stdin-$Version"
+        Push-Location $script:Repo
+        try {
+            & python -B tests/make_samples.py --explain-renderer-input --out $dir
+            $LASTEXITCODE | Should -Be 0
+        } finally { Pop-Location }
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $dir 'app') -Recurse
+        $copy = Join-Path $dir 'app\QuarantineReview.ps1'
+        $probe = @'
+    $shotItem.Tag = Join-Path $Screenshot 'explain-renderer.zip'
+    $PythonExe = (Get-Command python -ErrorAction Stop).Source
+    $script:LastJson = Join-Path $Screenshot 'result.json'
+    $script:LastText = Join-Path $Screenshot 'result.txt'
+    $script:ProgressFile = Join-Path $Screenshot 'progress.txt'
+    function Invoke-AnalyzerInputProbe {
+        $pwdBox.Text = 'Sample-Pass-123'
+        $bAnalyze.Enabled = $true
+        Start-Analysis
+        $runTimer.Stop()
+        $child = $script:Run.Proc
+        if (-not $child) { throw "Analysis did not start. $($status.Text)" }
+        try {
+            if (-not $child.WaitForExit(30000)) { $child.Kill(); throw 'Analyzer did not exit' }
+            if ($child.ExitCode -ne 0) { throw "Analyzer failed. $($script:Run.Err.Result)" }
+            return (Get-Content -LiteralPath $script:LastJson -Raw -Encoding UTF8 | ConvertFrom-Json)
+        } finally {
+            $child.Dispose()
+            $script:Run = $null
+            Set-Busy $false
+        }
+    }
+    $originalEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($true)
+        $analyzed = Invoke-AnalyzerInputProbe
+        if ($analyzed.container.password_status -ne 'ok') { throw 'The real analyzer did not accept the package password' }
+        if ([Console]::InputEncoding.GetPreamble().Length -ne 3) { throw 'The sender changed the ambient input encoding' }
+        $Backend = Join-Path $Screenshot 'observe-stdin.py'
+        $observed = Invoke-AnalyzerInputProbe
+        if ($observed.has_bom) { throw 'The production sender added a UTF-8 BOM' }
+        if (-not $observed.single_lf) { throw 'The production sender did not send exactly one trailing LF' }
+    } finally { [Console]::InputEncoding = $originalEncoding }
+    [void]$form.Close()
+    exit 0
+'@
+        # The backend substitute observes the wire format without storing or printing the password.
+        $observer = @'
+import json
+import sys
+from pathlib import Path
+
+data = sys.stdin.buffer.read()
+result = {"has_bom": data.startswith(b"\xef\xbb\xbf"),
+          "single_lf": data.count(b"\n") == 1 and data.endswith(b"\n") and not data.endswith(b"\r\n")}
+Path(sys.argv[sys.argv.index("--json-out") + 1]).write_text(json.dumps(result), encoding="ascii")
+'@
+        [IO.File]::WriteAllText((Join-Path $dir 'observe-stdin.py'), $observer)
+        $source = [IO.File]::ReadAllText($copy).Replace("    Save-ShotImage 'empty'", $probe)
+        [IO.File]::WriteAllText($copy, $source, [Text.UTF8Encoding]::new($true))
+        $probeOutput = & $Program -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($probeOutput | Out-String)
+    }
+}
+
 Describe 'Review window: step 2 Continue button (child Windows PowerShell 5.1)' {
     BeforeAll {
         $root = Join-Path $TestDrive 'cont-root'
