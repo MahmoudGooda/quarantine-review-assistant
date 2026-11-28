@@ -17,6 +17,7 @@ import argparse
 import base64
 import json
 import random
+import runpy
 import struct
 import zlib
 from email.message import EmailMessage
@@ -282,13 +283,26 @@ def explain_pe(*, clr=False):
     return bytes(data)
 
 
-def explain_lnk():
-    # Relative target and Unicode StringData. The dummy argument decodes to no command.
+SHORTCUT_TARGET = 'powershell.exe'
+SHORTCUT_ARGUMENTS = '-enc AA=='
+RENDERER_EVIDENCE = 'Synthetic observation placeholder'
+
+
+def explain_lnk(*, relative_target=SHORTCUT_TARGET, arguments=SHORTCUT_ARGUMENTS):
+    """Build independent Unicode StringData fields in memory."""
     header = bytearray(76)
     header[:20] = bytes.fromhex('4c000000 0114020000000000c000000000000046')
     struct.pack_into('<I', header, 20, 0xf8)
-    values = ('powershell.exe', r'C:\Synthetic', '-enc AA==', 'placeholder.ico')
-    return bytes(header) + b''.join(struct.pack('<H', len(s)) + s.encode('utf-16-le') for s in values) + bytes(4)
+
+    def string_data(value):
+        encoded = value.encode('utf-16-le')
+        return struct.pack('<H', len(encoded) // 2) + encoded
+
+    target_field = string_data(relative_target)
+    working_field = string_data(r'C:\Synthetic')
+    argument_field = string_data(arguments)
+    icon_field = string_data('placeholder.ico')
+    return bytes(header) + target_field + working_field + argument_field + icon_field + bytes(4)
 
 
 def explain_ole():
@@ -343,7 +357,7 @@ def explain_script_fixtures():
     archived = zipcrypto_free_zip([('nested.txt', b'Synthetic attachment, see https://nested.example/review')])
     embedded = b'<html><script>/* ' + base64.b64encode(archived) + b' */</script></html>'
     svg = b'<svg><script>/* ActiveXObject( */</script></svg>'
-    ps = bytes.fromhex('fffe') + '# powershell -enc AA==\nparam()'.encode('utf-16-le')
+    ps = bytes.fromhex('fffe') + '# Synthetic source marker\nparam()'.encode('utf-16-le')
     unknown = b'\x00\x01\x02\x03\x00 synthetic string with example.invalid and 198.51.100.2\x00'
     return [('markers.js', marker), ('wrapper.html', embedded), ('drawing.svg', svg), ('utf16.ps1', ps), ('unknown.bin', unknown)]
 
@@ -406,19 +420,42 @@ def explain_onenote():
     return bytes(header) + chunk + bytes(-len(chunk) % 8) + bytes.fromhex('22a7fb71790f0b4abb13899256426b24')
 
 
+def build_explain_renderer_report(out_dir):
+    """Use real report formatters with deterministic, neutral evidence for UI tests."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    hostile_name = 'report\u202e https://files.invalid/' + 'x' * 150 + '.bin'
+    mail = build_eml('Synthetic attachment review', 'This message is a synthetic demonstration.', attachments=[
+        ('review-shortcut.lnk', 'application', 'octet-stream',
+         explain_lnk(relative_target='review-fixture.exe', arguments='review argument placeholder')),
+        (hostile_name, 'application', 'octet-stream', b'\0\x01\x02'),
+    ])
+    source = out_dir / 'explain-renderer.eml'
+    source.write_bytes(mail)
+    backend = Path(__file__).resolve().parents[1] / 'src' / 'SecurityReview' / 'app' / 'inspect_eml.py'
+    analyzer = runpy.run_path(str(backend))
+    report = analyzer['inspect_input'](source, {}, analyzer['Progress'](None))
+    explain = report['messages'][0]['children'][0]['explain']
+    observation = {'id': 'LNK_ENCODED_COMMAND', 'severity': 'High', 'sentence': 'This synthetic observation exercises the report controls.',
+                   'evidence': RENDERER_EVIDENCE, 'where': explain['coverage']['where'], 'attack': '', 'offset': 78}
+    explain['indicators'].insert(0, observation)
+    explain['summary'] = [{key: observation[key] for key in ('sentence', 'evidence', 'where')} | {'indicator_id': observation['id']}]
+    explain['new_high_count'] = 1
+    explain['first_new_high'] = observation['id']
+    explain['text'] = analyzer['attachment_explain'].render_explanation(explain)
+    json_path = out_dir / 'explain-renderer.json'
+    text_path = out_dir / 'explain-renderer.txt'
+    json_path.write_text(json.dumps(report, ensure_ascii=True), encoding='utf-8')
+    text_path.write_text(analyzer['render_text'](report), encoding='utf-8')
+    return json_path, text_path
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--out', default=str(Path(__file__).parent / '.samples'))
-    ap.add_argument('--explain-lnk', action='store_true', help='Generate one synthetic shortcut review for WinForms tests.')
+    ap.add_argument('--explain-renderer', action='store_true', help='Generate a neutral synthetic report for WinForms tests.')
     args = ap.parse_args()
-    if args.explain_lnk:
-        out_dir = Path(args.out)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        hostile_name = 'report\u202e https://files.invalid/' + 'x' * 150 + '.bin'
-        mail = build_eml('Synthetic shortcut review', 'This message is a synthetic demonstration.',
-                         attachments=[('review-shortcut.lnk', 'application', 'octet-stream', explain_lnk()),
-                                      (hostile_name, 'application', 'octet-stream', b'\x00\x01\x02')])
-        (out_dir / 'explain-lnk.zip').write_bytes(package(mail, 'zipcrypto'))
+    if args.explain_renderer:
+        build_explain_renderer_report(Path(args.out))
         raise SystemExit(0)
     made = build_all(Path(args.out))
     print(json.dumps({k: {**v, 'path': str(v['path'])} for k, v in made.items()}, indent=2))

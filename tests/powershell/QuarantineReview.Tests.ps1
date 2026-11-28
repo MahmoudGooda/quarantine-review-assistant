@@ -466,6 +466,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         $jump.PerformClick()
         if ($tabs.SelectedTab -ne $tFindings -or -not $script:ExplainOpen) { throw 'Observation button did not open the Evidence panel' }
         if ($explainText.Text -notmatch '\[High\] LNK_ENCODED_COMMAND') { throw 'Observation evidence missing from the panel' }
+        if (-not $explainText.Text.Contains('Synthetic observation placeholder')) { throw 'Neutral renderer evidence missing from the panel' }
         $bExplainCopy.PerformClick()
         if ($script:CapturedCopy -cne $explainText.Text) { throw 'Copy changed the shown panel text' }
         [IO.File]::WriteAllText((Join-Path $Screenshot 'copied.txt'), $script:CapturedCopy)
@@ -483,14 +484,12 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
 '@
         $source = $source.Replace("        Save-ShotImage 'result'", $probe)
         [IO.File]::WriteAllText($copy, $source, [Text.UTF8Encoding]::new($true))
-        $json = Join-Path $TestDrive 'explain-result.json'
-        $report = Join-Path $TestDrive 'explain-report.txt'
+        $json = Join-Path $TestDrive 'explain-renderer.json'
+        $report = Join-Path $TestDrive 'explain-renderer.txt'
         $dir = Join-Path $TestDrive 'explain-probe'
         Push-Location $script:Repo
         try {
-            & python -B tests/make_samples.py --explain-lnk --out $TestDrive
-            $LASTEXITCODE | Should -Be 0
-            'Sample-Pass-123' | & python -I -B -X utf8 src/SecurityReview/app/inspect_eml.py --input (Join-Path $TestDrive 'explain-lnk.zip') --password-stdin --json-out $json --text-out $report
+            & python -B tests/make_samples.py --explain-renderer --out $TestDrive
             $LASTEXITCODE | Should -Be 0
         } finally { Pop-Location }
         $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1

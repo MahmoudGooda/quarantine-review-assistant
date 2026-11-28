@@ -132,13 +132,9 @@ def test_truncated_binary_attachment_reports_partial_coverage(tmp_path, name, or
 
 
 def test_lnk_notice_and_panel_text_are_in_the_saved_report(tmp_path):
-    from make_samples import explain_lnk
+    from make_samples import RENDERER_EVIDENCE, build_explain_renderer_report
 
-    path = write_message(tmp_path, [('shortcut.lnk', explain_lnk()), ('inventory.bin', b'\0\x01\x02')])
-    output = tmp_path / 'report.json'
-    report_path = tmp_path / 'report.txt'
-    process = run_cli(path, '', output, '--password-stdin', '--text-out', str(report_path))
-    assert process.returncode == 0, process.stderr
+    output, report_path = build_explain_renderer_report(tmp_path)
     report = json.loads(output.read_bytes())
     saved = report_path.read_text(encoding='utf-8')
     notice = ('Explain this attachment found 1 high-severity observations that this recommendation does not use yet. '
@@ -151,6 +147,7 @@ def test_lnk_notice_and_panel_text_are_in_the_saved_report(tmp_path):
         assert node['explain']['identity']['name'] in block
         assert '\nLimitations\n' in block
     assert '[High] LNK_ENCODED_COMMAND' in report['messages'][0]['children'][0]['explain']['text']
+    assert RENDERER_EVIDENCE in saved
 
 
 def test_script_indicators_and_explain_only_zip_children(tmp_path):
@@ -178,7 +175,7 @@ def test_script_indicators_and_explain_only_zip_children(tmp_path):
     assert {'SVG_ACTIVE', 'SCRIPT_AUTOMATION'} <= {row['id'] for row in svg['indicators']}
     ps = explanations['utf16.ps1']
     assert ps['identity']['detected_type'] == 'PowerShell source'
-    assert 'SCRIPT_ENCODED_COMMAND' in {row['id'] for row in ps['indicators']}
+    assert 'SCRIPT_ENCODED_COMMAND' not in {row['id'] for row in ps['indicators']}
     assert 'SCRIPT_ENCODED_COMMAND' not in {row['code'] for row in report['findings']}
 
     wrapper = explanations['wrapper.html']
@@ -357,6 +354,44 @@ def test_source_parser_distinguishes_function_markers_from_addresses(reader_cont
     offsets = {row['id']: row['text_offset'] for row in script.indicators}
     assert offsets['SCRIPT_DYNAMIC_CODE'] == 3
     assert offsets['ATTACHMENT_URL'] == 9
+
+
+def test_script_launcher_recognizer_alone(reader_context):
+    from make_samples import SHORTCUT_TARGET
+
+    expression = reader_context.helpers.SCRIPT_LAUNCHER_WINDOW
+    match = expression.search('# ' + SHORTCUT_TARGET)
+    assert match.span('launcher') == (2, 2 + len(SHORTCUT_TARGET))
+    assert expression.search('# review-fixture.exe') is None
+
+
+def test_script_option_recognizer_alone(reader_context):
+    from make_samples import SHORTCUT_ARGUMENTS
+
+    expression = reader_context.helpers.ENCODED_OPTION
+    assert expression.fullmatch(SHORTCUT_ARGUMENTS)
+    assert expression.search('review argument placeholder') is None
+
+
+@pytest.mark.parametrize('option_position', [31, None, 1])
+def test_script_encoded_command_uses_structured_observations(reader_context, option_position):
+    from make_samples import SHORTCUT_ARGUMENTS, SHORTCUT_TARGET
+
+    helpers = reader_context.helpers
+    evidence = reader_context.evidence('markers.ps1')
+    launcher = helpers.SCRIPT_LAUNCHER_WINDOW.search('// ' + SHORTCUT_TARGET)
+    option = helpers.ENCODED_OPTION.fullmatch(SHORTCUT_ARGUMENTS)
+    option_span = None if option_position is None else (option_position + option.start(), option_position + option.end())
+    helpers.record_script_invocation(evidence, launcher.span('launcher'), option_span)
+    if option_position == 31:
+        observation, = evidence.indicators
+        assert observation['id'] == 'SCRIPT_ENCODED_COMMAND'
+        assert observation['severity'] == 'High'
+        assert observation['text_offset'] == 3
+        assert observation['option_text_offset'] == 31
+        assert evidence.limitations[0]['text_offset'] == 31
+    else:
+        assert evidence.indicators == []
 
 
 def test_short_or_truncated_source_and_fallback_attachments_have_coverage(tmp_path):

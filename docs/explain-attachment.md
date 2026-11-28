@@ -94,7 +94,7 @@ Each row describes the evidence needed to emit the indicator. A severity range m
 | `LNK_WORKING_DIRECTORY` | Info | The shortcut declares a working directory. Requires the StringData working directory field. |
 | `LNK_ICON_LOCATION` | Info | The shortcut declares a location for its icon. Requires the StringData icon field. |
 | `LNK_LOLBIN` | Medium | The target name matches a Windows utility that can execute commands or load code. Requires its name in a target path. |
-| `LNK_ENCODED_COMMAND` | High | A shortcut targets PowerShell with an encoded-command option. Requires both the target and argument marker. |
+| `LNK_ENCODED_COMMAND` | High | A shortcut targets PowerShell with an encoded-command option. The observation records the two fields' byte offsets separately. |
 | `URL_SHORTCUT` | High | A shortcut can open a remote address. Requires the shortcut suffix or internet shortcut header marker. |
 
 ### Office, PDF and RTF
@@ -150,7 +150,7 @@ Each row describes the evidence needed to emit the indicator. A severity range m
 | `SCRIPT_DYNAMIC_CODE` | Medium | The text contains a function that can interpret text as code. Requires `eval` or `Function`. |
 | `SCRIPT_OBFUSCATION` | Medium | The text contains a function that can reconstruct encoded text. Requires `atob` or `fromCharCode`. |
 | `SCRIPT_AUTOMATION` | Medium | The text refers to Windows automation. Requires `ActiveXObject` or `WScript.Shell`. |
-| `SCRIPT_ENCODED_COMMAND` | High | The text contains a PowerShell invocation and an encoded-command option. Requires both markers in the same bounded invocation text. |
+| `SCRIPT_ENCODED_COMMAND` | High | The text contains launcher and encoded-option markers in the same bounded window. The observation records each marker's character offset. |
 | `EMBEDDED_BLOB` | Medium | The attachment contains a long encoded block. Requires the encoded character pattern and its length. The new scan also records entropy. |
 | `BASE64_PAYLOAD_TYPE` | Medium or Info | A decoded block starts with a recognized signature. Requires bounded base64 decoding and the child signature. Executable or script types use Medium. |
 | `PRINTABLE_STRING` | Info | The inspected bytes contain readable text. Requires a bounded printable run. |

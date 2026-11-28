@@ -16,6 +16,7 @@ ROOT = TESTS.parent
 ANALYZER = ROOT / 'src' / 'SecurityReview' / 'app' / 'inspect_eml.py'
 SAMPLES = TESTS / '.samples'
 EXPECTED = TESTS / 'expected'
+FROZEN_LEGACY = json.loads((TESTS / 'legacy_v2_3_1.json').read_text(encoding='utf-8'))
 SEV = {'info': 0, 'low': 1, 'medium': 2, 'high': 3}
 
 sys.path.insert(0, str(TESTS))
@@ -50,6 +51,7 @@ CASES = sorted(p.stem for p in EXPECTED.glob('*.json'))
 
 def test_every_sample_has_an_expectation():
     assert set(CASES) == set(make_samples.CASES), 'tests/expected and make_samples.CASES are out of sync'
+    assert set(CASES) == set(FROZEN_LEGACY), 'the frozen v2.3.1 results are out of sync'
 
 
 @pytest.mark.parametrize('case', CASES)
@@ -61,8 +63,12 @@ def test_case(case: str, samples: dict, tmp_path: Path):
     proc, rep = analyze(sample, tmp_path)
 
     assert proc.returncode == exp['exit_code'], proc.stderr
-    frozen = exp['legacy_v2_3_1']
+    frozen = FROZEN_LEGACY[case]
     assert {key: rep[key] for key in frozen} == frozen
+    roots = rep['messages'] + ([rep['other']] if rep['other'] else [])
+    attachments = [node for root in roots for node in walk(root) if node['kind'] not in ('message', 'dir')]
+    assert len(attachments) == exp['explain']['nodes']
+    assert all(node['explain']['explain_schema'] == exp['explain']['schema'] for node in attachments)
     assert rep['assessment']['level'] == exp['assessment_level']
 
     for key, want in exp.get('decision', {}).items():

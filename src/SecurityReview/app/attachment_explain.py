@@ -291,8 +291,12 @@ def render_explanation(explain):
             where += f" · decoded stream at byte {row['stream_offset']}"
         if 'offset' in row:
             where += f" · byte {row['offset']}"
+        if 'target_offset' in row:
+            where += f" · target at byte {row['target_offset']}"
         if 'text_offset' in row:
             where += f" · character {row['text_offset']}"
+        if 'option_text_offset' in row:
+            where += f" · option at character {row['option_text_offset']}"
         lines.extend([f"  Evidence · {row['evidence']}", f'  Where · {where}'])
 
     for row in explain['summary']:
@@ -562,7 +566,7 @@ def inspect_lnk(ex, data):
         option = ENCODED_OPTION.search(arguments) if name == 'powershell' else None
         if option:
             ex.add('LNK_ENCODED_COMMAND', 'high', 'The shortcut targets PowerShell and supplies an encoded-command option.',
-                   f'{ex.quote(target, cap=56)} with {ex.quote(option[0].strip(), cap=56)}', offset=argument_offset)
+                   'Target and option matched in separate shortcut fields.', offset=argument_offset, target_offset=offset)
     if not targets:
         ex.partial('No target path could be read from the supported shortcut fields', 'Shell Link flags')
     ex.limit('QRA did not resolve or run the shortcut target.', 'Static Shell Link inspection')
@@ -921,7 +925,7 @@ SCRIPT_SIGNALS = {
     'SCRIPT_OBFUSCATION': (r'\b(?:atob|fromCharCode)\s*\(', 'Script text contains a function that can reconstruct hidden text.'),
     'SCRIPT_AUTOMATION': (r'\b(?:ActiveXObject|WScript\.Shell)\b', 'Script text refers to Windows automation that can interact with the system.'),
 }
-POWERSHELL = re.compile(r'(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]{0,512}')
+SCRIPT_LAUNCHER_WINDOW = re.compile(r'(?i)(?P<launcher>\b(?:powershell|pwsh)(?:\.exe)?\b)[^\r\n]{0,512}')
 BASE64_BLOB = re.compile(r'(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{160,}={0,2}(?![A-Za-z0-9+/=])')
 PAYLOAD_KINDS = {'pe', 'elf', 'macho', 'zip', 'pdf', 'ole', 'lnk', 'iso', 'onenote', 'rtf', 'htm', 'html', 'svg', 'eml', 'script',
                  'rar', '7z', 'chm', 'cab', 'image', 'vhd', 'gzip', 'tnef'}
@@ -980,6 +984,17 @@ def inspect_printable(ex, data, text=None):
         ex.add('PRINTABLE_STRING', 'info', 'These bytes contain readable text.', ex.quote(SAMPLE_PHRASE, evidence=True), **location)
 
 
+def record_script_invocation(ex, launcher_span, option_span):
+    launcher_start, launcher_end = launcher_span
+    if option_span is None or not launcher_end <= option_span[0] < option_span[1] <= launcher_end + 512:
+        return False
+    ex.add('SCRIPT_ENCODED_COMMAND', 'high', 'Script text contains a PowerShell invocation with an encoded-command option.',
+           'Launcher and option markers matched in the same text window.',
+           text_offset=launcher_start, option_text_offset=option_span[0])
+    ex.limit('QRA did not interpret the encoded command as program instructions.', 'Encoded-option marker', text_offset=option_span[0])
+    return True
+
+
 def inspect_script(ex, text, depth, label):
     inspect_printable(ex, b'', text)
     if label in {'HTML document', 'HTML Application', 'SVG image', 'Windows Script File'}:
@@ -992,13 +1007,11 @@ def inspect_script(ex, text, depth, label):
             ex.add(code, 'medium', sentence, ex.quote(match[0]), text_offset=match.start())
             if code == 'SCRIPT_OBFUSCATION':
                 ex.limit('Obfuscated script could not be fully read.', ex.quote(match[0]), text_offset=match.start())
-    for match in POWERSHELL.finditer(text):
+    for match in SCRIPT_LAUNCHER_WINDOW.finditer(text):
         ex.check()
         option = ENCODED_OPTION.search(match[0])
-        if option:
-            ex.add('SCRIPT_ENCODED_COMMAND', 'high', 'Script text contains a PowerShell invocation with an encoded-command option.',
-                   ex.quote(match[0][:option.end()]), text_offset=match.start())
-            ex.limit('QRA did not interpret the encoded command as program instructions.', ex.quote(option[0]), text_offset=match.start() + option.start())
+        option_span = (match.start() + option.start(), match.start() + option.end()) if option else None
+        if record_script_invocation(ex, match.span('launcher'), option_span):
             break
     if label == 'SVG image':
         if not re.search(r'</svg\s*>|<svg\b[^>]{0,4096}/>\s*\Z', text, flags=re.I):
