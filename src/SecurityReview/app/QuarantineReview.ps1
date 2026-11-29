@@ -23,7 +23,7 @@ trap {
     break
 }
 
-$AppVersion = '2.3.1'
+$AppVersion = '2.3.2'
 $ReviewRoot = 'C:\Review'
 $AppDir     = $PSScriptRoot
 $Incoming   = Join-Path $ReviewRoot 'Incoming'
@@ -189,7 +189,7 @@ New-StepCard 3 'Analyze'
 New-StepCard 4 'Decide'
 
 # ---- step 1: choose the package
-$hint1 = New-Hint 'Files you saved into Incoming on the host. The newest is selected.' 1
+$hint1 = New-Hint 'Select a package from Incoming, then click OK.' 1
 $fileList = New-Object System.Windows.Forms.ListView
 $fileList.View = 'Details'; $fileList.FullRowSelect = $true; $fileList.HideSelection = $false; $fileList.MultiSelect = $false
 $fileList.HeaderStyle = 'Nonclickable'
@@ -199,7 +199,9 @@ $bBrowse = New-QraButton 'Browse...' 'Secondary' $QraGlyph.Folder
 $bBrowse.Size = New-Object System.Drawing.Size(112, 30)
 $bRefresh = New-QraButton 'Refresh' 'Secondary' $QraGlyph.Refresh
 $bRefresh.Size = New-Object System.Drawing.Size(100, 30)
-Add-StepBody 1 @($fileList, $bBrowse, $bRefresh)
+$bPackageOK = New-QraButton 'OK' 'Primary'
+$bPackageOK.Size = New-Object System.Drawing.Size(88, 30); $bPackageOK.Enabled = $false
+Add-StepBody 1 @($fileList, $bBrowse, $bRefresh, $bPackageOK)
 
 # ---- step 2: the download password
 $hint2 = New-Hint 'The password you typed in Defender > Download message (not your account password).' 2
@@ -342,11 +344,72 @@ $lvSummary = New-ListView @('Item', 'Value') @(190, 760)
 $tSummary.Controls.Add($lvSummary)
 
 $tFindings = New-Tab 'Findings'
-$lvFindings = New-ListView @('Severity', 'Finding', 'Where', 'Details', 'ATT&CK') @(80, 300, 300, 480, 90)
-$findDetail = New-ReadOnlyText $false
-$findDetail.Dock = 'Bottom'; $findDetail.Height = 104; $findDetail.Font = New-Font 9.5; $findDetail.BackColor = $C.Surface
+$findingSplit = New-Object Windows.Forms.SplitContainer
+$findingSplit.Dock = 'Fill'
+$findingSplit.Add_SizeChanged({
+    if (-not $findingSplit.Tag -and $findingSplit.Width -gt (S 380)) {
+        $findingSplit.SplitterDistance = [int]($findingSplit.Width * 0.36)
+        $findingSplit.Tag = 'Initialized'
+    }
+})
+$tFindings.Controls.Add($findingSplit)
+$lvFindings = New-ListView @('Finding', 'Severity', 'Where') @(220, 80, 200)
+$lvFindings.View = 'Tile'; $lvFindings.MultiSelect = $false
+$lvFindings.Add_SizeChanged({
+    if ($lvFindings.ClientSize.Width -gt (S 100)) {
+        $lvFindings.TileSize = New-Object Drawing.Size(($lvFindings.ClientSize.Width - (S 24)), (S 68))
+    }
+})
+$findDetail = New-Object Windows.Forms.FlowLayoutPanel
+$findDetail.FlowDirection = 'TopDown'; $findDetail.WrapContents = $false; $findDetail.AutoScroll = $true; $findDetail.Padding = SPad 12 8 12 8
+$findDetail.Add_SizeChanged({ if ($script:LayoutReady) { Set-WrapIn $findDetail $findDetail.ClientSize.Width } })
 $findDetail.Text = 'Select a finding to see its full location and details.'
-$tFindings.Controls.Add($lvFindings); $tFindings.Controls.Add($findDetail)
+$findingSplit.Panel1.Controls.Add($lvFindings)
+$findDetail.Dock = 'Fill'
+$findingSplit.Panel2.Controls.Add($findDetail)
+
+$explainToolbar = New-Object System.Windows.Forms.TableLayoutPanel
+$explainToolbar.Dock = 'Top'; $explainToolbar.AutoSize = $true; $explainToolbar.ColumnCount = 2
+[void]$explainToolbar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent', 100)))
+[void]$explainToolbar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('AutoSize')))
+$explainSelector = New-Object System.Windows.Forms.ComboBox
+$explainSelector.Dock = 'Fill'; $explainSelector.DropDownStyle = 'DropDownList'; $explainSelector.DisplayMember = 'Label'
+$explainSelector.Anchor = 'Left,Right'; $explainSelector.TabIndex = 0; $explainSelector.Enabled = $false
+$bExplain = New-QraButton 'Explain this attachment' 'Secondary'
+$bExplain.Size = New-Object Drawing.Size(190, 34); $bExplain.TabIndex = 1; $bExplain.Enabled = $false
+$explainToolbar.Controls.Add($explainSelector, 0, 0); $explainToolbar.Controls.Add($bExplain, 1, 0)
+
+$explainPanel = New-Object System.Windows.Forms.Panel
+$explainPanel.Dock = 'Fill'; $explainPanel.Visible = $false; $explainPanel.TabIndex = 2
+$explainBody = New-Object Windows.Forms.FlowLayoutPanel
+$explainBody.Dock = 'Fill'; $explainBody.FlowDirection = 'TopDown'; $explainBody.WrapContents = $false
+$explainBody.AutoScroll = $true; $explainBody.Padding = SPad 10 4 10 12
+$explainBody.Add_SizeChanged({ if ($script:LayoutReady) { Resize-Explanation } })
+$script:ExplanationCopy = ''
+$explainFooter = New-Object System.Windows.Forms.FlowLayoutPanel
+$explainFooter.Dock = 'Bottom'; $explainFooter.AutoSize = $true; $explainFooter.WrapContents = $true; $explainFooter.TabIndex = 1
+$bExplainCopy = New-QraButton 'Copy (Sandbox only)' 'Secondary'
+$bExplainCopy.Size = New-Object Drawing.Size(175, 34); $bExplainCopy.TabIndex = 0
+$bExplainClose = New-QraButton 'Close' 'Secondary'
+$bExplainClose.Size = New-Object Drawing.Size(90, 34); $bExplainClose.TabIndex = 1
+$explainHint = New-Object System.Windows.Forms.Label
+$explainHint.TextAlign = 'MiddleLeft'; $explainHint.AutoSize = $true; $explainHint.Dock = 'Bottom'; $explainHint.ForeColor = $C.TextMuted
+$explainHint.Text = 'Ctrl+S saves the report.'
+$bExplainCopy.Enabled = $InSandbox -or [bool]$Screenshot
+$explainCopyStatus = New-Object System.Windows.Forms.Label
+$explainCopyStatus.AutoSize = $true; $explainCopyStatus.ForeColor = $C.Text; $explainCopyStatus.Anchor = 'Left'
+$explainFooter.Controls.AddRange(@($bExplainCopy, $bExplainClose, $explainCopyStatus))
+$explainPanel.Controls.AddRange(@($explainBody, $explainFooter, $explainHint))
+$findingSplit.Panel2.Controls.Add($explainPanel); $tFindings.Controls.Add($explainToolbar)
+$explainToolbar.TabIndex = 0; $lvFindings.TabIndex = 1; $findDetail.TabIndex = 2
+$script:ExplainOpen = $false; $script:ExplainReturnFocus = $null; $script:FirstNewHigh = $null
+
+Set-Access $explainToolbar 'Attachment explanation controls'
+Set-Access $explainSelector 'Attachments' 'Select an attachment and press Enter to see its explanation.'
+Set-Access $bExplain 'Explain this attachment'; Set-Access $explainPanel 'Attachment explanation panel'
+Set-Access $explainBody 'Attachment explanation'; Set-Access $explainFooter 'Explanation actions'
+Set-Access $bExplainCopy 'Copy (Sandbox only)'; Set-Access $bExplainClose 'Close attachment explanation'
+Set-Access $explainHint 'Saving an explanation'; Set-Access $explainCopyStatus 'Copy status'
 
 $tAttach = New-Tab 'Attachments'
 $attSplit = New-Object System.Windows.Forms.SplitContainer
@@ -377,7 +440,7 @@ $attSplit.Add_SplitterMoving({ if (-not $script:AttSplitApplying) { $script:AttS
 $attSplit.Add_SizeChanged({ Set-AttachmentSplit })
 $tabs.Add_SelectedIndexChanged({ if ($tabs.SelectedTab -eq $tAttach) { Set-AttachmentSplit } })
 
-$tLinks = New-Tab 'Links'
+$tLinks = New-Tab 'URLS'
 $lvLinks = New-ListView @('Risk', 'Link (defanged - not clickable)', 'Why flagged', 'Found in') @(70, 460, 330, 260)
 $tLinks.Controls.Add($lvLinks)
 
@@ -385,17 +448,59 @@ $tHeaders = New-Tab 'Headers'
 $lvHeaders = New-ListView @('Header / check', 'Value') @(240, 900)
 $tHeaders.Controls.Add($lvHeaders)
 
-$tBody = New-Tab 'Message text'
+$tBody = New-Tab 'Message body'
 $bodyNote = New-Object System.Windows.Forms.Label
 $bodyNote.Dock = 'Top'; $bodyNote.Height = 24; $bodyNote.ForeColor = $C.TextMuted
-$bodyNote.Text = 'Plain-text extract only. HTML is never rendered and no images or remote content are loaded.'
+$bodyNote.UseMnemonic = $false; $bodyNote.AutoEllipsis = $true
+$bodySubject = New-Object Windows.Forms.Label
+$bodySubject.Dock = 'Top'; $bodySubject.Height = 28; $bodySubject.Font = New-Font 11 'Bold'
+$bodySubject.UseMnemonic = $false; $bodySubject.AutoEllipsis = $true
 $bodyText = New-ReadOnlyText $false
 $bodyText.Font = New-Font 10
-$tBody.Controls.Add($bodyText); $tBody.Controls.Add($bodyNote)
+$tBody.Controls.Add($bodyText); $tBody.Controls.Add($bodyNote); $tBody.Controls.Add($bodySubject)
 
-$tRaw = New-Tab 'Full report'
-$rawText = New-ReadOnlyText $true
-$tRaw.Controls.Add($rawText)
+$urlDetail = New-ReadOnlyText $false
+$urlDetail.Dock = 'Bottom'; $urlDetail.Height = S 105; $urlDetail.Font = New-Font 10; $urlDetail.BackColor = $C.Surface
+Set-Access $urlDetail 'Selected URL evidence and location'
+$tLinks.Controls.Add($urlDetail)
+foreach ($pair in @(@($lvSummary,$tSummary),@($lvHeaders,$tHeaders))) {
+    $detailBox = New-ReadOnlyText $false
+    $detailBox.Dock = 'Bottom'; $detailBox.Height = S 80; $detailBox.Font = New-Font 10; $detailBox.BackColor = $C.Surface
+    Set-Access $detailBox ('Selected ' + $pair[1].Text + ' value')
+    $pair[1].Controls.Add($detailBox)
+    $pair[0].Tag = $detailBox
+    $pair[0].Add_SelectedIndexChanged({
+        $this.Tag.Clear()
+        if ($this.SelectedItems.Count) {
+            $selected = $this.SelectedItems[0]
+            $this.Tag.Text = $selected.Text + [Environment]::NewLine + $selected.SubItems[1].Text
+            if ($this -eq $lvHeaders) {
+                $meaning = switch ($selected.Text) {
+                    'auth: spf' { 'Checks whether the sending server was authorized for the envelope sender.' }
+                    'auth: dkim' { 'Checks the signature applied by the signing domain.' }
+                    'auth: dmarc' { 'Checks whether an authenticated domain aligns with the visible From domain.' }
+                    'auth: compauth' { 'Microsoft combines authentication and other signals to assess sender identity.' }
+                }
+                if ($meaning) { $this.Tag.AppendText([Environment]::NewLine + $meaning) }
+            }
+        }
+    })
+}
+$lvLinks.Add_SelectedIndexChanged({
+    $urlDetail.Clear()
+    if ($lvLinks.SelectedItems.Count) {
+        $u = $lvLinks.SelectedItems[0].Tag
+        $urlDetail.Text = @("Destination   $($u.defanged)", "Risk   $($u.severity)", "Evidence   $(@($u.flags) -join ', ')", "Where   $(@($u.sources) -join ', ')") -join [Environment]::NewLine
+    }
+})
+foreach ($view in @(@($tSummary,'Message overview'),@($tHeaders,'Sender and authentication'),@($tLinks,'URL destinations'),@($tBody,'Message body preview'))) {
+    $heading = New-Object Windows.Forms.Label
+    $heading.Text = $view[1]; $heading.Font = New-Font 14 'Bold'; $heading.ForeColor = $C.Text
+    $heading.Dock = 'Top'; $heading.Height = S 39; $heading.TextAlign = 'MiddleLeft'
+    $view[0].Controls.Add($heading)
+}
+$bodyText.Font = New-Font 11; $bodyText.BackColor = $C.Surface
+
 
 # ---- results stage: shown instead of the tabs while there is no result (empty prompt, or the large spinner while analysing).
 # Its content is created after scaling (Initialize-ResultsStage), so it can use S().
@@ -420,6 +525,31 @@ $rightCard.Controls.Add($tabs)
 $rightCard.Controls.Add($resultsStage)
 $rightCard.Controls.Add($actions)
 $rightCard.Controls.Add($verdictHost)
+$contextBar = New-Object Windows.Forms.Panel
+$contextBar.Dock = 'Top'; $contextBar.Height = 46; $contextBar.Padding = SPad 8 5 8 5
+$contextBar.Visible = $false; $contextBar.BackColor = $C.Surface
+$bDecision = New-QraButton 'Back to Decision' 'Secondary'
+$bDecision.Dock = 'Right'; $bDecision.Width = S 145
+$contextTitle = New-Object Windows.Forms.Label
+$contextTitle.Dock = 'Fill'; $contextTitle.TextAlign = 'MiddleLeft'; $contextTitle.Font = New-Font 10 'Bold'
+$contextBar.Controls.AddRange(@($contextTitle,$bDecision))
+$rightCard.Controls.Add($contextBar)
+$bDecision.Add_Click({
+    Close-AttachmentExplanation -SkipFocus
+    $tabs.SelectedTab = $tDecision
+    if ($script:DecisionOrigin -and $script:DecisionOrigin.CanFocus) { [void]$script:DecisionOrigin.Focus() } else { [void]$decChoice.Focus() }
+})
+$tabs.Add_SelectedIndexChanged({
+    if ($script:ResultsMode -eq 'Result') {
+        $contextBar.Visible = $tabs.SelectedTab -ne $tDecision
+        $verdictHost.Visible = -not $contextBar.Visible
+        if ($tabs.SelectedTab -eq $tAttach -and $tree.SelectedNode) {
+            $item = Get-ExplanationChoice $tree.SelectedNode.Tag
+            if ($item) { Open-AttachmentExplanation $item $tree }
+        }
+        if ($tabs.SelectedTab -eq $tFindings -and $explainPanel.Parent -eq $attSplit.Panel2) { Close-AttachmentExplanation -SkipFocus }
+    }
+})
 
 $form.Controls.Add($split)
 $form.Controls.Add($warnBar)
@@ -460,7 +590,7 @@ $script:EffectiveOutcome = $null
 
 function New-WrapLabel([string]$text, [float]$size = 9.5, [string]$style = 'Regular', $color = $null) {
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = $text; $l.AutoSize = $true; $l.Font = New-Font $size $style
+    $l.UseMnemonic = $false; $l.Text = $text; $l.AutoSize = $true; $l.Font = New-Font $size $style
     $l.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 400), $decPanel.ClientSize.Width - (S 60)), 0)
     $l.Margin = (SPad 0 2 0 2)
     $l.Tag = 'wrap'
@@ -540,7 +670,10 @@ function Set-LeftBounds([int]$W) {
                     $fileList.Columns[0].Width = $fw; $fileList.Columns[1].Width = (S 64); $fileList.Columns[2].Width = (S 84)
                     $bBrowse.Location = New-Object System.Drawing.Point($bx, $by)
                     $bRefresh.Location = New-Object System.Drawing.Point(($bx + $bBrowse.Width + (S 8)), $by)
-                    $by += $bBrowse.Height
+                    $okX = $bRefresh.Right + (S 8)
+                    if ($okX + $bPackageOK.Width -gt $bx + $bw) { $okX = $bx; $by += $bRefresh.Height + (S 4) }
+                    $bPackageOK.Location = New-Object System.Drawing.Point($okX, $by)
+                    $by += $bPackageOK.Height
                 }
                 2 {
                     $h = (Measure-Wrapped $hint2.Text $hint2.Font $bw) + (S 2)
@@ -607,7 +740,7 @@ function Update-LeftLayout {
     } finally { $script:InLeftLayout = $false }
 }
 
-# Keeps the eight tab headers on one row: when they would wrap (large display scale), the side padding of each header shrinks.
+# Keeps the tab headers on one row: when they would wrap (large display scale), the side padding of each header shrinks.
 function Fit-TabPadding {
     if (-not $script:LayoutReady -or $tabs.TabCount -eq 0 -or $tabs.ClientSize.Width -lt 100) { return }
     $fl = [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
@@ -725,12 +858,25 @@ function Enable-RowTips($lv) {
 function Show-FindingDetail {
     $f = $null
     if ($lvFindings.SelectedItems.Count) { $f = $lvFindings.SelectedItems[0].Tag }
-    if (-not $f) { $findDetail.Text = 'Select a finding to see its full location and details.'; return }
-    $lines = @(('[{0}]  {1}' -f $Sev[[string]$f.severity].Label, [string]$f.title),
-               ('Where:   ' + [string]$f.where),
-               ('ATT&CK:  ' + $(if ($f.attack) { [string]$f.attack } else { '-' })))
-    if ($f.detail) { $lines += ''; $lines += [string]$f.detail }
-    $findDetail.Text = ($lines -join "`r`n")
+    $findDetail.SuspendLayout()
+    try {
+        while ($findDetail.Controls.Count) { $findDetail.Controls[0].Dispose() }
+        if (-not $f) { Add-ReadingLine $findDetail 'Select a finding to read its evidence.'; return }
+        Add-ReadingChip $findDetail $Sev[$f.severity].Label $Sev[$f.severity]
+        Add-ReadingLine $findDetail $f.title 14 'Bold'
+        Add-ReadingLine $findDetail ($f.detail -replace 'Links tab','URLS tab') 11
+        Add-ReadingLine $findDetail 'Where' 11 'Bold'
+        Add-ReadingLine $findDetail $f.where
+        if ($f.attack) { Add-ReadingLine $findDetail ('ATT&CK  ' + $f.attack) 9 }
+        $file = Get-ExplanationChoice $null $f.where
+        if ($file) {
+            $open = New-QraButton 'Explain attachment' 'Secondary'
+            $open.Size = SSize 155 32; $open.Tag = $file
+            $open.Add_Click({ Open-AttachmentExplanation $this.Tag $this })
+            $findDetail.Controls.Add($open)
+        }
+        Set-WrapIn $findDetail $findDetail.ClientSize.Width
+    } finally { $findDetail.ResumeLayout($true) }
 }
 
 # Save helper: try every target on its own and report exactly which one failed and why.
@@ -815,6 +961,16 @@ function Update-DecisionOutcome {
     if ($map.ContainsKey($eff)) { $decChoice.SelectedIndex = $map[$eff] }
 }
 
+function Set-RecordEmphasis([bool]$primary) {
+    if ($script:UiNative) {
+        $bRecord.Variant = if ($primary) { [QraUi.ButtonVariant]::Primary } else { [QraUi.ButtonVariant]::Secondary }
+        $bRecord.Invalidate()
+    } else {
+        $bRecord.BackColor = if ($primary) { $C.Primary } else { $C.Surface }
+        $bRecord.ForeColor = if ($primary) { $C.OnPrimary } else { $C.Text }
+    }
+}
+
 function Show-Decision($r) {
     $d = $r.decision
     $incomplete = Test-IncompleteReview $r
@@ -824,27 +980,88 @@ function Show-Decision($r) {
     $decRecordPanel.Visible = [bool]$d
     if (-not $d) { $decPanel.ResumeLayout(); return }
     $decNote.Text = ''
+    Set-RecordEmphasis (-not $script:FirstNewHigh -and -not $incomplete)
     Fit-RecordPanel
-    $col = $DecColors[[string]$d.color]; if (-not $col) { $col = $DecColors.grey }
+    New-Section 'Why QRA recommends this'
+    Add-ReadingLine $decPanel $d.why 11
+    if ($d.microsoft_note) { Add-ReadingLine $decPanel $d.microsoft_note }
+    foreach ($reason in $d.scorecard) {
+        if ($reason.status -notin 'red','amber') { continue }
+        $subjects = @{sender='Sender identity';files='Attachments';links='URLS';ask='Message content';microsoft='Microsoft verdict'}
+        if ($subjects.ContainsKey([string]$reason.id)) { Add-ReadingLine $decPanel $subjects[[string]$reason.id] 10 'Bold' }
+        Add-ReadingLine $decPanel ($reason.answer -replace 'Links tab','URLS tab') 10
+        $matchesReason = @($r.findings | Where-Object { $reason.evidence -contains ('[{0}] {1}' -f $_.severity.ToUpperInvariant(), $_.title) })
+        if ($matchesReason.Count) {
+            $linkedFile = if ($reason.id -eq 'files') { Get-ExplanationChoice $null $matchesReason[0].where }
+            $caption = if ($linkedFile) { 'View attachment' } else { 'View finding' }
+            $link = New-QraButton $caption 'Secondary'
+            $link.Size = SSize 145 30; $link.Tag = $matchesReason[0]
+            $link.Add_Click({
+                $script:DecisionOrigin = $this
+                if ($this.Text -eq 'View attachment') {
+                    Open-AttachmentExplanation (Get-ExplanationChoice $null $this.Tag.where) $this
+                    return
+                }
+                $tabs.SelectedTab = $tFindings
+                Close-AttachmentExplanation -SkipFocus
+                foreach ($entry in $lvFindings.Items) {
+                    if ([object]::ReferenceEquals($entry.Tag,$this.Tag)) {
+                        $entry.Selected = $true; $entry.Focused = $true; $entry.EnsureVisible(); break
+                    }
+                }
+                Show-FindingDetail
+                [void]$lvFindings.Focus()
+            })
+            $decPanel.Controls.Add($link)
+        } elseif ($reason.id -in 'sender','links','ask','microsoft') {
+            $target = switch ($reason.id) { 'links' { $tLinks }; 'ask' { $tBody }; default { $tHeaders } }
+            $caption = 'Review ' + ($target.Text -replace ' \(\d+\)$','')
+            $link = New-QraButton $caption 'Secondary'
+            $link.Size = SSize 170 30; $link.Tag = $target
+            $link.Add_Click({ $script:DecisionOrigin = $this; $tabs.SelectedTab = $this.Tag; [void]$bDecision.Focus() })
+            $decPanel.Controls.Add($link)
+        }
+    }
 
-    # --- recommendation card
-    $card = New-Object System.Windows.Forms.Panel
-    $card.BackColor = $col.Back; $card.Padding = (SPad 18 12 18 14)
-    $card.Margin = (SPad 0 0 0 6); $card.AutoSize = $true; $card.AutoSizeMode = 'GrowAndShrink'
-    $cardFlow = New-Object System.Windows.Forms.FlowLayoutPanel
-    $cardFlow.FlowDirection = 'TopDown'; $cardFlow.WrapContents = $false; $cardFlow.AutoSize = $true; $cardFlow.Dock = 'Fill'; $cardFlow.BackColor = $col.Back
-    $onBack = $col.OnBack
-    $t1 = New-WrapLabel ([string]$d.title) 18 'Bold' $onBack
-    $t2 = New-WrapLabel ("Confidence: $($d.confidence)     Type: $($d.message_type)") 10.5 'Bold' $onBack
-    $t3 = New-WrapLabel ([string]$d.summary) 10.5 'Regular' $onBack
-    $t4 = New-WrapLabel ('Why: ' + [string]$d.why) 9.5 'Regular' $(if ($script:QraHighContrast) { $onBack } else { [System.Drawing.Color]::FromArgb(240, 240, 240) })
-    $cardFlow.Controls.AddRange(@($t1, $t2, $t3, $t4))
-    if ($d.microsoft_note) { $cardFlow.Controls.Add((New-WrapLabel ("Microsoft: " + [string]$d.microsoft_note) 9.5 'Bold' $onBack)) }
-    $card.Controls.Add($cardFlow)
-    [void]$decPanel.Controls.Add($card)
+    if ($script:FirstNewHigh) {
+        $newHigh = 0
+        foreach ($item in $explainSelector.Items) { $newHigh += [int]$item.Node.explain.new_high_count }
+        $notice = New-WrapLabel "Explain this attachment found $newHigh high-severity observations that this recommendation does not use yet. Review them before releasing." 9.5 'Regular' $C.Text
+        Set-Access $notice 'Additional high-severity attachment observations'
+        $jump = New-QraButton 'Review attachment' 'Primary'
+        $jump.Size = New-Object Drawing.Size((S 195), (S 34))
+        Set-Access $jump 'Open first high-severity attachment observation'
+        $jump.Add_Click({
+            param($sourceControl, $clickEvent)
+            Open-AttachmentExplanation $script:FirstNewHigh $sourceControl -FirstHigh
+            if (-not $script:RecordedDecision) {
+                Set-RecordEmphasis $true
+                if ($script:UiNative) { $sourceControl.Variant = [QraUi.ButtonVariant]::Secondary; $sourceControl.Invalidate() }
+                $decision.Text = 'Return to Decision, complete any verification checks, and record your choice.'
+            }
+        })
+        $decPanel.Controls.AddRange(@($notice, $jump))
+    }
+    if ($incomplete -and $r.container.password_status -in 'wrong','missing') {
+        $retry = New-QraButton 'Re-enter password' 'Primary'
+        $retry.Size = SSize 170 34; $retry.Add_Click({ Open-ReviewStep 2; [void]$pwdBox.Focus() })
+        $decPanel.Controls.Add($retry)
+    } elseif ($incomplete) {
+        $gap = New-QraButton 'Review coverage' 'Primary'
+        $gap.Size = SSize 155 32
+        $gap.Add_Click({
+            $script:DecisionOrigin = $this
+            $tabs.SelectedTab = $tSummary
+            $entry = $lvSummary.Items | Where-Object Text -in 'ERROR','Coverage' | Select-Object -First 1
+            if ($entry) { $entry.Selected = $true; $entry.EnsureVisible() }
+            [void]$lvSummary.Focus()
+        })
+        $decPanel.Controls.Add($gap)
+    }
 
     # --- scorecard
-    New-Section 'The five questions'
+    $allChecks = Add-Disclosure $decPanel 'All checks'
+    $allChecks.AccessibleName = 'All checks'; $allChecks.AccessibleDescription = 'Collapsed. Show the five review questions.'
     foreach ($sc in @($d.scorecard)) {
         if (-not $sc) { continue }
         $sCol = $DecColors[[string]$sc.status]; if (-not $sCol) { $sCol = $DecColors.grey }
@@ -853,11 +1070,11 @@ function Show-Decision($r) {
         $row.Padding = (SPad 8 6 8 6); $row.AutoSize = $true; $row.AutoSizeMode = 'GrowAndShrink'
         $rf = New-Object System.Windows.Forms.FlowLayoutPanel
         $rf.FlowDirection = 'TopDown'; $rf.WrapContents = $false; $rf.AutoSize = $true; $rf.Dock = 'Fill'; $rf.BackColor = $sCol.Soft
-        $head = New-WrapLabel ("$($Sym.DOT)  " + [string]$sc.question + '   ' + [string]$sc.answer) 10 'Bold' $sCol.Text
+        $head = New-WrapLabel ("$($Sym.DOT)  " + [string]$sc.question + '   ' + ([string]$sc.answer -replace 'Links tab','URLS tab')) 10 'Bold' $sCol.Text
         $rf.Controls.Add($head)
         foreach ($ev in @($sc.evidence | Select-Object -First 4)) { if ($ev) { $rf.Controls.Add((New-WrapLabel ("      - " + [string]$ev) 9 'Regular' $C.TextMuted)) } }
         $row.Controls.Add($rf)
-        [void]$decPanel.Controls.Add($row)
+        $allChecks.Tag.Controls.Add($row)
     }
 
     # --- human checks
@@ -1043,6 +1260,7 @@ function Save-DecisionRecord {
     }
     if (Show-SaveOutcome $res 'Decision recorded' "Decision recorded: $($record.final_decision)" 'Now carry it out in the Defender portal on the host.') {
         $script:RecordedDecision = [string]$record.final_decision
+        if ($decision) { $decision.Text = 'Recorded: ' + $script:RecordedDecision + '. Carry out this choice in Defender on the host.' }
         Update-ReviewStepper
     }
 }
@@ -1088,8 +1306,8 @@ function Get-ReviewStepState([hashtable]$Facts) {
 
 function Get-ReviewFacts {
     $name = $null; $size = ''
-    if ($fileList.SelectedItems.Count) {
-        $it = $fileList.SelectedItems[0]; $name = $it.Text
+    if ($script:ConfirmedPackage) {
+        $it = $script:ConfirmedPackage; $name = $it.Text
         if ($it.SubItems.Count -gt 1) { $size = $it.SubItems[1].Text }
     }
     @{ FileName = $name; FileSize = $size; PasswordEntered = (($pwdBox.Text.Length -gt 0) -or $script:PwdUsed); Analyzing = [bool]$script:Run
@@ -1129,7 +1347,7 @@ function Set-ReviewStepFocus([int]$num) {
     }
 }
 function Open-ReviewStep([int]$num) {
-    if ($script:Expanded -eq $num) { return }
+    if ($script:IsBusy -or $script:Expanded -eq $num -or ($script:Expanded -eq 1 -and $num -gt 1)) { return }
     $script:Expanded = $num
     Update-LeftLayout
     Set-ReviewStepFocus $num
@@ -1144,27 +1362,31 @@ $script:LastText = Join-Path $Work 'last-report.txt'
 $script:ProgressFile = Join-Path $Work 'progress.txt'
 
 function Refresh-Files([string]$select) {
+    if ($script:IsBusy) { return }
+    if (-not $select) { $select = Get-SelectedFile }
     $fileList.BeginUpdate(); $fileList.Items.Clear()
     $files = @()
     if (Test-Path -LiteralPath $Incoming) {
         $files = @(Get-ChildItem -LiteralPath $Incoming -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.zip', '.eml' } | Sort-Object LastWriteTime -Descending)
     }
+    $highlight = $null
     foreach ($f in $files) {
         $it = New-Object System.Windows.Forms.ListViewItem($f.Name)
         [void]$it.SubItems.Add((Fmt-Size $f.Length)); [void]$it.SubItems.Add($f.LastWriteTime.ToString('HH:mm dd/MM'))
         $it.Tag = $f.FullName; $it.ToolTipText = $f.FullName
         [void]$fileList.Items.Add($it)
+        if ($it.Tag -eq $select) { $highlight = $it }
     }
-    if ($select) {
-        $found = $false
-        foreach ($it in $fileList.Items) { if ($it.Tag -eq $select) { $it.Selected = $true; $found = $true } }
-        if (-not $found) {
-            $it = New-Object System.Windows.Forms.ListViewItem([System.IO.Path]::GetFileName($select))
-            [void]$it.SubItems.Add(''); [void]$it.SubItems.Add('browsed'); $it.Tag = $select
-            [void]$fileList.Items.Insert(0, $it); $it.Selected = $true
-        }
-    } elseif ($fileList.Items.Count) { $fileList.Items[0].Selected = $true }
+    if ($select -and -not $highlight -and (Test-Path -LiteralPath $select -PathType Leaf)) {
+        $highlight = New-Object System.Windows.Forms.ListViewItem([System.IO.Path]::GetFileName($select))
+        [void]$highlight.SubItems.Add(''); [void]$highlight.SubItems.Add('browsed'); $highlight.Tag = $select
+        [void]$fileList.Items.Insert(0, $highlight)
+    }
     $fileList.EndUpdate()
+    if (-not $highlight -and $fileList.Items.Count) { $highlight = $fileList.Items[0] }
+    if ($highlight) { $highlight.Selected = $true }
+    $bPackageOK.Enabled = $fileList.SelectedItems.Count -gt 0
+    if ($fileList.Items.Count -and $script:Expanded -eq 1) { $status.Text = Get-EmptyPrompt $false }
     if (-not $fileList.Items.Count) {
         $status.Text = "No .zip or .eml in $Incoming. Save the Defender download there on the host (Sandbox sees it immediately), then click Refresh."
     }
@@ -1174,16 +1396,18 @@ function Get-SelectedFile { if ($fileList.SelectedItems.Count) { return [string]
 $script:DecisionDefault = 'Results appear on the right. Then go back to Defender on the host to release, keep or delete the message. Close this Sandbox window when finished: everything in it is destroyed.'
 function Clear-Results {
     $script:Result = $null
+    $script:DecisionOrigin = $null
     $script:PendingDecision = $null
     $script:RecordedDecision = $null; $script:PwdUsed = $false; $script:LastElapsed = 0
     $decision.Text = $script:DecisionDefault; $decision.ForeColor = $C.TextMuted
     foreach ($lv in @($lvSummary, $lvFindings, $lvLinks, $lvHeaders)) { $lv.Items.Clear() }
-    $tree.Nodes.Clear(); $nodeDetails.Text = ''; $bodyText.Text = ''; $rawText.Text = ''; $findDetail.Text = 'Select a finding to see its full location and details.'
+    $tree.Nodes.Clear(); $nodeDetails.Text = ''; $bodyText.Text = ''; $findDetail.Text = 'Select a finding to see its full location and details.'
+    if ($explainSelector) { Set-ExplanationChoices $null }
     Set-VerdictColor $C.Surface
     $vLevel.Text = 'No analysis yet'; $vLevel.ForeColor = $C.TextMuted
     $vHead.Text = 'Select a package on the left and click Analyze.'; $vHead.ForeColor = $C.TextMuted
     $vAdvice.Text = ''; Set-VerdictPills $null
-    $tFindings.Text = 'Findings'; $tAttach.Text = 'Attachments'; $tLinks.Text = 'Links'
+    $tFindings.Text = 'Findings'; $tAttach.Text = 'Attachments'; $tLinks.Text = 'URLS'
     $decPanel.Controls.Clear(); $script:CheckRows = @()
     $decRecordPanel.Visible = $false
     $bSave.Enabled = $false
@@ -1195,7 +1419,7 @@ function Clear-Results {
 function Add-Row($lv, [string[]]$cells, $sevKey = $null, [bool]$bold = $false) {
     $it = New-Object System.Windows.Forms.ListViewItem($cells[0])
     for ($i = 1; $i -lt $cells.Count; $i++) { [void]$it.SubItems.Add([string]$cells[$i]) }
-    if ($sevKey -and $Sev.ContainsKey($sevKey)) { $it.BackColor = $Sev[$sevKey].Back; $it.ForeColor = $Sev[$sevKey].Fore; $it.UseItemStyleForSubItems = $true }
+    if (-not $script:QraHighContrast -and $sevKey -and $Sev.ContainsKey($sevKey)) { $it.BackColor = $Sev[$sevKey].Back; $it.ForeColor = $Sev[$sevKey].Fore; $it.UseItemStyleForSubItems = $true }
     if ($bold) { $it.Font = New-Font 9.5 'Bold' }
     [void]$lv.Items.Add($it)
     return $it
@@ -1229,10 +1453,11 @@ function Get-NodeText($n) {
     return $label
 }
 
-function Add-TreeNode($parentCollection, $n) {
+function Add-TreeNode($parentCollection, $n, [switch]$FoundByExplain) {
     $where = [string]$n.where
     $worst = if ($where) { Get-WorstSeverity $where $true } else { $null }
-    $tn = New-Object System.Windows.Forms.TreeNode((Get-NodeText $n))
+    $label = if ($FoundByExplain) { [string]$n.explain.identity.name + ' (found by Explain)' } else { Get-NodeText $n }
+    $tn = New-Object System.Windows.Forms.TreeNode($label)
     $tn.Tag = $n
     if ($worst) {
         $tn.ForeColor = $Sev[$worst].Fore
@@ -1240,8 +1465,193 @@ function Add-TreeNode($parentCollection, $n) {
     }
     if ($n.note) { $tn.ToolTipText = [string]$n.note }
     [void]$parentCollection.Add($tn)
-    foreach ($ch in @($n.children)) { if ($ch) { [void](Add-TreeNode $tn.Nodes $ch) } }
+    foreach ($ch in @($n.children)) { if ($ch) { [void](Add-TreeNode $tn.Nodes $ch -FoundByExplain:$FoundByExplain) } }
+    foreach ($ch in @($n.explain.children)) { if ($ch) { [void](Add-TreeNode $tn.Nodes $ch -FoundByExplain) } }
     return $tn
+}
+
+function Get-ExplanationChoices($node, [switch]$FoundByExplain) {
+    if (-not $node) { return }
+    if ($node.explain) {
+        $label = [string]$node.explain.coverage.where
+        if ($FoundByExplain) { $label += ' (found by Explain)' }
+        [pscustomobject]@{ Label = $label; Node = $node }
+    }
+    foreach ($child in @($node.children)) { Get-ExplanationChoices $child -FoundByExplain:$FoundByExplain }
+    foreach ($child in @($node.explain.children)) { Get-ExplanationChoices $child -FoundByExplain }
+}
+
+function Set-ExplanationChoices($report) {
+    Close-AttachmentExplanation -SkipFocus
+    $script:FirstNewHigh = $null
+    $explainSelector.BeginUpdate()
+    try {
+        $explainSelector.Items.Clear()
+        $roots = @($report.messages) + @($report.other)
+        foreach ($root in $roots) {
+            foreach ($item in @(Get-ExplanationChoices $root)) {
+                [void]$explainSelector.Items.Add($item)
+                if (-not $script:FirstNewHigh -and $item.Node.explain.new_high_count) { $script:FirstNewHigh = $item }
+            }
+        }
+        $explainSelector.Enabled = $explainSelector.Items.Count -gt 0
+        if ($explainSelector.Enabled) { $explainSelector.SelectedIndex = 0 }
+        $bExplain.Enabled = $explainSelector.Enabled
+    } finally { $explainSelector.EndUpdate() }
+}
+
+function ConvertTo-ExplanationDisplayText($explain) {
+    return ([string]$explain.text -replace '\r?\n', "`r`n")
+}
+
+function Add-ReadingLine($parent, [string]$text, [float]$size = 10, [string]$style = 'Regular') {
+    $line = New-WrapLabel $text $size $style $C.Text
+    $line.Margin = SPad 0 3 0 4
+    if ($style -eq 'Bold' -and $size -ge 12) { $line.Margin = SPad 0 12 0 4 }
+    $parent.Controls.Add($line)
+}
+
+function Add-ReadingChip($parent, [string]$text, $tone) {
+    $chip = New-WrapLabel $text 9 'Bold' $tone.Fore
+    $chip.BackColor = $tone.Back; $chip.Padding = SPad 7 2 7 2; $chip.Margin = SPad 0 3 5 2
+    if ($script:QraHighContrast) { $chip.ForeColor = [Drawing.SystemColors]::HighlightText; $chip.BackColor = [Drawing.SystemColors]::Highlight }
+    $parent.Controls.Add($chip)
+}
+
+function Add-Disclosure($parent, [string]$title) {
+    $button = New-QraButton $title 'Secondary'
+    $button.Size = SSize 155 30
+    $content = New-Object Windows.Forms.FlowLayoutPanel
+    $content.AutoSize = $true; $content.AutoSizeMode = 'GrowAndShrink'
+    $content.FlowDirection = 'TopDown'; $content.WrapContents = $false; $content.Visible = $false
+    $content.Margin = SPad 4 0 0 6
+    $button.Tag = $content
+    Set-Access $button $title 'Collapsed'
+    $button.Add_Click({
+        $this.Tag.Visible = -not $this.Tag.Visible
+        $this.AccessibleDescription = if ($this.Tag.Visible) { 'Expanded' } else { 'Collapsed' }
+        if ($this.AccessibleName -eq 'All checks') { Set-DecWidths }
+        if ($this.AccessibleName -eq 'Show evidence') {
+            $this.Text = if ($this.Tag.Visible) { 'Hide evidence' } else { 'Show evidence' }
+        }
+        Resize-Explanation
+    })
+    $parent.Controls.AddRange(@($button,$content))
+    return $button
+}
+
+function Resize-Explanation {
+    $width = [Math]::Max((S 100), $explainBody.ClientSize.Width - $explainBody.Padding.Horizontal - (S 28))
+    foreach ($ctl in $explainBody.Controls) {
+        if ($ctl -is [Windows.Forms.Label]) { $ctl.MaximumSize = New-Object Drawing.Size($width,0) }
+        if ($ctl -is [Windows.Forms.FlowLayoutPanel]) {
+            $ctl.MaximumSize = New-Object Drawing.Size($width,0)
+            Set-WrapIn $ctl $width
+        }
+    }
+}
+
+function Add-ObservationEvidence($parent, $row) {
+    Add-ReadingLine $parent ([string]$row.evidence)
+    $location = [string]$row.where
+    if ($row.part) { $location += ' > ' + $row.part }
+    foreach ($field in @('chunk_offset','offset','stream_offset','target_offset','text_offset','option_text_offset')) {
+        $prop = $row.PSObject.Properties[$field]
+        if ($prop) { $location += '   ' + $field.Replace('_',' ') + ' ' + $prop.Value }
+    }
+    Add-ReadingLine $parent $location 9
+}
+
+function Show-ExplanationContent($node, [switch]$FirstHigh) {
+    $ex = $node.explain
+    $explainBody.SuspendLayout()
+    try {
+        while ($explainBody.Controls.Count) { $explainBody.Controls[0].Dispose() }
+        Add-ReadingLine $explainBody $ex.identity.name 15 'Bold'
+        $chipsRow = New-Object Windows.Forms.FlowLayoutPanel
+        $chipsRow.AutoSize = $true; $chipsRow.AutoSizeMode = 'GrowAndShrink'
+        $explainBody.Controls.Add($chipsRow)
+        Add-ReadingChip $chipsRow $ex.identity.detected_type $Sev.info
+        Add-ReadingChip $chipsRow $ex.coverage.status $Sev.low
+        if ($ex.identity.mismatch) { Add-ReadingChip $chipsRow 'Type mismatch' $Sev.high }
+        Add-ReadingLine $explainBody $ex.coverage.where 9
+        Add-ReadingLine $explainBody 'What this means' 13 'Bold'
+        foreach ($row in $ex.summary) { Add-ReadingLine $explainBody $row.sentence 11 }
+        Add-ReadingLine $explainBody 'Observations' 13 'Bold'
+        $observations = @($ex.indicators | Where-Object severity -ne Info)
+        if (-not $observations.Count) { Add-ReadingLine $explainBody 'No High, Medium or Low observations.' }
+        $first = $null
+        foreach ($row in $observations) {
+            Add-ReadingChip $explainBody $row.severity $Sev[$row.severity]
+            Add-ReadingLine $explainBody $row.sentence
+            if ($row.attack) { Add-ReadingLine $explainBody ('ATT&CK  ' + $row.attack) 9 }
+            $button = Add-Disclosure $explainBody 'Show evidence'
+            Add-ObservationEvidence $button.Tag $row
+            if ($FirstHigh -and -not $first -and $row.id -eq $ex.first_new_high) { $first = $button }
+        }
+        Add-ReadingLine $explainBody 'What QRA could not check' 13 'Bold'
+        foreach ($row in $ex.limitations) { Add-ReadingLine $explainBody ([string][char]0x2022 + '  ' + $row.sentence) }
+        $technical = (Add-Disclosure $explainBody 'Technical details').Tag
+        foreach ($row in $ex.indicators) {
+            if ($row.severity -eq 'Info') {
+                Add-ReadingLine $technical $row.sentence 10 'Bold'
+                Add-ObservationEvidence $technical $row
+            }
+        }
+        Add-ReadingLine $technical 'Identity' 12 'Bold'
+        Add-ReadingLine $technical ('Size  ' + $(if ($null -ne $ex.identity.size) { Fmt-Size $ex.identity.size } else { 'Unavailable' }))
+        Add-ReadingLine $technical ('Declared  ' + $ex.identity.declared_extension + '   ' + $node.mime)
+        Add-ReadingLine $technical ('Detected  ' + $ex.identity.detected_type)
+        if ($ex.identity.sha256) {
+            Add-ReadingLine $technical ('SHA-256  ' + $ex.identity.sha256)
+            $copy = New-QraButton 'Copy SHA-256' 'Secondary'
+            $copy.Size = SSize 145 30; $copy.Tag = $ex.identity.sha256
+            $copy.Enabled = $InSandbox -or [bool]$Screenshot
+            $copy.Add_Click({ try { [Windows.Forms.Clipboard]::SetText([string]$this.Tag); $explainCopyStatus.Text = 'Hash copied' } catch { $explainCopyStatus.Text = 'Clipboard busy. Try again.' } })
+            $technical.Controls.Add($copy)
+        }
+        Resize-Explanation
+    } finally { $explainBody.ResumeLayout($true) }
+    $explainBody.AutoScrollPosition = [Drawing.Point]::Empty
+    if ($first) { $first.PerformClick(); [void]$first.Focus(); $explainBody.ScrollControlIntoView($first) }
+}
+
+function Open-AttachmentExplanation($item, $origin, [switch]$FirstHigh) {
+    if (-not $item) { return }
+    if ($origin -and $origin.Parent -eq $decPanel) { $script:DecisionOrigin = $origin }
+    if (-not $script:ExplainOpen -or $origin.Parent -eq $decPanel) { $script:ExplainReturnFocus = $origin }
+    $hostPane = $findingSplit.Panel2
+    if ($origin -eq $tree) { $hostPane = $attSplit.Panel2 } else { $tabs.SelectedTab = $tFindings }
+    if ($explainPanel.Parent -ne $hostPane) { $hostPane.Controls.Add($explainPanel) }
+    $explainPanel.BringToFront()
+    if ($explainSelector.SelectedItem -ne $item) { $explainSelector.SelectedItem = $item }
+    $script:ExplainOpen = $true
+    if (-not $script:ExplainReturnFocus) { $script:ExplainReturnFocus = $origin }
+    $findDetail.Visible = $hostPane -ne $findingSplit.Panel2
+    $nodeDetails.Visible = $hostPane -ne $attSplit.Panel2
+    $explainPanel.Visible = $true
+    $script:ExplanationCopy = ConvertTo-ExplanationDisplayText $item.Node.explain
+    $explainCopyStatus.Text = ''
+    Show-ExplanationContent $item.Node -FirstHigh:$FirstHigh
+}
+
+function Close-AttachmentExplanation([switch]$SkipFocus) {
+    $script:ExplainOpen = $false
+    $explainPanel.Visible = $false; $lvFindings.Visible = $true; $findDetail.Visible = $true; $nodeDetails.Visible = $true
+    $script:ExplanationCopy = ''; $explainCopyStatus.Text = ''
+    $origin = $script:ExplainReturnFocus; $script:ExplainReturnFocus = $null
+    if (-not $SkipFocus -and $origin) {
+        if ($origin -is [Windows.Forms.TreeView]) { $tabs.SelectedTab = $tAttach }
+        if ($origin.Parent -eq $decPanel) { $tabs.SelectedTab = $tDecision }
+        if ($origin.CanFocus) { [void]$origin.Focus() } elseif ($bExplain.CanFocus) { [void]$bExplain.Focus() }
+    }
+}
+
+function Get-ExplanationChoice($node, [string]$where) {
+    foreach ($item in $explainSelector.Items) {
+        if ($node -and [object]::ReferenceEquals($item.Node, $node)) { return $item }
+        if (-not $node -and $where -and [string]$item.Node.where -ceq $where) { return $item }
+    }
 }
 
 function Show-NodeDetails($n) {
@@ -1293,6 +1703,7 @@ function Show-Result($r) {
         return
     }
     $script:Result = $r
+    Set-ExplanationChoices $r
     $asm = $r.assessment
     $lvl = [string]$asm.level
     $dd = $r.decision
@@ -1302,7 +1713,8 @@ function Show-Result($r) {
     Set-VerdictColor $style.Back
     $vLevel.Text = if ($dd) { [string]$dd.title } else { $lvl }; $vLevel.ForeColor = $style.Fore
     $vHead.Text = if ($dd) { "Confidence: $($dd.confidence)   |   $($dd.message_type)" } else { [string]$asm.headline }; $vHead.ForeColor = $style.Fore
-    $vAdvice.Text = if ($dd) { [string]$dd.summary + '  Open the Decision tab.' } else { [string]$asm.advice }; $vAdvice.ForeColor = $style.Fore
+    $vAdvice.Text = if ($dd) { [string]$dd.summary } else { [string]$asm.advice }; $vAdvice.ForeColor = $style.Fore
+    $contextTitle.Text = 'Message recommendation   ' + $vLevel.Text
     Set-VerdictPills $asm
     $decision.Text = switch ($lvl) {
         'HIGH RISK' { "$($Sym.BAD) Do NOT release. In Defender: keep quarantined or delete; block sender/URLs if appropriate; search for the same message in other mailboxes (Threat Explorer)." }
@@ -1310,8 +1722,12 @@ function Show-Result($r) {
         'INCOMPLETE' { "$($Sym.WARN) The review did not finish. Fix the error shown (often the password) and analyze again. Until then: keep quarantined." }
         default { 'No strong indicators - still verify the sender and context before releasing. Static checks cannot see everything (e.g. QR images, zero-days).' }
     }
-    if ($dd) { $decision.Text = [string]$dd.title + ': ' + [string]$dd.summary + ' Follow the Decision tab, record your decision below, then act in Defender on the host.' }
-    $decision.ForeColor = $style.Back
+    if ($dd) { $decision.Text = if ($r.container.password_status -in 'wrong','missing') { 'Re-enter the package password and analyze again.' }
+        elseif (Test-IncompleteReview $r) { 'Keep the message quarantined. Review the coverage gaps in Summary.' }
+        elseif ($script:FirstNewHigh) { 'Review the additional attachment observation before recording your decision.' }
+        elseif (@($dd.checks | Where-Object { $_ }).Count) { 'Complete the verification checks on Decision, then record your choice.' }
+        else { 'Review the reasons, then record your decision.' } }
+    $decision.ForeColor = $C.Text
     Show-Decision $r
 
     # ---- summary
@@ -1370,15 +1786,39 @@ function Show-Result($r) {
     }
     if ($r.other) { [void](Add-Row $lvSummary @('Archive contents', ((@($r.other.children) | Where-Object { $_ } | ForEach-Object { [string]$_.name }) -join ', '))) }
     [void](Add-Row $lvSummary @('Input SHA256', [string]$inp.hashes.sha256))
+    $lvSummary.Groups.Clear()
+    foreach ($entry in $lvSummary.Items) {
+        $section = switch -Regex ($entry.Text) {
+            '^(ERROR|Package|Input)' { 'Package and coverage'; break }
+            '^(From|Reply-To|To|Subject|Date|---)' { 'Message identity'; break }
+            '^(Attachments|Archive| )' { 'Attachments'; break }
+            default { 'Sender and message checks' }
+        }
+        if (-not $lvSummary.Groups[$section]) { [void]$lvSummary.Groups.Add($section,$section) }
+        $entry.Group = $lvSummary.Groups[$section]
+    }
     $lvSummary.EndUpdate()
+    if ($r.complete -eq $false) {
+        $coverage = Add-Row $lvSummary @('Coverage','Incomplete review. Select an error above for the full detail.') 'medium'
+        $coverage.Group = $lvSummary.Groups['Package and coverage']
+    }
 
     # ---- findings
     $lvFindings.BeginUpdate(); $lvFindings.Items.Clear()
     $fs = @($r.findings | Where-Object { $_ })
-    foreach ($f in $fs) { $it = Add-Row $lvFindings @($Sev[$f.severity].Label, [string]$f.title, [string]$f.where, [string]$f.detail, [string]$f.attack) $f.severity; $it.Tag = $f; $it.ToolTipText = [string]$f.where }
+    $lvFindings.Groups.Clear()
+    foreach ($severity in 'high','medium','low','info') {
+        $rows = @($fs | Where-Object severity -eq $severity)
+        if (-not $rows.Count) { continue }
+        $group = $lvFindings.Groups.Add($severity, ("{0} ({1})" -f $Sev[$severity].Label, $rows.Count))
+        foreach ($f in $rows) {
+            $it = Add-Row $lvFindings @([string]$f.title, $Sev[$severity].Label, [string]$f.where) $severity
+            $it.Tag = $f; $it.Group = $group; $it.ToolTipText = [string]$f.where
+        }
+    }
     if (-not $fs.Count) { [void](Add-Row $lvFindings @('', 'No findings. This is not a safe verdict.', '', '')) }
     $lvFindings.EndUpdate()
-    Fit-Columns $lvFindings @(80, 220, 300, 300, 80) @(110, 480, 760, 640, 110)
+    if ($lvFindings.Items.Count) { $lvFindings.Items[0].Selected = $true }
     Show-FindingDetail
     $tFindings.Text = "Findings ($($fs.Count))"
 
@@ -1394,10 +1834,12 @@ function Show-Result($r) {
     # ---- links
     $lvLinks.BeginUpdate(); $lvLinks.Items.Clear()
     $us = @($r.urls | Where-Object { $_ })
-    foreach ($u in $us) { $it = Add-Row $lvLinks @($Sev[$u.severity].Label, [string]$u.defanged, ((@($u.flags) | Where-Object { $_ }) -join '; '), ((@($u.sources) | Where-Object { $_ }) -join '; ')) $(if ($u.severity -ne 'info') { $u.severity }); $it.ToolTipText = [string]$u.defanged }
+    foreach ($u in $us) { $it = Add-Row $lvLinks @($Sev[$u.severity].Label, [string]$u.defanged, ((@($u.flags) | Where-Object { $_ }) -join '; '), ((@($u.sources) | Where-Object { $_ }) -join '; ')) $(if ($u.severity -ne 'info') { $u.severity }); $it.ToolTipText = [string]$u.defanged; $it.Tag = $u }
     $lvLinks.EndUpdate()
+    $urlDetail.Text = 'No URLs found.'
+    if ($lvLinks.Items.Count) { $lvLinks.Items[0].Selected = $true }
     Fit-Columns $lvLinks @(70, 300, 260, 200) @(100, 760, 560, 420)
-    $tLinks.Text = "Links ($($us.Count))"
+    $tLinks.Text = "URLS ($($us.Count))"
 
     # ---- headers
     $lvHeaders.BeginUpdate(); $lvHeaders.Items.Clear()
@@ -1413,14 +1855,28 @@ function Show-Result($r) {
         $hop = 0
         foreach ($rcv in @($m.received)) { if ($rcv) { $hop++; [void](Add-Row $lvHeaders @("Received hop $hop", ("from $($rcv.from)  by $($rcv.by)  [$($rcv.ip)]"))) } }
     }
+    $lvHeaders.Groups.Clear()
+    foreach ($entry in $lvHeaders.Items) {
+        $section = if ($entry.Text -like 'auth:*') { 'Authentication results' } elseif ($entry.Text -like 'EOP:*') { 'Microsoft checks' } else { 'Message headers and routing' }
+        if (-not $lvHeaders.Groups[$section]) { [void]$lvHeaders.Groups.Add($section,$section) }
+        $entry.Group = $lvHeaders.Groups[$section]
+    }
     $lvHeaders.EndUpdate()
+    if ($lvHeaders.Items.Count -gt 1) { $lvHeaders.Items[1].Selected = $true }
+    if ($lvSummary.Items.Count) { $lvSummary.Items[0].Selected = $true }
 
-    # ---- body + raw
-    $bodies = @()
-    $mi = 0
-    foreach ($m in @($r.messages)) { if ($m) { $mi++; $bodies += "===== Email $mi ====="; $bodies += ([string]$m.body_preview -replace "`r?`n", "`r`n"); $bodies += '' } }
-    $bodyText.Text = ($bodies -join "`r`n")
-    if (Test-Path -LiteralPath $script:LastText) { $rawText.Text = ((Get-Content -LiteralPath $script:LastText -Raw -Encoding UTF8) -replace "`r?`n", "`r`n") }
+    # ---- message body preview
+    $message = $r.messages | Select-Object -First 1
+    $bodyNote.Text = (@($message.headers.From, $message.headers.Date) | Where-Object { $_ }) -join '   |   '
+    $bodySubject.Text = if ($message.headers.Subject) { [string]$message.headers.Subject } else { '(No subject)' }
+    $excerpt = if ($message -and $message.PSObject.Properties['body_excerpt']) {
+        [string]$message.body_excerpt
+    } else {
+        # Older reports escaped the CR in CRLF. Keep other literal escapes visible.
+        [string]$message.body_preview -replace '\\u000d(?=\r?\n)', ''
+    }
+    $bodyText.Text = if ($excerpt) { $excerpt -replace '\r\n|\r|\n', [Environment]::NewLine } else { 'No readable message body was available.' }
+    $bodyText.Select(0,0)
     $bSave.Enabled = $true
     $tabs.SelectedTab = $tDecision
     Fit-TabPadding
@@ -1435,6 +1891,7 @@ function Set-Busy([bool]$busy) {
     $script:IsBusy = $busy
     Update-ContinueState
     $bAnalyze.Enabled = -not $busy; $bBrowse.Enabled = -not $busy; $bRefresh.Enabled = -not $busy; $fileList.Enabled = -not $busy
+    $bPackageOK.Enabled = -not $busy -and $fileList.SelectedItems.Count -gt 0
     $bClear.Enabled = -not $busy   # a new review would wipe the screen under a running analysis
     $bAnalyze.Text = if ($busy) { 'Analyzing...' } else { 'Analyze' }
     Update-ReviewStepper
@@ -1489,7 +1946,7 @@ function Initialize-ResultsStage {
     $script:stIcon.ForeColor = $C.TextMuted; $script:stIcon.Text = $QraGlyph.Shield; $script:stIcon.AccessibleName = 'Shield'
     $script:stText = New-Object System.Windows.Forms.Label
     $script:stText.AutoSize = $false; $script:stText.TextAlign = 'MiddleCenter'; $script:stText.Font = New-Font 12
-    $script:stText.ForeColor = $C.TextMuted; $script:stText.Text = 'Choose a package and click Analyze.'
+    $script:stText.ForeColor = $C.TextMuted; $script:stText.Text = 'Choose a package and click OK.'
     $script:stSpin = New-QraSpinner 56   # the factory takes the unscaled diameter (it scales the stroke itself)
     $script:stSpin.Size = New-Object System.Drawing.Size((S 56), (S 56))   # created after scaling, so the size goes through S()
     if (-not $script:UiNative) { $script:stSpin.Font = New-Font 28 'Bold' }   # the fallback spinner is three dots: make them readable at this size
@@ -1526,17 +1983,18 @@ function Update-StageLayout {
 # The empty-state prompt follows the selection: with a package chosen the next thing to do is the password.
 function Get-EmptyPrompt([bool]$HasSelection) {
     if ($HasSelection) { return 'Enter the download password, then click Continue.' }
-    return 'Choose a package and click Analyze.'
+    return 'Choose a package and click OK.'
 }
 function Set-ResultsMode([ValidateSet('Empty', 'Analysing', 'Result')][string]$mode) {
     $script:ResultsMode = $mode
     $isResult = ($mode -eq 'Result')
     $tabs.Visible = $isResult
     $resultsStage.Visible = -not $isResult
-    $verdictHost.Visible = ($isResult -and [bool]$script:Result)
+    $contextBar.Visible = $isResult -and $tabs.SelectedTab -ne $tDecision
+    $verdictHost.Visible = $isResult -and $tabs.SelectedTab -eq $tDecision
     if ($script:StageUiReady) {
         $script:stIcon.Visible = ($mode -eq 'Empty'); $script:stText.Visible = ($mode -eq 'Empty')
-        if ($mode -eq 'Empty') { $script:stText.Text = Get-EmptyPrompt ([bool]$fileList.SelectedItems.Count) }
+        if ($mode -eq 'Empty') { $script:stText.Text = Get-EmptyPrompt ([bool]$script:ConfirmedPackage) }
         $script:stSpin.Visible = ($mode -eq 'Analysing'); $script:stStage.Visible = ($mode -eq 'Analysing'); $script:stSub.Visible = ($mode -eq 'Analysing')
         Set-QraSpinner $script:stSpin ($mode -eq 'Analysing') $script:stStage.Text
         Update-StageLayout
@@ -1622,7 +2080,7 @@ function Start-Analysis {
         [System.Windows.Forms.MessageBox]::Show('For safety, analysis only runs inside Windows Sandbox. Use Start-Here.cmd on the host to launch it.', 'Not in Sandbox', 'OK', 'Warning') | Out-Null
         return
     }
-    $path = Get-SelectedFile
+    $path = if ($script:ConfirmedPackage) { [string]$script:ConfirmedPackage.Tag }
     if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
         [System.Windows.Forms.MessageBox]::Show('Select a .zip or .eml file first (step 1).', 'Nothing selected', 'OK', 'Information') | Out-Null
         return
@@ -1651,7 +2109,21 @@ function Start-Analysis {
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
     try {
-        if (-not $proc.Start()) { throw 'Python did not start.' }
+        # The redirected writer can emit its encoding preamble before the raw byte write.
+        $savedInputEncoding = $null
+        try {
+            if ($psi.PSObject.Properties['StandardInputEncoding']) {
+                $psi.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+            } elseif ([Console]::InputEncoding.GetPreamble().Length) {
+                # Framework uses the console encoding when it creates the stdin writer.
+                $savedInputEncoding = [Console]::InputEncoding
+                [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+            }
+            $started = $proc.Start()
+        } finally {
+            if ($savedInputEncoding) { [Console]::InputEncoding = $savedInputEncoding }
+        }
+        if (-not $started) { throw 'Python did not start.' }
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
         $bytes = [System.Text.Encoding]::ASCII.GetBytes($secret + "`n")
@@ -1708,7 +2180,7 @@ $runTimer.Add_Tick({
         $script:LastElapsed = $elapsed
         Show-Result $r
         if ($script:Result) {
-            $status.Text = if ($code -eq 0) { "Finished in $elapsed s. Read the Summary and Findings tabs." } else { 'Finished with errors - see the red rows in Summary.' }
+            $status.Text = if ($code -eq 0) { "Finished in $elapsed s. Review the recommendation on Decision." } else { 'Finished with errors - see the red rows in Summary.' }
             $status.ForeColor = if ($code -eq 0) { $C.Success } else { $C.Danger }
         }
         if ($r.container.password_status -in 'wrong', 'missing') { $pwdBox.Focus() }
@@ -1717,9 +2189,13 @@ $runTimer.Add_Tick({
         Set-WorkingStageWarning
         $status.Text = 'The analysis failed to produce a report. Keep the message quarantined.'
         $status.ForeColor = $C.Danger
-        $rawText.Text = "Backend exit code $code`r`n`r`n" + ($stderr -replace "`r?`n", "`r`n")
-        Set-ResultsMode 'Result'
-        $tabs.SelectedTab = $tRaw
+        Set-ResultsMode 'Empty'
+        $script:stText.Text = "Analysis failed (exit code $code). Check the package and password, then analyze again."
+        if ($stderr) {
+            $detail = ($stderr.Trim() -split '\r?\n')[-1]
+            $script:stText.Text += [Environment]::NewLine + $detail.Substring(0,[Math]::Min(240,$detail.Length))
+        }
+        Update-StageLayout
         Update-ReviewStepper
     }
 })
@@ -1729,17 +2205,27 @@ $showPwd.Add_CheckedChanged({ $pwdBox.UseSystemPasswordChar = -not $showPwd.Chec
 $pwdBox.Add_KeyUp({ $script:CapsOn = [System.Windows.Forms.Control]::IsKeyLocked('CapsLock'); Update-LeftLayout })
 $pwdBox.Add_Enter({ $script:CapsOn = [System.Windows.Forms.Control]::IsKeyLocked('CapsLock'); Update-LeftLayout })
 $pwdBox.Add_TextChanged({ Update-ContinueState; Update-ReviewStepper -Keep })
-# A click on a package moves on to the password; arrow keys inside the list do not (they would fold the list away under the user).
-$fileList.Add_SelectedIndexChanged({
-    if ($script:ResultsMode -eq 'Empty' -and $script:StageUiReady) { $script:stText.Text = Get-EmptyPrompt ([bool]$fileList.SelectedItems.Count); Update-StageLayout }
-    Update-ReviewStepper -Keep:$fileList.Focused
+$fileList.Add_SelectedIndexChanged({ $bPackageOK.Enabled = -not $script:IsBusy -and $fileList.SelectedItems.Count -gt 0 })
+$bPackageOK.Add_Click({
+    if ($script:IsBusy -or -not $fileList.SelectedItems.Count) { return }
+    $choice = $fileList.SelectedItems[0]
+    if ($script:ConfirmedPackage -and $script:ConfirmedPackage.Tag -ne $choice.Tag) {
+        Clear-Results
+        $pwdBox.Clear(); $attPwd.Clear()
+    }
+    $script:ConfirmedPackage = $choice
+    $script:Expanded = 2
+    Update-ReviewStepper -Keep
+    if ($script:ResultsMode -eq 'Empty') { Set-ResultsMode 'Empty' }
+    $status.Text = 'Enter the download password, then click Continue.'
+    Set-ReviewStepFocus 2
 })
-$fileList.Add_MouseUp({ Update-ReviewStepper })
 # When the keyboard focus leaves a card for something other than a card link (or the user clicks elsewhere), the stepper moves on.
 $script:AdvanceTimer = New-Object System.Windows.Forms.Timer
 $script:AdvanceTimer.Interval = 120
 $script:AdvanceTimer.Add_Tick({
     $script:AdvanceTimer.Stop()
+    if ($script:Expanded -eq 1) { return }
     foreach ($entry in $script:StepUi) { if ($entry.Link.Focused) { return } }
     if ($script:StepUi[$script:Expanded - 1].Card.ContainsFocus) { return }
     Update-ReviewStepper
@@ -1759,7 +2245,7 @@ $bAnalyze.Add_Click({ Start-Analysis })
 $bCancel.Add_Click({ Stop-Analysis 'Analysis cancelled - keep the message quarantined.' })
 $bRecord.Add_Click({ Save-DecisionRecord })
 $bRefresh.Add_Click({ Refresh-Files $null })
-$fileList.Add_DoubleClick({ Open-ReviewStep 2 })
+
 $bBrowse.Add_Click({
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
     $dlg.Title = 'Choose the Defender quarantine download (.zip) or a saved .eml'
@@ -1767,11 +2253,51 @@ $bBrowse.Add_Click({
     $dlg.InitialDirectory = if (Test-Path -LiteralPath $Incoming) { $Incoming } else { $ReviewRoot }
     if ($dlg.ShowDialog() -eq 'OK') { Refresh-Files $dlg.FileName }
 })
-$tree.Add_AfterSelect({ param($s, $e) Show-NodeDetails $e.Node.Tag })
-$lvFindings.Add_SelectedIndexChanged({ Show-FindingDetail })
+$tree.Add_AfterSelect({ param($s, $e)
+    Show-NodeDetails $e.Node.Tag
+    if ($tabs.SelectedTab -eq $tAttach) {
+        $item = Get-ExplanationChoice $e.Node.Tag
+        if ($item) { Open-AttachmentExplanation $item $s } else { Close-AttachmentExplanation -SkipFocus }
+    }
+})
+$tree.Add_NodeMouseDoubleClick({ param($s, $e) Open-AttachmentExplanation (Get-ExplanationChoice $e.Node.Tag) $s })
+$tree.Add_KeyDown({ param($s, $e)
+    if ($e.KeyCode -ne 'Enter' -or -not $s.SelectedNode) { return }
+    $item = Get-ExplanationChoice $s.SelectedNode.Tag
+    if ($item) { $e.SuppressKeyPress = $true; Open-AttachmentExplanation $item $s }
+})
+$lvFindings.Add_SelectedIndexChanged({
+    if ($lvFindings.Focused -and $lvFindings.SelectedItems.Count -and $tabs.SelectedTab -eq $tFindings) { Close-AttachmentExplanation -SkipFocus }
+    Show-FindingDetail
+})
+$lvFindings.Add_DoubleClick({ param($s, $e)
+    if ($s.SelectedItems.Count) { Open-AttachmentExplanation (Get-ExplanationChoice $null $s.SelectedItems[0].Tag.where) $s }
+})
+$lvFindings.Add_KeyDown({ param($s, $e)
+    if ($e.KeyCode -ne 'Enter' -or -not $s.SelectedItems.Count) { return }
+    $item = Get-ExplanationChoice $null $s.SelectedItems[0].Tag.where
+    if ($item) { $e.SuppressKeyPress = $true; Open-AttachmentExplanation $item $s }
+})
+$bExplain.Add_Click({ param($s, $e) Open-AttachmentExplanation $explainSelector.SelectedItem $s })
+$explainSelector.Add_DoubleClick({ param($s, $e) Open-AttachmentExplanation $s.SelectedItem $s })
+$explainSelector.Add_KeyDown({ param($s, $e)
+    if ($e.KeyCode -eq 'Enter' -and -not $s.DroppedDown -and $s.SelectedItem) {
+        $e.SuppressKeyPress = $true; Open-AttachmentExplanation $s.SelectedItem $s
+    }
+})
+$explainSelector.Add_SelectionChangeCommitted({ param($s, $e)
+    if ($script:ExplainOpen) { Open-AttachmentExplanation $s.SelectedItem $s }
+})
+$bExplainClose.Add_Click({ Close-AttachmentExplanation })
+$bExplainCopy.Add_Click({
+    try {
+        [Windows.Forms.Clipboard]::SetText($script:ExplanationCopy)
+        $explainCopyStatus.Text = 'Copied'
+    } catch { $explainCopyStatus.Text = 'Clipboard busy. Try again.' }
+})
 Enable-RowTips $lvFindings
 Enable-RowTips $lvLinks
-$bClear.Add_Click({ Clear-Results; $attPwd.Clear(); $pwdBox.Clear(); $status.Text = ''; Refresh-Files $null })
+$bClear.Add_Click({ $script:ConfirmedPackage = $null; Clear-Results; $attPwd.Clear(); $pwdBox.Clear(); $status.Text = ''; Refresh-Files $null })
 $bSave.Add_Click({
     if (-not (Test-Path -LiteralPath $script:LastText)) { return }
     $stem = 'QuarantineReview-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
@@ -1788,7 +2314,7 @@ $form.Add_KeyDown({ param($s, $e)
     if (-not $e.Control -or $e.Alt) { return }
     $k = [int]$e.KeyCode
     $idx = -1
-    if ($k -ge 49 -and $k -le 56) { $idx = $k - 49 } elseif ($k -ge 97 -and $k -le 104) { $idx = $k - 97 }   # Ctrl+1..8 (top row or keypad)
+    if ($k -ge 49 -and $k -le 55) { $idx = $k - 49 } elseif ($k -ge 97 -and $k -le 103) { $idx = $k - 97 }   # Ctrl+1..7 (top row or keypad)
     if ($idx -ge 0 -and $idx -lt $tabs.TabCount) { $tabs.SelectedIndex = $idx; $e.Handled = $true; $e.SuppressKeyPress = $true; return }
     if ($e.KeyCode -eq 'S' -and -not $e.Shift) { if ($bSave.Enabled) { $bSave.PerformClick() }; $e.Handled = $true; $e.SuppressKeyPress = $true }
 })
@@ -1798,13 +2324,14 @@ if (-not $Screenshot) { $form.Add_Shown({
     Set-AttachmentSplit   # a no-op while the Attachments tab is hidden: the tab's own events apply it when it appears
     Refresh-Files $null
     if ($envProblems.Count -and -not $AllowHost) { $bAnalyze.Enabled = $false; $status.Text = 'Analysis disabled: see the red warning at the top.'; $status.ForeColor = $C.Danger }
-    elseif ($fileList.Items.Count) { $pwdBox.Focus(); $status.Text = 'Enter the download password, then click Continue.' }
+    elseif ($fileList.Items.Count) { [void]$fileList.Focus(); $status.Text = Get-EmptyPrompt $false }
     if (-not (Test-Path -LiteralPath $PythonExe)) { $status.Text = 'Analysis runtime missing - run Start-Here.cmd on the host and click Download.'; $status.ForeColor = $C.Danger }
 }) }
 $form.Add_FormClosing({ Stop-Analysis 'Analysis cancelled - keep the message quarantined.' })
 
 # ================================================================= accessibility, tab order, shortcuts
 Set-Access $fileList 'Downloaded packages' 'Files in the Incoming folder. Select the package to analyze.'
+Set-Access $bPackageOK 'OK' 'Confirm the highlighted package and enter its download password.'
 Set-Access $bBrowse 'Browse for a package'
 Set-Access $bRefresh 'Refresh the file list' 'Shortcut F5'
 Set-Access $pwdBox 'Download password' 'The password typed in the Defender Download message dialog. Press Enter or Continue to go to the Analyze step.'
@@ -1814,14 +2341,14 @@ Set-Access $attPwd 'Attachment passwords' 'Optional. One password per line.'
 Set-Access $bAnalyze 'Analyze' 'Starts the offline analysis.'
 Set-Access $bCancel 'Cancel the analysis' 'Stops the analysis and keeps the message quarantined.'
 Set-Access $elapsedLbl 'Elapsed seconds'
-Set-Access $tabs 'Result tabs' 'Ctrl+1 to Ctrl+8 switch tabs'
+Set-Access $tabs 'Result tabs' 'Ctrl+1 to Ctrl+7 switch tabs'
 Set-Access $lvSummary 'Summary table'; Set-Access $lvFindings 'Findings table' 'One row per finding, with the severity word in the first column'
 Set-Access $findDetail 'Selected finding: full details'; Set-Access $tree 'Attachment tree'; Set-Access $nodeDetails 'Selected attachment details'
-Set-Access $lvLinks 'Links table'; Set-Access $lvHeaders 'Headers table'; Set-Access $bodyText 'Message text, plain-text extract'; Set-Access $rawText 'Full text report'
+Set-Access $lvLinks 'URLS table'; Set-Access $lvHeaders 'Headers table'; Set-Access $bodyText 'Message body preview, plain text'
 Set-Access $decSteps 'What to do in Defender'
 Set-Access $decChoice 'Final decision'; Set-Access $decReviewer 'Reviewer name'; Set-Access $decNote 'Decision note'; Set-Access $bRecord 'Record decision'
 Set-Access $bSave 'Save report' 'Shortcut Ctrl+S'; Set-Access $bClear 'New review'
-$ti = 0; foreach ($tabCtl in @($fileList, $bBrowse, $bRefresh, $pwdBox, $showPwd, $bContinue, $attPwd, $bAnalyze, $bCancel)) { $tabCtl.TabIndex = $ti++ }
+$ti = 0; foreach ($tabCtl in @($fileList, $bBrowse, $bRefresh, $bPackageOK, $pwdBox, $showPwd, $bContinue, $attPwd, $bAnalyze, $bCancel)) { $tabCtl.TabIndex = $ti++ }
 $split.Panel1.TabIndex = 0; $split.Panel2.TabIndex = 1
 $leftCard.TabIndex = 0; $decRecordPanel.TabIndex = 1
 for ($i = 0; $i -lt 4; $i++) { $script:StepUi[$i].Card.TabIndex = $i; $script:StepUi[$i].Link.TabIndex = 0 }
@@ -1829,7 +2356,7 @@ $status.TabIndex = 4
 $tabs.TabIndex = 0; $actions.TabIndex = 1; $bSave.TabIndex = 0; $bClear.TabIndex = 1
 $ti = 0; foreach ($tabCtl in @($decChoice, $decReviewer, $decNote, $bRecord)) { $tabCtl.TabIndex = $ti++ }
 $ttKeys = New-Object System.Windows.Forms.ToolTip
-$ttKeys.SetToolTip($tabs, 'Ctrl+1 ... Ctrl+8 switch tabs')
+$ttKeys.SetToolTip($tabs, 'Ctrl+1 ... Ctrl+7 switch tabs')
 $ttKeys.SetToolTip($bSave, 'Save report (Ctrl+S)')
 $ttKeys.SetToolTip($bRefresh, 'Refresh (F5)')
 
@@ -1864,7 +2391,7 @@ if ($Screenshot) {
     $shotTime = [datetime]'2026-11-25 10:42'
     $shotData = $null
     if ($ScreenshotResult) { $shotData = Get-Content -LiteralPath $ScreenshotResult -Raw -Encoding UTF8 | ConvertFrom-Json }
-    $script:LastText = Join-Path $Screenshot 'no-report.txt'   # never exists: the Full report tab stays empty
+    $script:LastText = Join-Path $Screenshot 'no-report.txt'
     if ($ScreenshotMinSize) { $form.Size = $form.MinimumSize } elseif ($ScreenshotSize) { $form.Size = [System.Drawing.Size]$ScreenshotSize }
     # DrawToBitmap needs a created, shown form (WM_PRINT only reaches existing child windows), so it is shown off screen at Opacity 0 for the render only
     $form.ShowInTaskbar = $false; $form.Opacity = 0; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-32000, -32000)
@@ -1885,9 +2412,10 @@ if ($Screenshot) {
     }
     # empty: a package is selected, nothing typed yet
     Clear-Results
-    $status.Text = 'Enter the download password, then click Continue.'; $status.ForeColor = $C.TextMuted
+    $status.Text = Get-EmptyPrompt $false; $status.ForeColor = $C.TextMuted
     Update-ReviewStepper
     Save-ShotImage 'empty'
+    $bPackageOK.PerformClick()
     # password: a (fake) password is in the box, so Continue is enabled and step 2 stays open
     $pwdBox.Text = 'sample-pass'
     Update-ReviewStepper -Keep
@@ -1916,9 +2444,15 @@ if ($Screenshot) {
         Set-StageTracker 4
         Show-Result $shotData
         if (-not $script:Result) { Save-ShotImage 'result'; $form.Dispose(); exit 0 }
-        $status.Text = 'Finished in 12 s. Read the Summary and Findings tabs.'; $status.ForeColor = $C.Success
+        $status.Text = 'Finished in 12 s. Review the recommendation on Decision.'; $status.ForeColor = $C.Success
         Update-ReviewStepper
         Save-ShotImage 'result'
+        if ($explainSelector.Items.Count) {
+            Open-AttachmentExplanation $explainSelector.SelectedItem $bExplain
+            Save-ShotImage 'guided-evidence'
+            Close-AttachmentExplanation -SkipFocus
+            $tabs.SelectedTab = $tDecision
+        }
         if (Test-IncompleteReview $shotData) {
             $decChoice.SelectedIndex = 4
             $decNote.Text = 'Kept quarantined pending a fresh analysis.'
@@ -1927,11 +2461,17 @@ if ($Screenshot) {
             $decNote.Text = 'Blocked sender and SHA256; no other copies found.'
         }
         $script:RecordedDecision = [string]$decChoice.SelectedItem
+        $decision.Text = 'Recorded: ' + $script:RecordedDecision + '. Carry out this choice in Defender on the host.'
         $decReviewer.Text = 'J. Analyst'
         Update-ReviewStepper
         Save-ShotImage 'decision-recorded'
         $tabs.SelectedTab = $tFindings
         Save-ShotImage 'result-findings'
+        if ($explainSelector.Items.Count) {
+            Open-AttachmentExplanation $explainSelector.SelectedItem $bExplain
+            Save-ShotImage 'result-explanation'
+            Close-AttachmentExplanation -SkipFocus
+        }
         $tabs.SelectedTab = $tAttach
         [System.Windows.Forms.Application]::DoEvents()
         Save-ShotImage 'result-attachments'

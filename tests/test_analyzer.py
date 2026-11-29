@@ -16,6 +16,7 @@ ROOT = TESTS.parent
 ANALYZER = ROOT / 'src' / 'SecurityReview' / 'app' / 'inspect_eml.py'
 SAMPLES = TESTS / '.samples'
 EXPECTED = TESTS / 'expected'
+FROZEN_LEGACY = json.loads((TESTS / 'legacy_v2_3_1.json').read_text(encoding='utf-8'))
 SEV = {'info': 0, 'low': 1, 'medium': 2, 'high': 3}
 
 sys.path.insert(0, str(TESTS))
@@ -29,7 +30,7 @@ def samples() -> dict:
 
 def run_cli(package: Path, stdin: str, out_json: Path, *extra: str) -> subprocess.CompletedProcess:
     cmd = [sys.executable, '-I', '-B', '-X', 'utf8', str(ANALYZER), '--input', str(package), '--json-out', str(out_json), *extra]
-    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120)
+    return subprocess.run(cmd, input=stdin, capture_output=True, encoding='utf-8', timeout=120)
 
 
 def analyze(sample: dict, tmp_path: Path) -> tuple[subprocess.CompletedProcess, dict]:
@@ -50,6 +51,7 @@ CASES = sorted(p.stem for p in EXPECTED.glob('*.json'))
 
 def test_every_sample_has_an_expectation():
     assert set(CASES) == set(make_samples.CASES), 'tests/expected and make_samples.CASES are out of sync'
+    assert set(CASES) == set(FROZEN_LEGACY), 'the frozen v2.3.1 results are out of sync'
 
 
 @pytest.mark.parametrize('case', CASES)
@@ -61,6 +63,12 @@ def test_case(case: str, samples: dict, tmp_path: Path):
     proc, rep = analyze(sample, tmp_path)
 
     assert proc.returncode == exp['exit_code'], proc.stderr
+    frozen = FROZEN_LEGACY[case]
+    assert {key: rep[key] for key in frozen} == frozen
+    roots = rep['messages'] + ([rep['other']] if rep['other'] else [])
+    attachments = [node for root in roots for node in walk(root) if node['kind'] not in ('message', 'dir')]
+    assert len(attachments) == exp['explain']['nodes']
+    assert all(node['explain']['explain_schema'] == exp['explain']['schema'] for node in attachments)
     assert rep['assessment']['level'] == exp['assessment_level']
 
     for key, want in exp.get('decision', {}).items():
@@ -285,3 +293,19 @@ def test_unreadable_office_xml_is_incomplete(tmp_path: Path):
     proc, result = analyze({'path': package, 'password': ''}, tmp_path)
     assert_incomplete(proc, result)
     assert any('word/document.xml' in e for e in result['errors'])
+
+
+def test_body_excerpt_preserves_paragraphs_and_literal_escape_text(tmp_path):
+    from email.policy import SMTP
+
+    msg = EmailMessage()
+    msg['Subject'] = 'Synthetic reply'
+    msg.set_content('Current reply.\r\n\r\n> Earlier line.\r\nLiteral \\u000d and \\u000a.\r\nControl \u202e visible.')
+    path = tmp_path / 'synthetic.eml'
+    path.write_bytes(msg.as_bytes(policy=SMTP))
+    out = tmp_path / 'report.json'
+    proc = run_cli(path, '', out, '--password-stdin')
+    assert proc.returncode in (0, 3), proc.stderr
+    node = json.loads(out.read_bytes())['messages'][0]
+    assert node['body_excerpt'] == ('Current reply.\n\n> Earlier line.\nLiteral \\u000d and \\u000a.'
+                                    '\nControl \\u202e visible.')

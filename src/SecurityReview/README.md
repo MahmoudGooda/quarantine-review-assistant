@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.1
+# Quarantine Review Assistant v2.3.2
 
 Offline review of emails held in **Microsoft Defender / EOP quarantine**, done inside a disposable,
 network-less **Windows Sandbox**. It inventories the message, its attachments and anything nested in them
@@ -112,10 +112,9 @@ Launcher > *Organisation settings* > **Edit** opens `config\organization.json`. 
 ## The review window (inside the Sandbox)
 
 The left column is a four-step guide. The current step is open; a finished step folds into one line with a summary
-and a **Change** link; later steps are dimmed but you can open any of them at any time.
+and a **Change** link; confirm the package before opening the later steps.
 
-1. **Choose the package.** Click the downloaded file in the list (the newest is selected for you), or use
-   **Browse...** / **Refresh**.
+1. **Choose the package.** Highlight the downloaded file or use **Browse...** to locate it. **Refresh** checks Incoming for new files. Click **OK** to confirm the highlighted file and open the password step.
 2. **Enter the download password.** The one you typed in Defender > Download message. Attachment passwords are
    optional. Click **Continue** (or press **Enter** in the box) to move on. The step summary only ever says *Password entered*; the password is never shown in the summary, logged or saved.
 3. **Analyze.** Click **Analyze**. A stage tracker shows *Reading file*,
@@ -126,18 +125,15 @@ and a **Change** link; later steps are dimmed but you can open any of them at an
 
 * **Status chips** confirm *Windows Sandbox / Offline / Host files read-only*. Analysis is disabled if any of
   these is wrong.
-* **Verdict banner**: `HIGH RISK`, `SUSPICIOUS`, `NO STRONG INDICATORS` or `INCOMPLETE`, plus what to do next.
-* **Tabs**
-  * **Summary:** sender, authentication, Microsoft's own verdict, and each attachment with what it contains.
-  * **Findings:** every indicator, colour-coded, with its exact location (`Message 1 > Invoice.zip > pay.html`). Hover a cell that is cut off to see its full text; select a row to read the title, severity, full location, ATT&CK ID and details in the box underneath. The severity is always written as a word, never colour alone.
-  * **Attachments:** a tree of the whole chain. Click a node for its hashes (SHA256/SHA1/MD5) and findings.
-  * **Links:** every URL, defanged and not clickable, with the reason it was flagged.
-  * **Headers:** SPF, DKIM, DMARC, compauth, EOP fields (CAT, SFV, SCL, BCL, CIP, CTRY) and Received hops.
-  * **Message text:** a plain-text extract. HTML is never rendered.
-  * **Full report:** the same report as text.
-* **Keyboard:** `Ctrl+1` ... `Ctrl+8` switch tabs, `Ctrl+S` saves the report, `F5` refreshes the file list, `Enter` in the
-  password box starts the analysis, `Tab` moves through the controls in reading order. Every control has an accessible
-  name for screen readers, and the focused button shows a dark ring.
+* **Decision** opens after analysis. Read the recommendation and reasons, inspect linked evidence, then record your choice. **All checks** expands the five review questions. Carry out the recorded choice in Defender on the host.
+* **Summary** groups message identity, package coverage, attachment inventory and sender checks.
+* **Findings** groups findings by severity with a count. Select a row for its location, evidence and ATT&CK mapping.
+* **Attachments** opens a file explanation beside the tree. **Show evidence** expands an observation. **Technical details** contains informational observations and file identity, including SHA-256.
+* **URLS** lists defanged destinations. Select a row to see its flags and sources.
+* **Headers** groups authentication results, Microsoft checks and message headers. Select a row to read the full value.
+* **Message body** shows the subject, sender, date and a plain-text preview with paragraph and quoted-reply breaks. **Save report** exports the full text and JSON.
+* **Back to Decision** returns to the review and preserves your note. **Copy (Sandbox only)** copies the explanation. **Ctrl+S** saves the report.
+* **Keyboard:** Ctrl+1 through Ctrl+7 switch tabs. F5 refreshes Incoming. Enter in the password box continues to the Analyze step. Tab moves through controls in reading order.
 * **High-DPI screens:** both windows are DPI-aware (100 % to 175 % and above) and never open larger than the screen. The launcher and its release-request
   dialog follow the scale of the screen they are on, also when dragged to another screen.
 * **Save report** writes `.txt` and `.json` files. By default they also go to the host `Reports` folder, so you
@@ -218,6 +214,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\QraUi.ps1` | Shared UI kit for both windows (scaling, colours, fonts, painted controls) |
 | `app\QuarantineReview.ps1` | Review GUI (Sandbox) |
 | `app\inspect_eml.py` | Offline analyzer (standard library only) |
+| `app\attachment_explain.py` | Static attachment evidence and explanation formatting (standard library only) |
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |
 | `Reports\`, `Profiles\`, `Tools\Python\` | Created by the launcher |

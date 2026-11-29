@@ -1,4 +1,5 @@
 {
+  "explain": {"schema": 1, "nodes": 0},
   "description": "Plain, authenticated mail with no links or attachments.",
   "exit_code": 0,
   "assessment_level": "NO STRONG INDICATORS",

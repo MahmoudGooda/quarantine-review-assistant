@@ -1,4 +1,5 @@
 {
+  "explain": {"schema": 1, "nodes": 0},
   "description": "Same message, outer ZIP protected with AES-256.",
   "exit_code": 0,
   "assessment_level": "NO STRONG INDICATORS",

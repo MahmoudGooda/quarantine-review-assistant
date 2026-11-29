@@ -1,4 +1,4 @@
-﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Pester 5. Sandbox review window (src/SecurityReview/app/QuarantineReview.ps1). The script runs UI code at top level,
 # so it is never dot-sourced here: only its function definitions are extracted with the parser and defined.
 
@@ -56,7 +56,7 @@ Describe 'Review window: analysis stage mapping' {
 Describe 'Review window: empty-state prompt' {
     BeforeAll { Import-ReviewFunction 'Get-EmptyPrompt' }
     It 'asks for a package when none is selected' {
-        Get-EmptyPrompt $false | Should -Be 'Choose a package and click Analyze.'
+        Get-EmptyPrompt $false | Should -Be 'Choose a package and click OK.'
     }
     It 'asks for the password when a package is selected' {
         Get-EmptyPrompt $true | Should -Be 'Enter the download password, then click Continue.'
@@ -83,6 +83,32 @@ Describe 'Review window: source conventions' {
     }
     It 'defines the helpers Task 5 builds on' {
         foreach ($n in 'ConvertTo-AnalysisStage', 'Stop-Analysis', 'Set-ResultsMode') { $script:ReviewFunctions.ContainsKey($n) | Should -BeTrue }
+    }
+}
+
+Describe 'Review window: explanations for newly reached files' {
+    BeforeAll { Import-ReviewFunction 'Get-ExplanationChoices', 'Add-TreeNode', 'Get-NodeText', 'Get-WorstSeverity' }
+
+    It 'shows an Explain child in both the selector and attachment tree' {
+        $child = [pscustomobject]@{
+            name = 'one file'; kind = 'text'; where = ''
+            explain = [pscustomobject]@{ identity = @{ name = '"one file"' }; coverage = @{ where = 'Message 1 > "wrapper" > "one file"' } }
+        }
+        $parent = [pscustomobject]@{
+            name = 'wrapper'; kind = 'iso'; where = ''
+            explain = [pscustomobject]@{ coverage = @{ where = 'Message 1 > "wrapper"' }; children = @($child) }
+        }
+        $entries = @(Get-ExplanationChoices $parent)
+        $entries.Count | Should -Be 2
+        $entries[1].Label | Should -Be 'Message 1 > "wrapper" > "one file" (found by Explain)'
+        [object]::ReferenceEquals($entries[1].Node, $child) | Should -BeTrue
+        $view = New-Object Windows.Forms.TreeView
+        try {
+            $branch = Add-TreeNode $view.Nodes $parent
+            $branch.Nodes.Count | Should -Be 1
+            $branch.Nodes[0].Text | Should -Be '"one file" (found by Explain)'
+            [object]::ReferenceEquals($branch.Nodes[0].Tag, $child) | Should -BeTrue
+        } finally { $view.Dispose() }
     }
 }
 
@@ -391,7 +417,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
                 }
             } finally { Pop-Location }
         }
-        $script:ReviewStates = 'empty', 'password', 'analysing', 'result', 'decision-recorded', 'result-findings', 'result-attachments'
+        $script:ReviewStates = 'empty', 'password', 'analysing', 'result', 'decision-recorded', 'result-findings', 'result-attachments', 'result-explanation'
         function Invoke-ReviewShots([string]$dir) {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:ReviewPath, '-Screenshot', $dir, '-ScreenshotResult', $script:ResultJson)
@@ -423,6 +449,152 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         $r.Exit | Should -Be 0 -Because $r.Output
         foreach ($s in $script:ReviewStates) { Test-Path -LiteralPath (Join-Path $dir "review-$s.png") | Should -BeTrue -Because $s }
     }
+
+    It 'opens the first additional High observation and copies exactly the explanation in the saved report' {
+        if (-not $script:HavePython) { Set-ItResult -Skipped -Because 'python is not on PATH'; return }
+        $app = Join-Path $TestDrive 'explain-app'
+        Copy-Item -LiteralPath (Split-Path -Parent $script:ReviewPath) -Destination $app -Recurse
+        $copy = Join-Path $app 'QuarantineReview.ps1'
+        $source = [IO.File]::ReadAllText($copy)
+        # Substitute the clipboard sink only. The real WinForms button and its click handler still run.
+        $source = $source.Replace('[Windows.Forms.Clipboard]::SetText($script:ExplanationCopy)', '$script:CapturedCopy = $script:ExplanationCopy')
+        $probe = @'
+        if ($tabs.TabCount -ne 7 -or $tBody.Text -ne 'Message body') { throw 'Unexpected result navigation' }
+        $shotData.messages[0] | Add-Member -Force NoteProperty body_excerpt ("Current reply." + [char]10 + [char]10 + '> Earlier reply. Literal \u000d.')
+        Show-Result $shotData
+        $expectedBody = "Current reply.`r`n`r`n> Earlier reply. Literal \u000d."
+        if ($bodyText.Text -cne $expectedBody) { throw 'Message body lost paragraphs, quoting or literal escape text' }
+        if (-not $bSave.Enabled) { throw 'Full report export is unavailable' }
+        $notice = $decPanel.Controls | Where-Object AccessibleName -eq 'Additional high-severity attachment observations'
+        $jump = $decPanel.Controls | Where-Object AccessibleName -eq 'Open first high-severity attachment observation'
+        if ($notice.Text -ne 'Explain this attachment found 1 high-severity observations that this recommendation does not use yet. Review them before releasing.') { throw 'Unexpected Decision notice' }
+        $tabs.SelectedTab = $tDecision
+        $checks = $decPanel.Controls | Where-Object Text -eq 'All checks'
+        $checks.PerformClick()
+        if (-not $checks.Tag.Visible -or -not $checks.Tag.Controls.Count) { throw 'All checks did not expand' }
+        $checks.PerformClick()
+        $decNote.Text = 'Synthetic reviewer note'
+        $jump.PerformClick()
+        if ($tLinks.Text -notlike 'URLS*') { throw 'URLS tab missing' }
+        if (-not $lvFindings.Visible -or $lvFindings.Groups.Count -lt 1) { throw 'Grouped findings lost during drill-down' }
+        $toggle = $explainBody.Controls | Where-Object Text -eq 'Technical details' | Select-Object -First 1
+        if (-not $toggle -or $toggle.Tag.Visible) { throw 'Technical details must start collapsed' }
+        $toggle.PerformClick()
+        if (-not $toggle.Tag.Visible) { throw 'Technical details did not expand' }
+        if ($tabs.SelectedTab -ne $tFindings -or -not $script:ExplainOpen) { throw 'Observation button did not open the Evidence panel' }
+        if ($script:ExplanationCopy -notmatch '\[High\] LNK_ENCODED_COMMAND') { throw 'Observation evidence missing from the panel' }
+        if (-not $script:ExplanationCopy.Contains('Synthetic observation placeholder')) { throw 'Neutral renderer evidence missing from the panel' }
+        $bExplainCopy.PerformClick()
+        if ($script:CapturedCopy -cne $script:ExplanationCopy) { throw 'Copy changed the shown panel text' }
+        [IO.File]::WriteAllText((Join-Path $Screenshot 'copied.txt'), $script:CapturedCopy)
+        $explainSelector.SelectedIndex = 1
+        $bExplain.PerformClick()
+        $quoted = [string]$explainSelector.SelectedItem.Node.explain.identity.name
+        if ($quoted.Contains([char]0x202E) -or -not $quoted.Contains('\u202e')) { throw 'Bidi formatting was lost' }
+        if (-not $quoted.Contains('https://files.invalid')) { throw 'Filename punctuation changed' }
+        if ($quoted.Length -gt 120 -or -not $quoted.EndsWith(([string][char]0x2026 + '"'))) { throw 'Filename cap was lost' }
+        if (-not ($explainBody.Controls | Where-Object Text -eq $quoted)) { throw 'Panel did not display the formatted filename' }
+        $bExplainClose.PerformClick()
+        if ($decNote.Text -ne 'Synthetic reviewer note') { throw 'Decision note lost during navigation' }
+        $tabs.SelectedTab = $tAttach
+        $tree.SelectedNode = $tree.Nodes[0].Nodes[0]
+        if ($tabs.SelectedTab -ne $tAttach -or $explainPanel.Parent -ne $attSplit.Panel2 -or -not $explainPanel.Visible) { throw 'Selecting a file must explain it beside the tree' }
+        $bDecision.PerformClick()
+        if ($tabs.SelectedTab -ne $tDecision) { throw 'Close did not return to Decision' }
+        [void]$form.Close()
+        exit 0
+'@
+        $source = $source.Replace("        Save-ShotImage 'result'", $probe)
+        [IO.File]::WriteAllText($copy, $source, [Text.UTF8Encoding]::new($true))
+        $fixture = Join-Path $TestDrive 'explain-renderer.zip'
+        $json = Join-Path $TestDrive 'explain-renderer.json'
+        $report = Join-Path $TestDrive 'explain-renderer.txt'
+        $dir = Join-Path $TestDrive 'explain-probe'
+        Push-Location $script:Repo
+        try {
+            & python -B tests/make_samples.py --explain-renderer-input --out $TestDrive
+            $LASTEXITCODE | Should -Be 0 -Because 'the renderer input package must be generated successfully'
+            & python -B tests/make_samples.py --explain-renderer $fixture --out $TestDrive
+            $LASTEXITCODE | Should -Be 0 -Because 'the isolated analyzer must succeed before the neutral evidence is applied'
+        } finally { Pop-Location }
+        $result = Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json
+        $result.container.password_status | Should -Be 'ok'
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
+        $copied = [IO.File]::ReadAllText((Join-Path $dir 'copied.txt'))
+        $saved = [IO.File]::ReadAllText($report)
+        $saved.Contains($copied) | Should -BeTrue
+    }
+}
+
+Describe 'Review window: production analyzer input' {
+    It 'sends the package password and one LF without a BOM on <Version>' -ForEach @(
+        @{ Version = '5.1'; Program = 'powershell.exe' }
+        @{ Version = '7'; Program = 'pwsh.exe' }
+    ) {
+        $dir = Join-Path $TestDrive "stdin-$Version"
+        Push-Location $script:Repo
+        try {
+            & python -B tests/make_samples.py --explain-renderer-input --out $dir
+            $LASTEXITCODE | Should -Be 0
+        } finally { Pop-Location }
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $dir 'app') -Recurse
+        $copy = Join-Path $dir 'app\QuarantineReview.ps1'
+        $probe = @'
+    $shotItem.Tag = Join-Path $Screenshot 'explain-renderer.zip'
+    $bPackageOK.PerformClick()
+    $PythonExe = (Get-Command python -ErrorAction Stop).Source
+    $script:LastJson = Join-Path $Screenshot 'result.json'
+    $script:LastText = Join-Path $Screenshot 'result.txt'
+    $script:ProgressFile = Join-Path $Screenshot 'progress.txt'
+    function Invoke-AnalyzerInputProbe {
+        $pwdBox.Text = 'Sample-Pass-123'
+        $bAnalyze.Enabled = $true
+        Start-Analysis
+        $runTimer.Stop()
+        $child = $script:Run.Proc
+        if (-not $child) { throw "Analysis did not start. $($status.Text)" }
+        try {
+            if (-not $child.WaitForExit(30000)) { $child.Kill(); throw 'Analyzer did not exit' }
+            if ($child.ExitCode -ne 0) { throw "Analyzer failed. $($script:Run.Err.Result)" }
+            return (Get-Content -LiteralPath $script:LastJson -Raw -Encoding UTF8 | ConvertFrom-Json)
+        } finally {
+            $child.Dispose()
+            $script:Run = $null
+            Set-Busy $false
+        }
+    }
+    $originalEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($true)
+        $analyzed = Invoke-AnalyzerInputProbe
+        if ($analyzed.container.password_status -ne 'ok') { throw 'The real analyzer did not accept the package password' }
+        if ([Console]::InputEncoding.GetPreamble().Length -ne 3) { throw 'The sender changed the ambient input encoding' }
+        $Backend = Join-Path $Screenshot 'observe-stdin.py'
+        $observed = Invoke-AnalyzerInputProbe
+        if ($observed.has_bom) { throw 'The production sender added a UTF-8 BOM' }
+        if (-not $observed.single_lf) { throw 'The production sender did not send exactly one trailing LF' }
+    } finally { [Console]::InputEncoding = $originalEncoding }
+    [void]$form.Close()
+    exit 0
+'@
+        # The backend substitute observes the wire format without storing or printing the password.
+        $observer = @'
+import json
+import sys
+from pathlib import Path
+
+data = sys.stdin.buffer.read()
+result = {"has_bom": data.startswith(b"\xef\xbb\xbf"),
+          "single_lf": data.count(b"\n") == 1 and data.endswith(b"\n") and not data.endswith(b"\r\n")}
+Path(sys.argv[sys.argv.index("--json-out") + 1]).write_text(json.dumps(result), encoding="ascii")
+'@
+        [IO.File]::WriteAllText((Join-Path $dir 'observe-stdin.py'), $observer)
+        $source = [IO.File]::ReadAllText($copy).Replace("    Save-ShotImage 'empty'", $probe)
+        [IO.File]::WriteAllText($copy, $source, [Text.UTF8Encoding]::new($true))
+        $probeOutput = & $Program -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($probeOutput | Out-String)
+    }
 }
 
 Describe 'Review window: step 2 Continue button (child Windows PowerShell 5.1)' {
@@ -439,12 +611,23 @@ $script:AnalysisCalls = 0
 $bAnalyze.Enabled = $true   # outside a Sandbox the window disables Analyze; the probe needs it live
 function Get-ActiveLeaf { $ac = $form.ActiveControl; while ($ac -is [System.Windows.Forms.ContainerControl] -and $ac.ActiveControl) { $ac = $ac.ActiveControl }; $ac }
 function Start-Analysis { $script:AnalysisCalls++ }   # a probe: the real one would start the analyzer
-$item = New-Object System.Windows.Forms.ListViewItem('probe.zip')
-[void]$item.SubItems.Add('1 KB'); [void]$item.SubItems.Add('10:00')
-$item.Tag = 'C:\Review\Incoming\probe.zip'
-$fileList.Items.Clear(); [void]$fileList.Items.Add($item); $item.Selected = $true
-$pwdBox.Clear(); Update-ReviewStepper; [System.Windows.Forms.Application]::DoEvents()
+$Incoming = Join-Path $PSScriptRoot 'synthetic-incoming'
+[void][IO.Directory]::CreateDirectory($Incoming)
+[IO.File]::WriteAllText((Join-Path $Incoming 'probe.eml'), 'Synthetic')
+Refresh-Files $null
 $o = [ordered]@{}
+$o.HighlightStep = $script:Expanded
+[IO.File]::WriteAllText((Join-Path $Incoming 'another.eml'), 'Synthetic')
+$bRefresh.PerformClick()
+$o.RefreshedCount = $fileList.Items.Count
+$o.RefreshStep = $script:Expanded
+$o.RefreshName = $fileList.SelectedItems[0].Text
+$fileList.Items[1].Selected = $true
+[System.Windows.Forms.Control].GetMethod('OnDoubleClick', [Reflection.BindingFlags]'NonPublic,Instance').Invoke($fileList, @([EventArgs]::Empty))
+Open-ReviewStep 2
+$o.DoubleClickStep = $script:Expanded
+if ($bPackageOK) { $bPackageOK.PerformClick() }
+$pwdBox.Clear(); Update-ReviewStepper; [System.Windows.Forms.Application]::DoEvents()
 $o.EmptyEnabled = $bContinue.Enabled
 $o.EmptyText = $bContinue.Text
 $o.EmptyCurrent = $script:StepState.Current
@@ -501,6 +684,14 @@ $form.Dispose(); exit 0
     }
     It 'runs the probe' {
         $script:ContR | Should -Not -BeNullOrEmpty -Because $script:ContOut
+    }
+    It 'requires OK before opening the password step' {
+        $script:ContR.HighlightStep | Should -Be 1
+        $script:ContR.RefreshStep | Should -Be 1
+        $script:ContR.RefreshedCount | Should -Be 2
+        $script:ContR.RefreshName | Should -Be 'probe.eml'
+        $script:ContR.DoubleClickStep | Should -Be 1
+        $script:ContR.EmptyCurrent | Should -Be 2
     }
     It 'disables Continue while the box is empty and enables it once text is entered' {
         $script:ContR.EmptyText | Should -Be 'Continue'

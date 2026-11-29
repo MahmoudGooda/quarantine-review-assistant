@@ -48,6 +48,8 @@ jobs:
         run: |
           Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -SkipPublisherCheck
           Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+          $pester = Get-Module -ListAvailable Pester | Where-Object Version -eq '5.7.1' | Select-Object -First 1
+          "QRA_PESTER_MANIFEST=$($pester.Path)" >> $env:GITHUB_ENV
       - name: PSScriptAnalyzer (errors fail the build, warnings are reported)
         shell: pwsh
         run: |
@@ -62,10 +64,20 @@ jobs:
           $errors = @($results | Where-Object Severity -eq 'Error')
           Write-Host "$($errors.Count) error(s), $(@($results | Where-Object Severity -eq 'Warning').Count) warning(s)"
           if ($errors.Count) { exit 1 }
-      - name: Pester
+      - name: Pester (PowerShell 7)
         shell: pwsh
         run: |
           Import-Module Pester -RequiredVersion 5.7.1
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = 'tests/powershell'
+          $cfg.Run.Exit = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $cfg
+      - name: Pester (Windows PowerShell 5.1)
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          Import-Module $env:QRA_PESTER_MANIFEST
           $cfg = New-PesterConfiguration
           $cfg.Run.Path = 'tests/powershell'
           $cfg.Run.Exit = $true

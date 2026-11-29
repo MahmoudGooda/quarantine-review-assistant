@@ -21,12 +21,14 @@ import hashlib
 import hmac
 import html
 import io
+import importlib.util
 import json
 import lzma
 import os
 import re
 import struct
 import sys
+import time
 import unicodedata
 import zipfile
 import zlib
@@ -37,7 +39,13 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-VERSION = '2.3.1'
+VERSION = '2.3.2'
+
+# Isolated mode excludes the script directory from the import search path.
+_explain_spec = importlib.util.spec_from_file_location('attachment_explain', Path(__file__).with_name('attachment_explain.py'))
+attachment_explain = importlib.util.module_from_spec(_explain_spec)
+_explain_spec.loader.exec_module(attachment_explain)
+EXPLAIN_SECONDS = 500
 
 # --------------------------------------------------------------------------- limits
 MAX_SOURCE = 150 * 1024 * 1024          # input file on disk
@@ -132,12 +140,14 @@ class PasswordError(ReviewError):
 
 
 # =========================================================================== helpers
-def safe(value, maxlen=240):
+def safe(value, maxlen=240, *, keep_newlines=False):
     """Make attacker-controlled text safe to display (no control/bidi/zero-width chars)."""
     text = str(value if value is not None else '')
     out = []
     for c in text:
-        if c in CONTROL_CHARS or c in BIDI or c in ZERO_WIDTH:
+        if keep_newlines and c == '\n':
+            out.append(c)
+        elif c in CONTROL_CHARS or c in BIDI or c in ZERO_WIDTH:
             out.append(f'\\u{ord(c):04x}')
         else:
             out.append(c)
@@ -654,8 +664,18 @@ class Report:
         self._reported_errors: set[str] = set()
         self.complete = True
         self.urls: dict[str, dict] = {}
+        self.attachment_data = {}
+        self.attachment_at = {}
+
+    def attachment(self, node, raw_name, where):
+        state = {'name': raw_name or node['name'], 'findings': [], 'limits': []}
+        self.attachment_data[id(node)] = state
+        self.attachment_at[where] = state
 
     def add(self, severity: str, code: str, title: str, detail: str = '', where: str = ''):
+        state = self.attachment_at.get(where)
+        if state is not None:
+            state['findings'].append((severity, code, title, detail, ATTACK.get(code, '')))
         key = (code, title, where)
         for f in self.findings:
             if (f['code'], f['title'], f['where']) == key:
@@ -674,6 +694,9 @@ class Report:
     def skipped(self, node: dict, where: str, reason: str):
         node['note'] = reason
         self.fail(f'{where}: {reason}')
+        state = self.attachment_data.get(id(node))
+        if state is not None:
+            state['limits'].append(reason)
 
 
 # =========================================================================== URL analysis
@@ -1000,6 +1023,9 @@ def analyze_ooxml(rep: Report, node: dict, zf: zipfile.ZipFile, where: str, budg
     is_office = any(n == '[content_types].xml' for n in lower)
     if not is_office:
         return False
+    explain_state = rep.attachment_data.get(id(node))
+    if explain_state is not None:
+        explain_state.update(office_names=names, office_parts=[], office_gaps=[])
     node['tags'].append('Office Open XML document')
     if any(n.endswith('vbaproject.bin') for n in lower):
         rep.add('high', 'MACROS', 'Document contains VBA macros', 'vbaProject.bin present. Never enable editing/content.', where)
@@ -1016,13 +1042,22 @@ def analyze_ooxml(rep: Report, node: dict, zf: zipfile.ZipFile, where: str, budg
         if info.is_dir():
             continue
         if not n.endswith(('.rels', '.xml')):
+            if explain_state is not None:
+                explain_state['office_gaps'].append((info.filename, 'Binary package part'))
             rep.fail(f'{where} > {info.filename}: Office component was not inspected.')
             continue
         try:
             content, _ = read_zip_entry(zf, info, budget, limit=4 * 1024 * 1024)
         except ReviewError as exc:
+            if explain_state is not None:
+                explain_state['office_gaps'].append((info.filename, str(exc)))
             rep.fail(f'{where} > {info.filename}: {exc}')
             continue
+        if explain_state is not None:
+            if info.file_size > 2_000_000 and info.file_size > 200 * max(1, info.compress_size):
+                explain_state['office_gaps'].append((info.filename, 'ZIP compression ratio limit reached'))
+            else:
+                explain_state['office_parts'].append((info.filename, content))
         encoding = 'utf-16' if content.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
         try:
             txt = content.decode(encoding)
@@ -1095,6 +1130,7 @@ def new_node(name: str, kind_hint: str = '') -> dict:
 
 
 def name_flags(rep: Report, node: dict, raw_name: str, where: str):
+    rep.attachment(node, raw_name, where)
     name = raw_name or ''
     base = name.replace('\\', '/').split('/')[-1]
     ext = ext_of(base)
@@ -1128,6 +1164,8 @@ def analyze_blob(rep: Report, node: dict, data: bytes, where: str, budget: Budge
                  is_attachment: bool = True):
     """Fingerprint and deep-inspect bytes that belong to an attachment or archive entry."""
     node['where'] = where
+    rep.attachment_data[id(node)]['payload'] = data
+    rep.attachment_data[id(node)]['depth'] = depth
     node['size'] = len(data)
     node['hashes'] = hashes(data)
     kind, desc = identify(data)
@@ -1498,6 +1536,33 @@ def redact_report_passwords(result: dict, passwords):
 
 
 # =========================================================================== message inspection
+def mime_leaves(msg, fail, where):
+    """Walk MIME parts, keeping each attached message as a single attachment."""
+    def leaves(part, level=0):
+        if level > 40:
+            fail(f'{where}: MIME nesting limit reached. Further parts were not inspected.')
+            return
+        if part.defects:
+            fail(f'{where}: Malformed MIME structure ({type(part.defects[0]).__name__}).')
+        if part.get_content_type() == 'message/rfc822' and part is not msg:
+            yield part
+        elif part.is_multipart():
+            for sub in part.iter_parts():
+                yield from leaves(sub, level + 1)
+        else:
+            yield part
+
+    return leaves(msg)
+
+
+def mime_attachment_bytes(part, ctype):
+    if ctype != 'message/rfc822':
+        return part.get_payload(decode=True)
+    inner = part.get_payload()
+    inner = inner[0] if isinstance(inner, list) and inner else inner
+    return inner.as_bytes(policy=policy.default.clone(max_line_length=0)) if hasattr(inner, 'as_bytes') else None
+
+
 def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: str, depth: int = 0) -> dict:
     if len(data) > MAX_EML:
         raise ReviewError(f'Message exceeds {size_fmt(MAX_EML)} limit.')
@@ -1518,24 +1583,7 @@ def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: 
     body_text_parts, body_html_parts = [], []
     attachments = []
 
-    def leaves(part, level=0):
-        """Walk MIME tree but treat attached messages (message/rfc822) as single attachments."""
-        if level > 40:
-            rep.fail(f'{where}: MIME nesting limit reached. Further parts were not inspected.')
-            return
-        if part.defects:
-            rep.fail(f'{where}: Malformed MIME structure ({type(part.defects[0]).__name__}).')
-        ctype = part.get_content_type()
-        if ctype == 'message/rfc822' and part is not msg:
-            yield part
-            return
-        if part.is_multipart():
-            for sub in part.iter_parts():
-                yield from leaves(sub, level + 1)
-            return
-        yield part
-
-    for part in leaves(msg):
+    for part in mime_leaves(msg, rep.fail, where):
         ctype = part.get_content_type()
         try:
             filename = part.get_filename()
@@ -1581,6 +1629,12 @@ def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: 
     for secret in sorted(ctx['supplied_passwords'].union(hints), key=len, reverse=True):
         preview = preview.replace(secret, '[redacted]')
     node['body_preview'] = safe(re.sub(r'[ \t]+', ' ', preview)[:2500], 2600).replace('\\u000a', '\n')
+    # Preserve real paragraph boundaries before escaping controls. Decoding escape
+    # sequences afterwards would also change literal text quoted in a message.
+    excerpt = preview.replace('\r\n', '\n').replace('\r', '\n')
+    node['body_excerpt'] = safe(excerpt[:2500], 2600, keep_newlines=True)
+    if len(excerpt) > 2500 and not node['body_excerpt'].endswith('...[truncated]'):
+        node['body_excerpt'] += '...[truncated]'
     node['body_chars'] = len(body_for_preview)
     node['has_html'] = bool(body_html_parts)
     ctx = dict(ctx, candidates=list(dict.fromkeys(ctx['user_passwords'] + hints)))
@@ -1599,12 +1653,7 @@ def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: 
         node['children'].append(an)
         name_flags(rep, an, filename or '', awhere)
         try:
-            if ctype == 'message/rfc822':
-                inner = part.get_payload()
-                inner = inner[0] if isinstance(inner, list) and inner else inner
-                payload = inner.as_bytes(policy=policy.default.clone(max_line_length=0)) if hasattr(inner, 'as_bytes') else None
-            else:
-                payload = part.get_payload(decode=True)
+            payload = mime_attachment_bytes(part, ctype)
         except Exception as exc:
             rep.skipped(an, awhere, f'Could not decode attachment: {safe(exc)}')
             rep.add('low', 'DECODE_FAIL', 'Attachment could not be decoded', str(exc), awhere)
@@ -2417,6 +2466,7 @@ def assess(rep: Report) -> dict:
 
 
 def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | None = None) -> dict:
+    deadline = time.monotonic() + EXPLAIN_SECONDS
     rep = Report()
     budget = Budget()
     size = path.stat().st_size
@@ -2503,6 +2553,8 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
                 result['container']['kind'] = 'archive'
                 root = new_node(path.name)
                 root['where'] = path.name
+                rep.attachment(root, path.name, path.name)
+                rep.attachment_data[id(root)].update(payload=data, depth=0)
                 rep.add('info', 'NOT_QUARANTINE', 'No email found in this ZIP', 'Reviewed as a stand-alone archive.', path.name)
                 progress('Inspecting archive...')
                 ctx['candidates'] = outer_cands
@@ -2524,7 +2576,11 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
     result['unlocked'] = ctx.get('unlocked', [])
     result['assessment'] = assess(rep)
     result['decision'] = build_decision(result, rep, (config or {}).get('trusted_partner_domains', []))
+    # Redaction reconstructs the legacy tree. Capture the corresponding nodes before it runs.
+    original_nodes = list(attachment_explain.nodes(result))
     redact_report_passwords(result, ctx['report_passwords'])
+    attachment_explain.populate(result, original_nodes, rep.attachment_data, budget.used,
+                                ctx['report_passwords'], deadline, globals())
     return result
 
 
@@ -2542,6 +2598,8 @@ def render_text(r: dict) -> str:
     if c:
         w(f"Container      : {c.get('kind', '')}  entries={c.get('entries', '-')}  encryption={c.get('encryption', '-')}  messages={c.get('messages', '-')}")
     d = r.get('decision') or {}
+    explanations = list(attachment_explain.explanations(r))
+    new_high = sum(explain['new_high_count'] for explain in explanations)
     if d:
         dots = {'red': 'X', 'amber': '!', 'green': 'OK', 'blue': 'i', 'grey': '-'}
         w('')
@@ -2554,6 +2612,10 @@ def render_text(r: dict) -> str:
             w(f"  Microsoft: {d['microsoft_note']}")
         w('#' * 78)
         w('')
+        if new_high:
+            w(f'Explain this attachment found {new_high} high-severity observations that this recommendation does not use yet. '
+              'Review them before releasing.')
+            w('')
         w('SCORECARD')
         for sc in d.get('scorecard', []):
             w(f"  [{dots.get(sc['status'], '?'):>2}] {sc['question']:<44} {sc['answer']}")
@@ -2658,10 +2720,17 @@ def render_text(r: dict) -> str:
         tree(m)
         if m.get('body_preview'):
             w('    Body preview (text only, first lines):')
-            for line in m['body_preview'].splitlines()[:15]:
+            for line in m.get('body_excerpt', m['body_preview']).splitlines()[:15]:
                 w('      | ' + line[:150])
     if r.get('other'):
         tree(r['other'])
+    if explanations:
+        w('')
+        w('ATTACHMENT EXPLANATIONS')
+        w('-' * 78)
+        for explain in explanations:
+            w(explain['text'])
+            w('')
     if r.get('urls'):
         w('')
         w('LINKS (defanged)')

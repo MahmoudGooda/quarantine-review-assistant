@@ -1,4 +1,5 @@
 {
+  "explain": {"schema": 1, "nodes": 0},
   "description": "Link text shows one domain but the href goes to another.",
   "exit_code": 0,
   "assessment_level": "HIGH RISK",

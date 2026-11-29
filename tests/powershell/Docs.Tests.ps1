@@ -58,6 +58,15 @@ Describe 'Security-team documentation' {
         $undocumented | Should -BeNullOrEmpty -Because 'every URL in a runtime file must be listed under "## Network calls" in docs/for-security-teams.md or in $DocumentationLinksOnly with a reason'
     }
 
+    It 'keeps the v2.3.1 network-call list' {
+        $section = (Get-NetworkSection ([IO.File]::ReadAllText($script:Doc))) -replace '\r\n', "`n"
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $actual = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($section.Trim())))
+            $actual.Replace('-', '').ToLowerInvariant() | Should -Be 'c740da7286f14b87662f652d6b34321fa80b11e05d6f5ee6fc6c4243982010d1'
+        } finally { $sha.Dispose() }
+    }
+
     It 'quotes the Start-Here.cmd start line exactly' {
         $cmdLines = @([System.IO.File]::ReadAllText((Join-Path $script:Src 'Start-Here.cmd')) -split '\r?\n' | Where-Object { $_ -match '^start ' })
         $cmdLines.Count | Should -Be 1

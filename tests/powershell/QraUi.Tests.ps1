@@ -404,8 +404,9 @@ Add-Type -AssemblyName System.Drawing
     }
     It 'loads without throwing in Constrained Language Mode and is not native' {
         $out = Invoke-ChildPs @"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 `$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
-Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
 try {
     . '$($script:KitPath)'
     'loaded=yes'
@@ -783,8 +784,9 @@ $f = New-Object System.Windows.Forms.Form
     }
     It 'Constrained Language Mode: no awareness call, no registration, still loads' {
         $r = Get-LastJson (Invoke-ChildPs (@"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 `$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
-Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
 $($script:DpiKit)
 "@ + @'
 [ordered]@{ awareness = $script:QraAwareness; perMonitor = $script:QraPerMonitor; native = $script:UiNative; registered = [bool](Register-QraDpiWindow $null) } | ConvertTo-Json -Compress

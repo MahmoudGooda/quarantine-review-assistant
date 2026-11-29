@@ -10,7 +10,7 @@ Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (TextRenderer, crisp ClearType) instead of the .NET Framework default GDI+,
 # which looked thin and grey next to the kit's own painted text. Only allowed before the first control exists, so it runs first.
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ } # too late if a control already exists: keep the default
-$AppVersion   = '2.3.1'   # read by the start-up splash, so it is set before anything else
+$AppVersion   = '2.3.2'   # read by the start-up splash, so it is set before anything else
 
 # ---------------------------------------------------------------- start-up: single instance, then a splash while the window is built
 # Only for a real GUI run (not -Screenshot, -NoGui or inside the Sandbox). Plain WinForms and .NET only: nothing here needs Add-Type or the UI kit,
@@ -1032,7 +1032,7 @@ $st3.Panel.Controls.AddRange(@($incomingLbl, $bOpenIncoming, $bCopyIncoming, $bF
 $st4 = New-StepPanel 4 'Analyze in the Sandbox' 'Networking is off. Report export makes the Reports folder writable. Compatibility mode uses the Windows default for clipboard sharing.' @(
     (New-SubStep 'Pick the options below. The defaults are right unless the Sandbox will not start.'),
     (New-SubStep 'Click Launch Sandbox review. The review window starts by itself after 20-60 seconds.' 'Launch Sandbox review'),
-    (New-SubStep 'In the review window, select the ZIP, enter the download password, click Analyze.' 'Analyze')
+    (New-SubStep 'In the Sandbox, select the package and click OK. Enter the download password, click Continue, then Analyze.' 'Analyze')
 )
 $optReports = New-QraCheckBox 'Let the Sandbox save reports and the decision log to the Reports folder on this PC'
 $optReports.Checked = $true
@@ -1049,7 +1049,7 @@ $st4.Panel.Controls.AddRange(@($optReports, $optProtected, $optCompat, $bLaunch,
 
 # Step 5: Act in Defender and clean up
 $st5 = New-StepPanel 5 'Act in Defender and clean up' 'Your recorded decision appears below with a ready-to-paste block list.' @(
-    (New-SubStep 'Follow the Decision tab from the Sandbox and carry the decision out in Defender.'),
+    (New-SubStep 'Use the decision you recorded in the Sandbox to take the corresponding action in Defender on this PC.'),
     (New-SubStep 'Close the Sandbox window.'),
     (New-SubStep 'Delete the downloaded ZIP from Incoming.')
 )

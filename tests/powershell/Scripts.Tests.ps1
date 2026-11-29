@@ -25,6 +25,13 @@ Describe 'PowerShell scripts' {
     }
 }
 
+Describe 'Analyzer runtime imports' {
+    It 'imports only standard library or repository modules' {
+        $output = & python -I -B (Join-Path $script:Repo 'tests\check_stdlib.py') $script:Src 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+    }
+}
+
 Describe 'Runtime file encoding (the launcher and Windows PowerShell 5.1 depend on it)' {
     It '<Name> has CRLF line endings and a UTF-8 BOM' -ForEach $runtimePs1 {
         $bytes = [System.IO.File]::ReadAllBytes($Path)
@@ -82,7 +89,7 @@ Describe 'build-release.ps1' {
         $expected = @('SecurityReview/Start-Here.cmd', 'SecurityReview/Start-Review.cmd', 'SecurityReview/README.md',
             'SecurityReview/LICENSE', 'SecurityReview/THIRD_PARTY_NOTICES.md',
             'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1',
-            'SecurityReview/app/inspect_eml.py', 'SecurityReview/app/assets/splash.jpg', 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt') | Sort-Object
+            'SecurityReview/app/inspect_eml.py', 'SecurityReview/app/attachment_explain.py', 'SecurityReview/app/assets/splash.jpg', 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt') | Sort-Object
         $names | Should -Be $expected
     }
     It 'ships the repository license and third-party notices verbatim' {
