@@ -4,8 +4,8 @@
       {
         "severity": "medium",
         "code": "DMARC_FAIL",
-        "title": "DMARC failed (sender has no enforced policy)",
-        "detail": "sender.example has a weak/monitor-only DMARC set-up. Very common sender misconfiguration - proves nothing on its own.",
+        "title": "DMARC failed without a reported enforcement action",
+        "detail": "DMARC failed. The receiving system did not report an explicit DMARC enforcement action in the captured result.",
         "where": "Message 1",
         "attack": ""
       },
@@ -55,7 +55,7 @@
           "status": "amber",
           "answer": "Not proven - authentication fails. Often a sender misconfiguration, not an attack; confirm with the sender.",
           "evidence": [
-            "[MEDIUM] DMARC failed (sender has no enforced policy)",
+            "[MEDIUM] DMARC failed without a reported enforcement action",
             "[MEDIUM] Microsoft composite authentication failed",
             "[MEDIUM] SPF fail"
           ]

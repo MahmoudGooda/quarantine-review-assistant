@@ -26,7 +26,7 @@ def review(tmp_path):
         msg['Subject'] = 'Delivery'
         dest = 'offixe.invalid' if case == 'c' else domain
         label = 'https://office.example/document' if passed else 'Open document'
-        form = '<form><input type="password"></form>' if case in ('b', 'e') else ''
+        form = f'<form action="https://{dest}/document"><input type="password"></form>' if case in ('b', 'e') else ''
         html = 'Meeting minutes' if case == 'd' else f'Fax <a href="https://{dest}/document">{label}</a>{form}'
         msg.set_content(html, subtype='html')
         path = tmp_path / 'synthetic.eml'
@@ -85,3 +85,44 @@ def test_decisions(review, case, domains, outcome, confidence, category):
         assert d['if_all_yes'] == 'Release this confirmed message only.'
         text = analyzer.render_text(report)
         assert d['why'] in text and d['possible_cause'] in text
+
+
+@pytest.mark.parametrize('values,expected', [
+    (['dmarc=fail; compauth=fail reason=000'], ''),
+    (['dmarc=fail; compauth=fail action=reject'], ''),
+    (['dmarc=fail', 'dmarc=pass action=reject'], ''),
+    (['dmarc=fail (action=reject); compauth=fail'], ''),
+    (['dmarc=fail action=pct.quarantine; compauth=fail'], 'pct.quarantine'),
+])
+def test_clause_bound_action(values, expected):
+    assert analyzer.parse_auth_results(values).get('dmarc_action', '') == expected
+    assert analyzer.parse_auth_full(values)['dmarc_action'] == expected
+
+
+def test_reason_only_severity(review):
+    f = next(x for x in review('0', action='none')['findings'] if x['code'] == 'DMARC_FAIL')
+    assert f['severity'] == 'medium'
+    assert 'explicit DMARC enforcement action' in f['detail']
+
+
+def test_overlap_provenance(review):
+    f = next(x for x in review('0', [])['findings'] if x['code'] == 'ORG_OWNERSHIP_UNKNOWN')
+    assert 'To occurrence 1, mailbox 3 (exact domain)' in f['detail']
+    assert '@' not in f['detail']
+
+
+@pytest.mark.parametrize('sender,domains,code,severity', [
+    ('mail.office.example', ['office.example'], None, None),
+    ('mail.office.example', ['office.example', 'mail.office.example'], 'INTERNAL_SPOOF', 'high'),
+    ('office.example', [], 'ORG_OWNERSHIP_UNKNOWN', 'medium'),
+])
+def test_enforced_failure_without_composite_result(sender, domains, code, severity):
+    msg = EmailMessage()
+    msg['From'] = 'service@' + sender
+    msg['To'] = 'customer@other.invalid'
+    msg['Cc'] = 'team@office.example'
+    msg['Authentication-Results'] = 'dmarc=fail action=reject'
+    report = analyzer.Report()
+    analyzer.analyze_headers(report, msg, 'Message 1', {'config': {'org_domains': domains}})
+    matches = [f for f in report.findings if f['code'] in ('INTERNAL_SPOOF', 'ORG_OWNERSHIP_UNKNOWN')]
+    assert [(f['code'], f['severity']) for f in matches] == ([(code, severity)] if code else [])

@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.2
+# Quarantine Review Assistant v2.3.3
 
 Offline review of emails held in **Microsoft Defender / EOP quarantine**, done inside a disposable,
 network-less **Windows Sandbox**. It inventories the message, its attachments and anything nested in them

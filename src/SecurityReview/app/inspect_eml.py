@@ -39,7 +39,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-VERSION = '2.3.2'
+VERSION = '2.3.3'
 
 # Isolated mode excludes the script directory from the import search path.
 _explain_spec = importlib.util.spec_from_file_location('attachment_explain', Path(__file__).with_name('attachment_explain.py'))
@@ -1303,19 +1303,39 @@ def walk_zip(rep: Report, parent: dict, zf: zipfile.ZipFile, where: str, budget:
 
 
 # =========================================================================== header analysis
+def dmarc_result(value: str) -> tuple[str, str]:
+    # Ignore comments (including nested comments) before examining method clauses.
+    depth = 0
+    clean = []
+    for char in value:
+        if char == '(':
+            depth += 1
+        elif char == ')' and depth:
+            depth -= 1
+        elif not depth:
+            clean.append(char)
+    for clause in ''.join(clean).split(';'):
+        match = re.match(r'\s*dmarc\s*=\s*([a-z]+)\b', clause, re.I)
+        if match:
+            action = re.search(r'(?<!\S)action\s*=\s*([\w.-]+)', clause[match.end():], re.I)
+            return match[1].lower(), action[1].lower() if action else ''
+    return '', ''
+
+
 def parse_auth_results(values: list[str]) -> dict:
     out = {}
     for v in values:
-        for key in ('spf', 'dkim', 'dmarc', 'compauth', 'arc'):
+        if 'dmarc' not in out:
+            result, action = dmarc_result(v)
+            if result:
+                out.update(dmarc=result, dmarc_action=action)
+        for key in ('spf', 'dkim', 'compauth', 'arc'):
             m = re.search(rf'(?i)\b{key}\s*=\s*([a-z]+)', v)
             if m and key not in out:
                 out[key] = m.group(1).lower()
         m = re.search(r'(?i)\breason\s*=\s*(\d+)', v)
         if m and 'reason' not in out:
             out['reason'] = m.group(1)
-        m = re.search(r'(?i)action\s*=\s*([a-z]+)', v)
-        if m and 'dmarc_action' not in out:
-            out['dmarc_action'] = m.group(1).lower()
         m = re.search(r'(?i)header\.from\s*=\s*([^\s;]+)', v)
         if m and 'header_from' not in out:
             out['header_from'] = m.group(1)
@@ -1403,7 +1423,21 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     from_dom = domain_of(from_addr)
     reply_dom = domain_of(parseaddr(h('Reply-To'))[1])
     rp_dom = domain_of(parseaddr(h('Return-Path'))[1])
-    rcpts = [a for _, a in getaddresses(h_all('To') + h_all('Cc')) if a]
+    rcpts = []
+    overlap = ''
+    exact = False
+    for field in ('To', 'Cc'):
+        for occurrence, value in enumerate(h_all(field), 1):
+            for position, (_, address) in enumerate(getaddresses([value]), 1):
+                if address:
+                    rcpts.append(address)
+                domain = domain_of(address)
+                if exact or not from_dom or registrable(domain) != registrable(from_dom):
+                    continue
+                exact = domain == from_dom
+                if exact or not overlap:
+                    relation = 'exact domain' if exact else 'shared estimated registrable domain'
+                    overlap = f'{field} occurrence {occurrence}, mailbox {position} ({relation}).'
     ctx['recipients'] = list(dict.fromkeys(ctx.get('recipients', []) + rcpts))[:20]
     rcpt_doms = {domain_of(a) for a in rcpts if domain_of(a)}
     domains = configured_domains(ctx.get('config', {}))
@@ -1418,15 +1452,19 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         rep.add('info', 'EOP_VERDICT', f'Microsoft filtering verdict: {label} (CAT:{cat})',
                 f'SFV:{ff.get("SFV", "-")} SCL:{ff.get("SCL", "-")} - from X-Forefront-Antispam-Report.', where)
     # --- authentication -------------------------------------------------------
-    if auth.get('dmarc') == 'fail':
-        enforced = auth.get('reason') == '000' or auth.get('dmarc_action', '') in ('quarantine', 'reject', 'oreject', 'pct.quarantine', 'pct.reject')
+    failed_dmarc = auth.get('dmarc') == 'fail'
+    enforced = failed_dmarc and auth.get('dmarc_action') in ('quarantine', 'reject', 'oreject', 'pct.quarantine', 'pct.reject')
+    if failed_dmarc:
+        ownership_basis = {'external': 'From domain is outside the configured organization list.',
+                           'internal': 'From domain exactly matches a configured organization domain.',
+                           'unknown': 'Organization ownership could not be confirmed.'}
+        basis = f' {ownership_basis[ownership]} Recipient overlap: {overlap}' if overlap else ''
         if enforced:
-            rep.add('high', 'DMARC_FAIL', 'DMARC failed against an enforced policy',
-                    f'{from_dom} publishes p=quarantine/reject, i.e. its owner says mail like this is not theirs. '
-                    'Still check: legitimate senders sometimes forget to authorise a new mail provider.', where)
+            rep.add('high', 'DMARC_FAIL', 'DMARC failed with a reported enforcement action',
+                    'DMARC failed. The receiving system reported an enforcement action.' + basis, where)
         else:
-            rep.add('medium', 'DMARC_FAIL', 'DMARC failed (sender has no enforced policy)',
-                    f'{from_dom} has a weak/monitor-only DMARC set-up. Very common sender misconfiguration - proves nothing on its own.', where)
+            rep.add('medium', 'DMARC_FAIL', 'DMARC failed without a reported enforcement action',
+                    'DMARC failed. The receiving system did not report an explicit DMARC enforcement action in the captured result.' + basis, where)
     if auth.get('compauth') == 'fail':
         rep.add('medium', 'COMPAUTH_FAIL', 'Microsoft composite authentication failed', f'compauth=fail reason={auth.get("reason", "?")}', where)
     if auth.get('spf') in ('fail', 'softfail'):
@@ -1460,13 +1498,13 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
                 rep.add('medium', 'DOMAIN_CONTAINS', 'Sender domain contains your domain name', f'{from_dom} contains "{b}".', where)
     if 'xn--' in from_dom or any(ord(c) > 127 for c in from_dom):
         rep.add('medium', 'IDN_SENDER', 'Internationalised (punycode) sender domain', from_dom, where)
-    if auth.get('dmarc') in ('fail', 'none') and auth.get('compauth') == 'fail':
-        if ownership == 'internal':
-            rep.add('high', 'INTERNAL_SPOOF', 'Spoofs your own domain',
-                    'The From domain matches a configured organization domain. Authentication failed.', where)
-        elif ownership == 'unknown' and from_dom in rcpt_doms:
-            rep.add('medium', 'ORG_OWNERSHIP_UNKNOWN', 'Sender domain matches a recipient domain (ownership not confirmed)',
-                    'A recipient shares the From domain. Organization ownership could not be confirmed.', where)
+    composite_failed = auth.get('compauth') == 'fail' and auth.get('dmarc') not in ('pass', 'bestguesspass')
+    if ownership == 'internal' and (enforced or composite_failed):
+        rep.add('high', 'INTERNAL_SPOOF', 'Spoofs your own domain',
+                ('The From domain matches a configured organization domain. Authentication failed. ' + overlap).rstrip(), where)
+    elif ownership == 'unknown' and exact and (failed_dmarc or composite_failed):
+        rep.add('medium', 'ORG_OWNERSHIP_UNKNOWN', 'Sender domain matches a recipient domain (ownership not confirmed)',
+                'A recipient shares the From domain. Organization ownership could not be confirmed. ' + overlap, where)
     subj = h('Subject').lower()
     lures = [w for w in LURE_WORDS if w in subj]
     if lures:
@@ -1800,12 +1838,7 @@ def parse_auth_full(values: list[str]) -> dict:
         out['mailfrom'] = m.group(1).lower().strip('<>')
     for m in re.finditer(r'(?i)\bdkim=(\w+)(?:\s*\([^)]*\))?\s*(?:header\.d=([^\s;]+))?', flat):
         out['dkim'].append({'result': m.group(1).lower(), 'domain': (m.group(2) or '').lower()})
-    m = re.search(r'(?i)\bdmarc=(\w+)', flat)
-    if m:
-        out['dmarc'] = m.group(1).lower()
-    m = re.search(r'(?i)\baction=([\w.]+)', flat)
-    if m:
-        out['dmarc_action'] = m.group(1).lower()
+    out['dmarc'], out['dmarc_action'] = dmarc_result(flat)
     m = re.search(r'(?i)header\.from=([^\s;]+)', flat)
     if m:
         out['header_from'] = m.group(1).lower()
@@ -2261,7 +2294,11 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     doc_lure = has('DOC_LURE')
     risk_urls = [u for u in rep.urls.values() if u['severity'] in ('high', 'medium')]
     deceptive = any(any('link text shows' in flag for flag in u['flags']) for u in risk_urls)
-    auth_pattern = (bool(top) and result.get('complete', True) and has('DMARC_FAIL')
+    top_auth = top.get('auth', {})
+    failed_identity = (top_auth.get('dmarc') == 'fail' or
+                       (top_auth.get('dmarc') not in ('pass', 'bestguesspass') and
+                        (top_auth.get('compauth') == 'fail' or top_auth.get('spf') in ('fail', 'softfail'))))
+    auth_pattern = (failed_identity and result.get('complete', True)
                     and cat not in MS_MALWARE | MS_HIGH_PHISH | (MS_PHISH - {'SPOOF'})
                     and not risk_urls and all(x['code'] in identity_codes | {'DOC_LURE'}
                                               for x in worst(sev=('medium', 'high'))))
@@ -2286,7 +2323,7 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     elif url_high or (risk_urls and has('CRED_LURE', 'DOC_LURE')):
         mtype = 'Credential phishing (risky link)'
     elif auth_pattern:
-        mtype = {'external': 'Unauthenticated external sender', 'internal': 'Spoofed internal sender',
+        mtype = {'external': 'Unauthenticated external sender', 'internal': 'Spoofed internal sender' if has('INTERNAL_SPOOF') else 'Unauthenticated internal sender',
                  'unknown': 'Unauthenticated sender (organization ownership unknown)'}[ownership]
         if doc_lure:
             mtype += ' + document lure'
