@@ -1346,6 +1346,20 @@ def is_private_ip(ip: str) -> bool:
     return a in (10, 127) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or a == 0
 
 
+def configured_domains(config: dict) -> set[str]:
+    values = config.get('org_domains')
+    if not isinstance(values, list):
+        return set()
+    domains = set()
+    for value in values:
+        domain = value.strip().lower().rstrip('.') if isinstance(value, str) else ''
+        if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+', domain):
+            continue
+        if domain != 'example.com':
+            domains.add(domain)
+    return domains
+
+
 def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     def h(name):
         try:
@@ -1392,6 +1406,10 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     rcpts = [a for _, a in getaddresses(h_all('To') + h_all('Cc')) if a]
     ctx['recipients'] = list(dict.fromkeys(ctx.get('recipients', []) + rcpts))[:20]
     rcpt_doms = {domain_of(a) for a in rcpts if domain_of(a)}
+    domains = configured_domains(ctx.get('config', {}))
+    ownership = 'unknown'
+    if domains and from_dom and len(getaddresses(h_all('From'))) == 1 and len(h_all('From')) == 1:
+        ownership = 'internal' if from_dom in domains else 'external'
 
     # --- Microsoft verdict ---------------------------------------------------
     cat = ff.get('CAT', '').upper()
@@ -1442,8 +1460,13 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
                 rep.add('medium', 'DOMAIN_CONTAINS', 'Sender domain contains your domain name', f'{from_dom} contains "{b}".', where)
     if 'xn--' in from_dom or any(ord(c) > 127 for c in from_dom):
         rep.add('medium', 'IDN_SENDER', 'Internationalised (punycode) sender domain', from_dom, where)
-    if from_dom and rcpt_doms and registrable(from_dom) in {registrable(d) for d in rcpt_doms} and auth.get('dmarc') in ('fail', 'none') and auth.get('compauth') == 'fail':
-        rep.add('high', 'INTERNAL_SPOOF', 'Spoofs your own domain', 'Claims to be internal but failed authentication.', where)
+    if auth.get('dmarc') in ('fail', 'none') and auth.get('compauth') == 'fail':
+        if ownership == 'internal':
+            rep.add('high', 'INTERNAL_SPOOF', 'Spoofs your own domain',
+                    'The From domain matches a configured organization domain. Authentication failed.', where)
+        elif ownership == 'unknown' and from_dom in rcpt_doms:
+            rep.add('medium', 'ORG_OWNERSHIP_UNKNOWN', 'Sender domain matches a recipient domain (ownership not confirmed)',
+                    'A recipient shares the From domain. Organization ownership could not be confirmed.', where)
     subj = h('Subject').lower()
     lures = [w for w in LURE_WORDS if w in subj]
     if lures:
@@ -1464,7 +1487,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     if ff.get('IPV', '').upper() == 'CAL' or ff.get('SFV', '').upper() in ('SKA', 'SKN', 'SKI', 'SFE'):
         rep.add('info', 'FILTER_BYPASS', 'Spam filtering was bypassed by an allow rule',
                 EOP_SFV.get(ff.get('SFV', '').upper(), '') or IPV_MEANING.get('CAL'), where)
-    return {'auth_full': auth_full, 'alignment': align, 'sfty': sfty,
+    return {'auth_full': auth_full, 'alignment': align, 'sfty': sfty, 'ownership': ownership,
             'compauth_meaning': compauth_meaning(auth_full.get('reason', '')) if auth_full.get('compauth') else '',
             'dmarc_action': auth_full.get('dmarc_action', ''), 'ipv': IPV_MEANING.get(ff.get('IPV', '').upper(), ff.get('IPV', '')),
             'direction': DIR_MEANING.get(ff.get('DIR', '').upper(), ff.get('DIR', '')), 'custom_spam': safe(h('X-CustomSpam'), 200),
@@ -1969,7 +1992,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
     from_name = hinfo.get('from_display', '')
     subj = hinfo.get('headers', {}).get('Subject', '')
     cfg = ctx.get('config', {})
-    org_domains = {d.lower() for d in cfg.get('org_domains', [])}
+    org_domains = configured_domains(cfg)
     vip_names = [v.lower() for v in cfg.get('vip_display_names', []) if v]
     partner_domains = {d.lower() for d in cfg.get('trusted_partner_domains', [])}
     tenants = {t.lower() for t in cfg.get('m365_tenant_names', [])}
@@ -1978,7 +2001,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
     msg_urls = [u for u in rep.urls.values() if any(s == 'message body' or s.startswith('body of ' + where) or s.startswith('attachment') for s in u['sources'])]
     body_urls = [u for u in rep.urls.values() if any(s in ('message body', f'body of {where}') for s in u['sources'])]
     from_is_free = registrable(from_dom) in FREEMAIL or from_dom in FREEMAIL
-    from_is_org = bool(org_domains) and registrable(from_dom) in {registrable(d) for d in org_domains}
+    from_is_org = node['ownership'] == 'internal'
     signals = {}
 
     # --- impersonation of your people / organisation
