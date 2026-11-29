@@ -140,12 +140,14 @@ class PasswordError(ReviewError):
 
 
 # =========================================================================== helpers
-def safe(value, maxlen=240):
+def safe(value, maxlen=240, *, keep_newlines=False):
     """Make attacker-controlled text safe to display (no control/bidi/zero-width chars)."""
     text = str(value if value is not None else '')
     out = []
     for c in text:
-        if c in CONTROL_CHARS or c in BIDI or c in ZERO_WIDTH:
+        if keep_newlines and c == '\n':
+            out.append(c)
+        elif c in CONTROL_CHARS or c in BIDI or c in ZERO_WIDTH:
             out.append(f'\\u{ord(c):04x}')
         else:
             out.append(c)
@@ -1627,6 +1629,12 @@ def inspect_message(rep: Report, data: bytes, budget: Budget, ctx: dict, where: 
     for secret in sorted(ctx['supplied_passwords'].union(hints), key=len, reverse=True):
         preview = preview.replace(secret, '[redacted]')
     node['body_preview'] = safe(re.sub(r'[ \t]+', ' ', preview)[:2500], 2600).replace('\\u000a', '\n')
+    # Preserve real paragraph boundaries before escaping controls. Decoding escape
+    # sequences afterwards would also change literal text quoted in a message.
+    excerpt = preview.replace('\r\n', '\n').replace('\r', '\n')
+    node['body_excerpt'] = safe(excerpt[:2500], 2600, keep_newlines=True)
+    if len(excerpt) > 2500 and not node['body_excerpt'].endswith('...[truncated]'):
+        node['body_excerpt'] += '...[truncated]'
     node['body_chars'] = len(body_for_preview)
     node['has_html'] = bool(body_html_parts)
     ctx = dict(ctx, candidates=list(dict.fromkeys(ctx['user_passwords'] + hints)))
@@ -2712,7 +2720,7 @@ def render_text(r: dict) -> str:
         tree(m)
         if m.get('body_preview'):
             w('    Body preview (text only, first lines):')
-            for line in m['body_preview'].splitlines()[:15]:
+            for line in m.get('body_excerpt', m['body_preview']).splitlines()[:15]:
                 w('      | ' + line[:150])
     if r.get('other'):
         tree(r['other'])

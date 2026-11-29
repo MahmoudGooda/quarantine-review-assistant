@@ -1032,7 +1032,7 @@ $st3.Panel.Controls.AddRange(@($incomingLbl, $bOpenIncoming, $bCopyIncoming, $bF
 $st4 = New-StepPanel 4 'Analyze in the Sandbox' 'Networking is off. Report export makes the Reports folder writable. Compatibility mode uses the Windows default for clipboard sharing.' @(
     (New-SubStep 'Pick the options below. The defaults are right unless the Sandbox will not start.'),
     (New-SubStep 'Click Launch Sandbox review. The review window starts by itself after 20-60 seconds.' 'Launch Sandbox review'),
-    (New-SubStep 'In the review window, select the ZIP, enter the download password, click Analyze.' 'Analyze')
+    (New-SubStep 'In the Sandbox, select the package and click OK. Enter the download password, click Continue, then Analyze.' 'Analyze')
 )
 $optReports = New-QraCheckBox 'Let the Sandbox save reports and the decision log to the Reports folder on this PC'
 $optReports.Checked = $true
@@ -1049,7 +1049,7 @@ $st4.Panel.Controls.AddRange(@($optReports, $optProtected, $optCompat, $bLaunch,
 
 # Step 5: Act in Defender and clean up
 $st5 = New-StepPanel 5 'Act in Defender and clean up' 'Your recorded decision appears below with a ready-to-paste block list.' @(
-    (New-SubStep 'Follow the Decision tab from the Sandbox and carry the decision out in Defender.'),
+    (New-SubStep 'Use the decision you recorded in the Sandbox to take the corresponding action in Defender on this PC.'),
     (New-SubStep 'Close the Sandbox window.'),
     (New-SubStep 'Delete the downloaded ZIP from Incoming.')
 )

@@ -47,7 +47,7 @@ can still give you a second, offline opinion, for example on a message you do no
   `google.com` or `sharepoint.com` are never proposed for blocking.
 - **Audit log.** The CSV records the reviewer, final decision, tool recommendation, Microsoft's verdict and input SHA-256. The companion decision JSON also preserves the reviewer's answers. Enable host report export to keep these files after the Sandbox closes.
 - **MITRE ATT&CK tags** on findings (T1566.001/.002/.004, T1598.003, T1657, T1027.006 and others).
-- **Accessible and high-DPI.** Keyboard shortcuts (`Ctrl+1` ... `Ctrl+8`, `Ctrl+S`), named controls for screen readers, WCAG AA
+- **Accessible and high-DPI.** Keyboard shortcuts (`Ctrl+1` ... `Ctrl+7`, `Ctrl+S`), named controls for screen readers, WCAG AA
   contrast (4.5:1), support for Windows high contrast and reduced motion, and layouts that hold at 100 % to 175 % scaling. On a PC with screens of
   different scaling, the launcher and its dialog stay sharp on each screen, also after being dragged from one to the other.
 

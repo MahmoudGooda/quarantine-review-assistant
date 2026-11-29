@@ -131,9 +131,9 @@ and a **Change** link; confirm the package before opening the later steps.
 * **Attachments** opens a file explanation beside the tree. **Show evidence** expands an observation. **Technical details** contains informational observations and file identity, including SHA-256.
 * **URLS** lists defanged destinations. Select a row to see its flags and sources.
 * **Headers** groups authentication results, Microsoft checks and message headers. Select a row to read the full value.
-* **Message text** displays the plain-text excerpt. **Full report** includes section navigation and the complete saved text.
+* **Message body** shows the subject, sender, date and a plain-text preview with paragraph and quoted-reply breaks. **Save report** exports the full text and JSON.
 * **Back to Decision** returns to the review and preserves your note. **Copy (Sandbox only)** copies the explanation. **Ctrl+S** saves the report.
-* **Keyboard:** Ctrl+1 through Ctrl+8 switch tabs. F5 refreshes Incoming. Enter in the password box continues to the Analyze step. Tab moves through controls in reading order.
+* **Keyboard:** Ctrl+1 through Ctrl+7 switch tabs. F5 refreshes Incoming. Enter in the password box continues to the Analyze step. Tab moves through controls in reading order.
 * **High-DPI screens:** both windows are DPI-aware (100 % to 175 % and above) and never open larger than the screen. The launcher and its release-request
   dialog follow the scale of the screen they are on, also when dragged to another screen.
 * **Save report** writes `.txt` and `.json` files. By default they also go to the host `Reports` folder, so you

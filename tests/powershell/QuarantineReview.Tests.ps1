@@ -459,6 +459,12 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         # Substitute the clipboard sink only. The real WinForms button and its click handler still run.
         $source = $source.Replace('[Windows.Forms.Clipboard]::SetText($script:ExplanationCopy)', '$script:CapturedCopy = $script:ExplanationCopy')
         $probe = @'
+        if ($tabs.TabCount -ne 7 -or $tBody.Text -ne 'Message body') { throw 'Unexpected result navigation' }
+        $shotData.messages[0] | Add-Member -Force NoteProperty body_excerpt ("Current reply." + [char]10 + [char]10 + '> Earlier reply. Literal \u000d.')
+        Show-Result $shotData
+        $expectedBody = "Current reply.`r`n`r`n> Earlier reply. Literal \u000d."
+        if ($bodyText.Text -cne $expectedBody) { throw 'Message body lost paragraphs, quoting or literal escape text' }
+        if (-not $bSave.Enabled) { throw 'Full report export is unavailable' }
         $notice = $decPanel.Controls | Where-Object AccessibleName -eq 'Additional high-severity attachment observations'
         $jump = $decPanel.Controls | Where-Object AccessibleName -eq 'Open first high-severity attachment observation'
         if ($notice.Text -ne 'Explain this attachment found 1 high-severity observations that this recommendation does not use yet. Review them before releasing.') { throw 'Unexpected Decision notice' }

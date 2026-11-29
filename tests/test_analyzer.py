@@ -293,3 +293,19 @@ def test_unreadable_office_xml_is_incomplete(tmp_path: Path):
     proc, result = analyze({'path': package, 'password': ''}, tmp_path)
     assert_incomplete(proc, result)
     assert any('word/document.xml' in e for e in result['errors'])
+
+
+def test_body_excerpt_preserves_paragraphs_and_literal_escape_text(tmp_path):
+    from email.policy import SMTP
+
+    msg = EmailMessage()
+    msg['Subject'] = 'Synthetic reply'
+    msg.set_content('Current reply.\r\n\r\n> Earlier line.\r\nLiteral \\u000d and \\u000a.\r\nControl \u202e visible.')
+    path = tmp_path / 'synthetic.eml'
+    path.write_bytes(msg.as_bytes(policy=SMTP))
+    out = tmp_path / 'report.json'
+    proc = run_cli(path, '', out, '--password-stdin')
+    assert proc.returncode in (0, 3), proc.stderr
+    node = json.loads(out.read_bytes())['messages'][0]
+    assert node['body_excerpt'] == ('Current reply.\n\n> Earlier line.\nLiteral \\u000d and \\u000a.'
+                                    '\nControl \\u202e visible.')

@@ -448,25 +448,17 @@ $tHeaders = New-Tab 'Headers'
 $lvHeaders = New-ListView @('Header / check', 'Value') @(240, 900)
 $tHeaders.Controls.Add($lvHeaders)
 
-$tBody = New-Tab 'Message text'
+$tBody = New-Tab 'Message body'
 $bodyNote = New-Object System.Windows.Forms.Label
 $bodyNote.Dock = 'Top'; $bodyNote.Height = 24; $bodyNote.ForeColor = $C.TextMuted
-$bodyNote.Text = 'Plain-text extract only. HTML is never rendered and no images or remote content are loaded.'
+$bodyNote.UseMnemonic = $false; $bodyNote.AutoEllipsis = $true
+$bodySubject = New-Object Windows.Forms.Label
+$bodySubject.Dock = 'Top'; $bodySubject.Height = 28; $bodySubject.Font = New-Font 11 'Bold'
+$bodySubject.UseMnemonic = $false; $bodySubject.AutoEllipsis = $true
 $bodyText = New-ReadOnlyText $false
 $bodyText.Font = New-Font 10
-$tBody.Controls.Add($bodyText); $tBody.Controls.Add($bodyNote)
+$tBody.Controls.Add($bodyText); $tBody.Controls.Add($bodyNote); $tBody.Controls.Add($bodySubject)
 
-$tRaw = New-Tab 'Full report'
-$rawText = New-ReadOnlyText $true
-$tRaw.Controls.Add($rawText)
-$reportSections = New-Object Windows.Forms.ComboBox
-$reportSections.Dock = 'Top'; $reportSections.DropDownStyle = 'DropDownList'; $reportSections.DisplayMember = 'Title'
-Set-Access $reportSections 'Jump to report section'
-$tRaw.Controls.Add($reportSections)
-$reportSections.Add_SelectionChangeCommitted({
-    $rawText.Select([int]$reportSections.SelectedItem.Offset,0)
-    $rawText.ScrollToCaret(); [void]$rawText.Focus()
-})
 $urlDetail = New-ReadOnlyText $false
 $urlDetail.Dock = 'Bottom'; $urlDetail.Height = S 105; $urlDetail.Font = New-Font 10; $urlDetail.BackColor = $C.Surface
 Set-Access $urlDetail 'Selected URL evidence and location'
@@ -501,14 +493,14 @@ $lvLinks.Add_SelectedIndexChanged({
         $urlDetail.Text = @("Destination   $($u.defanged)", "Risk   $($u.severity)", "Evidence   $(@($u.flags) -join ', ')", "Where   $(@($u.sources) -join ', ')") -join [Environment]::NewLine
     }
 })
-foreach ($view in @(@($tSummary,'Message overview'),@($tHeaders,'Sender and authentication'),@($tLinks,'URL destinations'),@($tBody,'Message excerpt'),@($tRaw,'Report sections'))) {
+foreach ($view in @(@($tSummary,'Message overview'),@($tHeaders,'Sender and authentication'),@($tLinks,'URL destinations'),@($tBody,'Message body preview'))) {
     $heading = New-Object Windows.Forms.Label
     $heading.Text = $view[1]; $heading.Font = New-Font 14 'Bold'; $heading.ForeColor = $C.Text
     $heading.Dock = 'Top'; $heading.Height = S 39; $heading.TextAlign = 'MiddleLeft'
     $view[0].Controls.Add($heading)
 }
 $bodyText.Font = New-Font 11; $bodyText.BackColor = $C.Surface
-$rawText.WordWrap = $true
+
 
 # ---- results stage: shown instead of the tabs while there is no result (empty prompt, or the large spinner while analysing).
 # Its content is created after scaling (Initialize-ResultsStage), so it can use S().
@@ -748,7 +740,7 @@ function Update-LeftLayout {
     } finally { $script:InLeftLayout = $false }
 }
 
-# Keeps the eight tab headers on one row: when they would wrap (large display scale), the side padding of each header shrinks.
+# Keeps the tab headers on one row: when they would wrap (large display scale), the side padding of each header shrinks.
 function Fit-TabPadding {
     if (-not $script:LayoutReady -or $tabs.TabCount -eq 0 -or $tabs.ClientSize.Width -lt 100) { return }
     $fl = [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
@@ -1409,7 +1401,7 @@ function Clear-Results {
     $script:RecordedDecision = $null; $script:PwdUsed = $false; $script:LastElapsed = 0
     $decision.Text = $script:DecisionDefault; $decision.ForeColor = $C.TextMuted
     foreach ($lv in @($lvSummary, $lvFindings, $lvLinks, $lvHeaders)) { $lv.Items.Clear() }
-    $tree.Nodes.Clear(); $nodeDetails.Text = ''; $bodyText.Text = ''; $rawText.Text = ''; $findDetail.Text = 'Select a finding to see its full location and details.'
+    $tree.Nodes.Clear(); $nodeDetails.Text = ''; $bodyText.Text = ''; $findDetail.Text = 'Select a finding to see its full location and details.'
     if ($explainSelector) { Set-ExplanationChoices $null }
     Set-VerdictColor $C.Surface
     $vLevel.Text = 'No analysis yet'; $vLevel.ForeColor = $C.TextMuted
@@ -1873,18 +1865,18 @@ function Show-Result($r) {
     if ($lvHeaders.Items.Count -gt 1) { $lvHeaders.Items[1].Selected = $true }
     if ($lvSummary.Items.Count) { $lvSummary.Items[0].Selected = $true }
 
-    # ---- body + raw
-    $bodies = @()
-    $mi = 0
-    foreach ($m in @($r.messages)) { if ($m) { $mi++; $bodies += "Message $mi"; $bodies += ([string]$m.body_preview -replace "`r?`n", "`r`n"); $bodies += '' } }
-    $bodyText.Text = ($bodies -join "`r`n")
-    if (Test-Path -LiteralPath $script:LastText) { $rawText.Text = ((Get-Content -LiteralPath $script:LastText -Raw -Encoding UTF8) -replace "`r?`n", "`r`n") }
-    $reportSections.Items.Clear()
-    [void]$reportSections.Items.Add([pscustomobject]@{ Title = 'Report overview'; Offset = 0 })
-    foreach ($section in [regex]::Matches($rawText.Text, '(?m)^(SCORECARD|WHAT TO DO IN DEFENDER|FINDINGS|STRUCTURE \(message > attachment > archive entries\)|ATTACHMENT EXPLANATIONS|LINKS \(defanged\))\r?$')) {
-        [void]$reportSections.Items.Add([pscustomobject]@{ Title = $section.Groups[1].Value; Offset = $section.Index })
+    # ---- message body preview
+    $message = $r.messages | Select-Object -First 1
+    $bodyNote.Text = (@($message.headers.From, $message.headers.Date) | Where-Object { $_ }) -join '   |   '
+    $bodySubject.Text = if ($message.headers.Subject) { [string]$message.headers.Subject } else { '(No subject)' }
+    $excerpt = if ($message -and $message.PSObject.Properties['body_excerpt']) {
+        [string]$message.body_excerpt
+    } else {
+        # Older reports escaped the CR in CRLF. Keep other literal escapes visible.
+        [string]$message.body_preview -replace '\\u000d(?=\r?\n)', ''
     }
-    $reportSections.SelectedIndex = 0
+    $bodyText.Text = if ($excerpt) { $excerpt -replace '\r\n|\r|\n', [Environment]::NewLine } else { 'No readable message body was available.' }
+    $bodyText.Select(0,0)
     $bSave.Enabled = $true
     $tabs.SelectedTab = $tDecision
     Fit-TabPadding
@@ -2197,9 +2189,13 @@ $runTimer.Add_Tick({
         Set-WorkingStageWarning
         $status.Text = 'The analysis failed to produce a report. Keep the message quarantined.'
         $status.ForeColor = $C.Danger
-        $rawText.Text = "Backend exit code $code`r`n`r`n" + ($stderr -replace "`r?`n", "`r`n")
-        Set-ResultsMode 'Result'
-        $tabs.SelectedTab = $tRaw
+        Set-ResultsMode 'Empty'
+        $script:stText.Text = "Analysis failed (exit code $code). Check the package and password, then analyze again."
+        if ($stderr) {
+            $detail = ($stderr.Trim() -split '\r?\n')[-1]
+            $script:stText.Text += [Environment]::NewLine + $detail.Substring(0,[Math]::Min(240,$detail.Length))
+        }
+        Update-StageLayout
         Update-ReviewStepper
     }
 })
@@ -2318,7 +2314,7 @@ $form.Add_KeyDown({ param($s, $e)
     if (-not $e.Control -or $e.Alt) { return }
     $k = [int]$e.KeyCode
     $idx = -1
-    if ($k -ge 49 -and $k -le 56) { $idx = $k - 49 } elseif ($k -ge 97 -and $k -le 104) { $idx = $k - 97 }   # Ctrl+1..8 (top row or keypad)
+    if ($k -ge 49 -and $k -le 55) { $idx = $k - 49 } elseif ($k -ge 97 -and $k -le 103) { $idx = $k - 97 }   # Ctrl+1..7 (top row or keypad)
     if ($idx -ge 0 -and $idx -lt $tabs.TabCount) { $tabs.SelectedIndex = $idx; $e.Handled = $true; $e.SuppressKeyPress = $true; return }
     if ($e.KeyCode -eq 'S' -and -not $e.Shift) { if ($bSave.Enabled) { $bSave.PerformClick() }; $e.Handled = $true; $e.SuppressKeyPress = $true }
 })
@@ -2345,10 +2341,10 @@ Set-Access $attPwd 'Attachment passwords' 'Optional. One password per line.'
 Set-Access $bAnalyze 'Analyze' 'Starts the offline analysis.'
 Set-Access $bCancel 'Cancel the analysis' 'Stops the analysis and keeps the message quarantined.'
 Set-Access $elapsedLbl 'Elapsed seconds'
-Set-Access $tabs 'Result tabs' 'Ctrl+1 to Ctrl+8 switch tabs'
+Set-Access $tabs 'Result tabs' 'Ctrl+1 to Ctrl+7 switch tabs'
 Set-Access $lvSummary 'Summary table'; Set-Access $lvFindings 'Findings table' 'One row per finding, with the severity word in the first column'
 Set-Access $findDetail 'Selected finding: full details'; Set-Access $tree 'Attachment tree'; Set-Access $nodeDetails 'Selected attachment details'
-Set-Access $lvLinks 'URLS table'; Set-Access $lvHeaders 'Headers table'; Set-Access $bodyText 'Message text, plain-text extract'; Set-Access $rawText 'Full text report'
+Set-Access $lvLinks 'URLS table'; Set-Access $lvHeaders 'Headers table'; Set-Access $bodyText 'Message body preview, plain text'
 Set-Access $decSteps 'What to do in Defender'
 Set-Access $decChoice 'Final decision'; Set-Access $decReviewer 'Reviewer name'; Set-Access $decNote 'Decision note'; Set-Access $bRecord 'Record decision'
 Set-Access $bSave 'Save report' 'Shortcut Ctrl+S'; Set-Access $bClear 'New review'
@@ -2360,7 +2356,7 @@ $status.TabIndex = 4
 $tabs.TabIndex = 0; $actions.TabIndex = 1; $bSave.TabIndex = 0; $bClear.TabIndex = 1
 $ti = 0; foreach ($tabCtl in @($decChoice, $decReviewer, $decNote, $bRecord)) { $tabCtl.TabIndex = $ti++ }
 $ttKeys = New-Object System.Windows.Forms.ToolTip
-$ttKeys.SetToolTip($tabs, 'Ctrl+1 ... Ctrl+8 switch tabs')
+$ttKeys.SetToolTip($tabs, 'Ctrl+1 ... Ctrl+7 switch tabs')
 $ttKeys.SetToolTip($bSave, 'Save report (Ctrl+S)')
 $ttKeys.SetToolTip($bRefresh, 'Refresh (F5)')
 
@@ -2395,7 +2391,7 @@ if ($Screenshot) {
     $shotTime = [datetime]'2026-11-25 10:42'
     $shotData = $null
     if ($ScreenshotResult) { $shotData = Get-Content -LiteralPath $ScreenshotResult -Raw -Encoding UTF8 | ConvertFrom-Json }
-    $script:LastText = Join-Path $Screenshot 'no-report.txt'   # never exists: the Full report tab stays empty
+    $script:LastText = Join-Path $Screenshot 'no-report.txt'
     if ($ScreenshotMinSize) { $form.Size = $form.MinimumSize } elseif ($ScreenshotSize) { $form.Size = [System.Drawing.Size]$ScreenshotSize }
     # DrawToBitmap needs a created, shown form (WM_PRINT only reaches existing child windows), so it is shown off screen at Opacity 0 for the render only
     $form.ShowInTaskbar = $false; $form.Opacity = 0; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-32000, -32000)
