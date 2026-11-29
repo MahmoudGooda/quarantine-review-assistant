@@ -189,7 +189,7 @@ New-StepCard 3 'Analyze'
 New-StepCard 4 'Decide'
 
 # ---- step 1: choose the package
-$hint1 = New-Hint 'Files you saved into Incoming on the host. The newest is selected.' 1
+$hint1 = New-Hint 'Select a package from Incoming, then click OK.' 1
 $fileList = New-Object System.Windows.Forms.ListView
 $fileList.View = 'Details'; $fileList.FullRowSelect = $true; $fileList.HideSelection = $false; $fileList.MultiSelect = $false
 $fileList.HeaderStyle = 'Nonclickable'
@@ -199,7 +199,9 @@ $bBrowse = New-QraButton 'Browse...' 'Secondary' $QraGlyph.Folder
 $bBrowse.Size = New-Object System.Drawing.Size(112, 30)
 $bRefresh = New-QraButton 'Refresh' 'Secondary' $QraGlyph.Refresh
 $bRefresh.Size = New-Object System.Drawing.Size(100, 30)
-Add-StepBody 1 @($fileList, $bBrowse, $bRefresh)
+$bPackageOK = New-QraButton 'OK' 'Primary'
+$bPackageOK.Size = New-Object System.Drawing.Size(88, 30); $bPackageOK.Enabled = $false
+Add-StepBody 1 @($fileList, $bBrowse, $bRefresh, $bPackageOK)
 
 # ---- step 2: the download password
 $hint2 = New-Hint 'The password you typed in Defender > Download message (not your account password).' 2
@@ -579,7 +581,10 @@ function Set-LeftBounds([int]$W) {
                     $fileList.Columns[0].Width = $fw; $fileList.Columns[1].Width = (S 64); $fileList.Columns[2].Width = (S 84)
                     $bBrowse.Location = New-Object System.Drawing.Point($bx, $by)
                     $bRefresh.Location = New-Object System.Drawing.Point(($bx + $bBrowse.Width + (S 8)), $by)
-                    $by += $bBrowse.Height
+                    $okX = $bRefresh.Right + (S 8)
+                    if ($okX + $bPackageOK.Width -gt $bx + $bw) { $okX = $bx; $by += $bRefresh.Height + (S 4) }
+                    $bPackageOK.Location = New-Object System.Drawing.Point($okX, $by)
+                    $by += $bPackageOK.Height
                 }
                 2 {
                     $h = (Measure-Wrapped $hint2.Text $hint2.Font $bw) + (S 2)
@@ -1139,8 +1144,8 @@ function Get-ReviewStepState([hashtable]$Facts) {
 
 function Get-ReviewFacts {
     $name = $null; $size = ''
-    if ($fileList.SelectedItems.Count) {
-        $it = $fileList.SelectedItems[0]; $name = $it.Text
+    if ($script:ConfirmedPackage) {
+        $it = $script:ConfirmedPackage; $name = $it.Text
         if ($it.SubItems.Count -gt 1) { $size = $it.SubItems[1].Text }
     }
     @{ FileName = $name; FileSize = $size; PasswordEntered = (($pwdBox.Text.Length -gt 0) -or $script:PwdUsed); Analyzing = [bool]$script:Run
@@ -1180,7 +1185,7 @@ function Set-ReviewStepFocus([int]$num) {
     }
 }
 function Open-ReviewStep([int]$num) {
-    if ($script:Expanded -eq $num) { return }
+    if ($script:IsBusy -or $script:Expanded -eq $num -or ($script:Expanded -eq 1 -and $num -gt 1)) { return }
     $script:Expanded = $num
     Update-LeftLayout
     Set-ReviewStepFocus $num
@@ -1195,27 +1200,31 @@ $script:LastText = Join-Path $Work 'last-report.txt'
 $script:ProgressFile = Join-Path $Work 'progress.txt'
 
 function Refresh-Files([string]$select) {
+    if ($script:IsBusy) { return }
+    if (-not $select) { $select = Get-SelectedFile }
     $fileList.BeginUpdate(); $fileList.Items.Clear()
     $files = @()
     if (Test-Path -LiteralPath $Incoming) {
         $files = @(Get-ChildItem -LiteralPath $Incoming -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.zip', '.eml' } | Sort-Object LastWriteTime -Descending)
     }
+    $highlight = $null
     foreach ($f in $files) {
         $it = New-Object System.Windows.Forms.ListViewItem($f.Name)
         [void]$it.SubItems.Add((Fmt-Size $f.Length)); [void]$it.SubItems.Add($f.LastWriteTime.ToString('HH:mm dd/MM'))
         $it.Tag = $f.FullName; $it.ToolTipText = $f.FullName
         [void]$fileList.Items.Add($it)
+        if ($it.Tag -eq $select) { $highlight = $it }
     }
-    if ($select) {
-        $found = $false
-        foreach ($it in $fileList.Items) { if ($it.Tag -eq $select) { $it.Selected = $true; $found = $true } }
-        if (-not $found) {
-            $it = New-Object System.Windows.Forms.ListViewItem([System.IO.Path]::GetFileName($select))
-            [void]$it.SubItems.Add(''); [void]$it.SubItems.Add('browsed'); $it.Tag = $select
-            [void]$fileList.Items.Insert(0, $it); $it.Selected = $true
-        }
-    } elseif ($fileList.Items.Count) { $fileList.Items[0].Selected = $true }
+    if ($select -and -not $highlight -and (Test-Path -LiteralPath $select -PathType Leaf)) {
+        $highlight = New-Object System.Windows.Forms.ListViewItem([System.IO.Path]::GetFileName($select))
+        [void]$highlight.SubItems.Add(''); [void]$highlight.SubItems.Add('browsed'); $highlight.Tag = $select
+        [void]$fileList.Items.Insert(0, $highlight)
+    }
     $fileList.EndUpdate()
+    if (-not $highlight -and $fileList.Items.Count) { $highlight = $fileList.Items[0] }
+    if ($highlight) { $highlight.Selected = $true }
+    $bPackageOK.Enabled = $fileList.SelectedItems.Count -gt 0
+    if ($fileList.Items.Count -and $script:Expanded -eq 1) { $status.Text = Get-EmptyPrompt $false }
     if (-not $fileList.Items.Count) {
         $status.Text = "No .zip or .eml in $Incoming. Save the Defender download there on the host (Sandbox sees it immediately), then click Refresh."
     }
@@ -1560,6 +1569,7 @@ function Set-Busy([bool]$busy) {
     $script:IsBusy = $busy
     Update-ContinueState
     $bAnalyze.Enabled = -not $busy; $bBrowse.Enabled = -not $busy; $bRefresh.Enabled = -not $busy; $fileList.Enabled = -not $busy
+    $bPackageOK.Enabled = -not $busy -and $fileList.SelectedItems.Count -gt 0
     $bClear.Enabled = -not $busy   # a new review would wipe the screen under a running analysis
     $bAnalyze.Text = if ($busy) { 'Analyzing...' } else { 'Analyze' }
     Update-ReviewStepper
@@ -1614,7 +1624,7 @@ function Initialize-ResultsStage {
     $script:stIcon.ForeColor = $C.TextMuted; $script:stIcon.Text = $QraGlyph.Shield; $script:stIcon.AccessibleName = 'Shield'
     $script:stText = New-Object System.Windows.Forms.Label
     $script:stText.AutoSize = $false; $script:stText.TextAlign = 'MiddleCenter'; $script:stText.Font = New-Font 12
-    $script:stText.ForeColor = $C.TextMuted; $script:stText.Text = 'Choose a package and click Analyze.'
+    $script:stText.ForeColor = $C.TextMuted; $script:stText.Text = 'Choose a package and click OK.'
     $script:stSpin = New-QraSpinner 56   # the factory takes the unscaled diameter (it scales the stroke itself)
     $script:stSpin.Size = New-Object System.Drawing.Size((S 56), (S 56))   # created after scaling, so the size goes through S()
     if (-not $script:UiNative) { $script:stSpin.Font = New-Font 28 'Bold' }   # the fallback spinner is three dots: make them readable at this size
@@ -1651,7 +1661,7 @@ function Update-StageLayout {
 # The empty-state prompt follows the selection: with a package chosen the next thing to do is the password.
 function Get-EmptyPrompt([bool]$HasSelection) {
     if ($HasSelection) { return 'Enter the download password, then click Continue.' }
-    return 'Choose a package and click Analyze.'
+    return 'Choose a package and click OK.'
 }
 function Set-ResultsMode([ValidateSet('Empty', 'Analysing', 'Result')][string]$mode) {
     $script:ResultsMode = $mode
@@ -1661,7 +1671,7 @@ function Set-ResultsMode([ValidateSet('Empty', 'Analysing', 'Result')][string]$m
     $verdictHost.Visible = ($isResult -and [bool]$script:Result)
     if ($script:StageUiReady) {
         $script:stIcon.Visible = ($mode -eq 'Empty'); $script:stText.Visible = ($mode -eq 'Empty')
-        if ($mode -eq 'Empty') { $script:stText.Text = Get-EmptyPrompt ([bool]$fileList.SelectedItems.Count) }
+        if ($mode -eq 'Empty') { $script:stText.Text = Get-EmptyPrompt ([bool]$script:ConfirmedPackage) }
         $script:stSpin.Visible = ($mode -eq 'Analysing'); $script:stStage.Visible = ($mode -eq 'Analysing'); $script:stSub.Visible = ($mode -eq 'Analysing')
         Set-QraSpinner $script:stSpin ($mode -eq 'Analysing') $script:stStage.Text
         Update-StageLayout
@@ -1747,7 +1757,7 @@ function Start-Analysis {
         [System.Windows.Forms.MessageBox]::Show('For safety, analysis only runs inside Windows Sandbox. Use Start-Here.cmd on the host to launch it.', 'Not in Sandbox', 'OK', 'Warning') | Out-Null
         return
     }
-    $path = Get-SelectedFile
+    $path = if ($script:ConfirmedPackage) { [string]$script:ConfirmedPackage.Tag }
     if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
         [System.Windows.Forms.MessageBox]::Show('Select a .zip or .eml file first (step 1).', 'Nothing selected', 'OK', 'Information') | Out-Null
         return
@@ -1868,17 +1878,27 @@ $showPwd.Add_CheckedChanged({ $pwdBox.UseSystemPasswordChar = -not $showPwd.Chec
 $pwdBox.Add_KeyUp({ $script:CapsOn = [System.Windows.Forms.Control]::IsKeyLocked('CapsLock'); Update-LeftLayout })
 $pwdBox.Add_Enter({ $script:CapsOn = [System.Windows.Forms.Control]::IsKeyLocked('CapsLock'); Update-LeftLayout })
 $pwdBox.Add_TextChanged({ Update-ContinueState; Update-ReviewStepper -Keep })
-# A click on a package moves on to the password; arrow keys inside the list do not (they would fold the list away under the user).
-$fileList.Add_SelectedIndexChanged({
-    if ($script:ResultsMode -eq 'Empty' -and $script:StageUiReady) { $script:stText.Text = Get-EmptyPrompt ([bool]$fileList.SelectedItems.Count); Update-StageLayout }
-    Update-ReviewStepper -Keep:$fileList.Focused
+$fileList.Add_SelectedIndexChanged({ $bPackageOK.Enabled = -not $script:IsBusy -and $fileList.SelectedItems.Count -gt 0 })
+$bPackageOK.Add_Click({
+    if ($script:IsBusy -or -not $fileList.SelectedItems.Count) { return }
+    $choice = $fileList.SelectedItems[0]
+    if ($script:ConfirmedPackage -and $script:ConfirmedPackage.Tag -ne $choice.Tag) {
+        Clear-Results
+        $pwdBox.Clear(); $attPwd.Clear()
+    }
+    $script:ConfirmedPackage = $choice
+    $script:Expanded = 2
+    Update-ReviewStepper -Keep
+    if ($script:ResultsMode -eq 'Empty') { Set-ResultsMode 'Empty' }
+    $status.Text = 'Enter the download password, then click Continue.'
+    Set-ReviewStepFocus 2
 })
-$fileList.Add_MouseUp({ Update-ReviewStepper })
 # When the keyboard focus leaves a card for something other than a card link (or the user clicks elsewhere), the stepper moves on.
 $script:AdvanceTimer = New-Object System.Windows.Forms.Timer
 $script:AdvanceTimer.Interval = 120
 $script:AdvanceTimer.Add_Tick({
     $script:AdvanceTimer.Stop()
+    if ($script:Expanded -eq 1) { return }
     foreach ($entry in $script:StepUi) { if ($entry.Link.Focused) { return } }
     if ($script:StepUi[$script:Expanded - 1].Card.ContainsFocus) { return }
     Update-ReviewStepper
@@ -1898,7 +1918,7 @@ $bAnalyze.Add_Click({ Start-Analysis })
 $bCancel.Add_Click({ Stop-Analysis 'Analysis cancelled - keep the message quarantined.' })
 $bRecord.Add_Click({ Save-DecisionRecord })
 $bRefresh.Add_Click({ Refresh-Files $null })
-$fileList.Add_DoubleClick({ Open-ReviewStep 2 })
+
 $bBrowse.Add_Click({
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
     $dlg.Title = 'Choose the Defender quarantine download (.zip) or a saved .eml'
@@ -1941,7 +1961,7 @@ $bExplainCopy.Add_Click({
 })
 Enable-RowTips $lvFindings
 Enable-RowTips $lvLinks
-$bClear.Add_Click({ Clear-Results; $attPwd.Clear(); $pwdBox.Clear(); $status.Text = ''; Refresh-Files $null })
+$bClear.Add_Click({ $script:ConfirmedPackage = $null; Clear-Results; $attPwd.Clear(); $pwdBox.Clear(); $status.Text = ''; Refresh-Files $null })
 $bSave.Add_Click({
     if (-not (Test-Path -LiteralPath $script:LastText)) { return }
     $stem = 'QuarantineReview-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
@@ -1968,13 +1988,14 @@ if (-not $Screenshot) { $form.Add_Shown({
     Set-AttachmentSplit   # a no-op while the Attachments tab is hidden: the tab's own events apply it when it appears
     Refresh-Files $null
     if ($envProblems.Count -and -not $AllowHost) { $bAnalyze.Enabled = $false; $status.Text = 'Analysis disabled: see the red warning at the top.'; $status.ForeColor = $C.Danger }
-    elseif ($fileList.Items.Count) { $pwdBox.Focus(); $status.Text = 'Enter the download password, then click Continue.' }
+    elseif ($fileList.Items.Count) { [void]$fileList.Focus(); $status.Text = Get-EmptyPrompt $false }
     if (-not (Test-Path -LiteralPath $PythonExe)) { $status.Text = 'Analysis runtime missing - run Start-Here.cmd on the host and click Download.'; $status.ForeColor = $C.Danger }
 }) }
 $form.Add_FormClosing({ Stop-Analysis 'Analysis cancelled - keep the message quarantined.' })
 
 # ================================================================= accessibility, tab order, shortcuts
 Set-Access $fileList 'Downloaded packages' 'Files in the Incoming folder. Select the package to analyze.'
+Set-Access $bPackageOK 'OK' 'Confirm the highlighted package and enter its download password.'
 Set-Access $bBrowse 'Browse for a package'
 Set-Access $bRefresh 'Refresh the file list' 'Shortcut F5'
 Set-Access $pwdBox 'Download password' 'The password typed in the Defender Download message dialog. Press Enter or Continue to go to the Analyze step.'
@@ -1991,7 +2012,7 @@ Set-Access $lvLinks 'Links table'; Set-Access $lvHeaders 'Headers table'; Set-Ac
 Set-Access $decSteps 'What to do in Defender'
 Set-Access $decChoice 'Final decision'; Set-Access $decReviewer 'Reviewer name'; Set-Access $decNote 'Decision note'; Set-Access $bRecord 'Record decision'
 Set-Access $bSave 'Save report' 'Shortcut Ctrl+S'; Set-Access $bClear 'New review'
-$ti = 0; foreach ($tabCtl in @($fileList, $bBrowse, $bRefresh, $pwdBox, $showPwd, $bContinue, $attPwd, $bAnalyze, $bCancel)) { $tabCtl.TabIndex = $ti++ }
+$ti = 0; foreach ($tabCtl in @($fileList, $bBrowse, $bRefresh, $bPackageOK, $pwdBox, $showPwd, $bContinue, $attPwd, $bAnalyze, $bCancel)) { $tabCtl.TabIndex = $ti++ }
 $split.Panel1.TabIndex = 0; $split.Panel2.TabIndex = 1
 $leftCard.TabIndex = 0; $decRecordPanel.TabIndex = 1
 for ($i = 0; $i -lt 4; $i++) { $script:StepUi[$i].Card.TabIndex = $i; $script:StepUi[$i].Link.TabIndex = 0 }
@@ -2055,9 +2076,10 @@ if ($Screenshot) {
     }
     # empty: a package is selected, nothing typed yet
     Clear-Results
-    $status.Text = 'Enter the download password, then click Continue.'; $status.ForeColor = $C.TextMuted
+    $status.Text = Get-EmptyPrompt $false; $status.ForeColor = $C.TextMuted
     Update-ReviewStepper
     Save-ShotImage 'empty'
+    $bPackageOK.PerformClick()
     # password: a (fake) password is in the box, so Continue is enabled and step 2 stays open
     $pwdBox.Text = 'sample-pass'
     Update-ReviewStepper -Keep

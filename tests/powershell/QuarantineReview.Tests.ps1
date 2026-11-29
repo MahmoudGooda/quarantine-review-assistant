@@ -56,7 +56,7 @@ Describe 'Review window: analysis stage mapping' {
 Describe 'Review window: empty-state prompt' {
     BeforeAll { Import-ReviewFunction 'Get-EmptyPrompt' }
     It 'asks for a package when none is selected' {
-        Get-EmptyPrompt $false | Should -Be 'Choose a package and click Analyze.'
+        Get-EmptyPrompt $false | Should -Be 'Choose a package and click OK.'
     }
     It 'asks for the password when a package is selected' {
         Get-EmptyPrompt $true | Should -Be 'Enter the download password, then click Continue.'
@@ -520,6 +520,7 @@ Describe 'Review window: production analyzer input' {
         $copy = Join-Path $dir 'app\QuarantineReview.ps1'
         $probe = @'
     $shotItem.Tag = Join-Path $Screenshot 'explain-renderer.zip'
+    $bPackageOK.PerformClick()
     $PythonExe = (Get-Command python -ErrorAction Stop).Source
     $script:LastJson = Join-Path $Screenshot 'result.json'
     $script:LastText = Join-Path $Screenshot 'result.txt'
@@ -588,12 +589,23 @@ $script:AnalysisCalls = 0
 $bAnalyze.Enabled = $true   # outside a Sandbox the window disables Analyze; the probe needs it live
 function Get-ActiveLeaf { $ac = $form.ActiveControl; while ($ac -is [System.Windows.Forms.ContainerControl] -and $ac.ActiveControl) { $ac = $ac.ActiveControl }; $ac }
 function Start-Analysis { $script:AnalysisCalls++ }   # a probe: the real one would start the analyzer
-$item = New-Object System.Windows.Forms.ListViewItem('probe.zip')
-[void]$item.SubItems.Add('1 KB'); [void]$item.SubItems.Add('10:00')
-$item.Tag = 'C:\Review\Incoming\probe.zip'
-$fileList.Items.Clear(); [void]$fileList.Items.Add($item); $item.Selected = $true
-$pwdBox.Clear(); Update-ReviewStepper; [System.Windows.Forms.Application]::DoEvents()
+$Incoming = Join-Path $PSScriptRoot 'synthetic-incoming'
+[void][IO.Directory]::CreateDirectory($Incoming)
+[IO.File]::WriteAllText((Join-Path $Incoming 'probe.eml'), 'Synthetic')
+Refresh-Files $null
 $o = [ordered]@{}
+$o.HighlightStep = $script:Expanded
+[IO.File]::WriteAllText((Join-Path $Incoming 'another.eml'), 'Synthetic')
+$bRefresh.PerformClick()
+$o.RefreshedCount = $fileList.Items.Count
+$o.RefreshStep = $script:Expanded
+$o.RefreshName = $fileList.SelectedItems[0].Text
+$fileList.Items[1].Selected = $true
+[System.Windows.Forms.Control].GetMethod('OnDoubleClick', [Reflection.BindingFlags]'NonPublic,Instance').Invoke($fileList, @([EventArgs]::Empty))
+Open-ReviewStep 2
+$o.DoubleClickStep = $script:Expanded
+if ($bPackageOK) { $bPackageOK.PerformClick() }
+$pwdBox.Clear(); Update-ReviewStepper; [System.Windows.Forms.Application]::DoEvents()
 $o.EmptyEnabled = $bContinue.Enabled
 $o.EmptyText = $bContinue.Text
 $o.EmptyCurrent = $script:StepState.Current
@@ -650,6 +662,14 @@ $form.Dispose(); exit 0
     }
     It 'runs the probe' {
         $script:ContR | Should -Not -BeNullOrEmpty -Because $script:ContOut
+    }
+    It 'requires OK before opening the password step' {
+        $script:ContR.HighlightStep | Should -Be 1
+        $script:ContR.RefreshStep | Should -Be 1
+        $script:ContR.RefreshedCount | Should -Be 2
+        $script:ContR.RefreshName | Should -Be 'probe.eml'
+        $script:ContR.DoubleClickStep | Should -Be 1
+        $script:ContR.EmptyCurrent | Should -Be 2
     }
     It 'disables Continue while the box is empty and enables it once text is entered' {
         $script:ContR.EmptyText | Should -Be 'Continue'

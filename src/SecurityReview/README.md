@@ -112,10 +112,9 @@ Launcher > *Organisation settings* > **Edit** opens `config\organization.json`. 
 ## The review window (inside the Sandbox)
 
 The left column is a four-step guide. The current step is open; a finished step folds into one line with a summary
-and a **Change** link; later steps are dimmed but you can open any of them at any time.
+and a **Change** link; confirm the package before opening the later steps.
 
-1. **Choose the package.** Click the downloaded file in the list (the newest is selected for you), or use
-   **Browse...** / **Refresh**.
+1. **Choose the package.** Highlight the downloaded file or use **Browse...** to locate it. **Refresh** checks Incoming for new files. Click **OK** to confirm the highlighted file and open the password step.
 2. **Enter the download password.** The one you typed in Defender > Download message. Attachment passwords are
    optional. Click **Continue** (or press **Enter** in the box) to move on. The step summary only ever says *Password entered*; the password is never shown in the summary, logged or saved.
 3. **Analyze.** Click **Analyze**. A stage tracker shows *Reading file*,
