@@ -839,7 +839,7 @@ Describe 'Launcher: readiness start failure' {
             $rows = @($global:SeenChecks)
             ($rows | Where-Object { $_.Id -eq 'checks' }).Status | Should -Be 'WARN'
             ($rows | Where-Object { $_.Id -eq 'checks' }).Detail | Should -Match 'runspace boom'
-            ($rows | Where-Object { $_.Id -eq 'display' }) | Should -Not -BeNullOrEmpty
+            @($rows | Where-Object { $_.Id -eq 'display' }).Count | Should -Be @(Get-DisplayCheck).Count
         } finally {
             foreach ($fn in 'Get-ReadinessVariables', 'Set-RowButtons', 'Set-OverallBusy', 'Render-Checks', 'Set-Overall', 'Update-Stepper') { Remove-Item "function:global:$fn" -ErrorAction SilentlyContinue }
         }
