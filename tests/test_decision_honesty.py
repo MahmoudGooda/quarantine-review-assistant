@@ -58,3 +58,22 @@ def test_ownership(review, case, domains, internal, unknown):
         assert findings['INTERNAL_SPOOF']['severity'] == 'high'
     if unknown:
         assert findings['ORG_OWNERSHIP_UNKNOWN']['severity'] == 'medium'
+
+
+@pytest.mark.parametrize('case,domains,outcome,confidence,category', [
+    ('0', ['office.example'], 'VERIFY', 'Medium', 'Unauthenticated external sender + document lure'),
+    ('0', [], 'VERIFY', 'Medium', 'Unauthenticated sender (organization ownership unknown) + document lure'),
+    ('a', ['office.example'], 'VERIFY', 'Medium', 'Spoofed internal sender + document lure'),
+    ('b', ['office.example'], 'DELETE', 'High', 'Credential phishing (password form)'),
+    ('c', ['office.example'], 'DELETE', 'High', 'Credential phishing (lookalike link)'),
+    ('d', ['office.example'], 'VERIFY', 'Medium', 'Unauthenticated external sender'),
+    ('e', ['office.example'], 'DELETE', 'High', 'Credential phishing (password form and deceptive link)'),
+])
+def test_decisions(review, case, domains, outcome, confidence, category):
+    d = review(case, domains)['decision']
+    assert (d['outcome'], d['confidence'], d['message_type']) == (outcome, confidence, category)
+    if case in ('0', 'a'):
+        card = {row['id']: row for row in d['scorecard']}
+        assert card['links']['status'] == 'green'
+        assert card['links']['answer'] == 'No inspected link was rated risky.'
+        assert card['ask']['answer'] == 'Document-sharing wording accompanies a body link.'

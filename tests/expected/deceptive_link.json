@@ -6,7 +6,7 @@
   "decision": {
     "outcome": "DELETE",
     "title": "DELETE AND BLOCK",
-    "message_type": "Credential phishing (link)"
+    "message_type": "Credential phishing (deceptive link)"
   },
   "urls": [
     {

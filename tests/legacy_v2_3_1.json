@@ -44,8 +44,8 @@
       "color": "amber",
       "summary": "Not proven malicious, but there are warning signs. Release only if every check below is confirmed.",
       "confidence": "Medium",
-      "why": "Only the sender authentication fails; the content, links and attachments show no attack. This is the classic pattern of a legitimate sender whose SPF/DKIM/DMARC is not set up for the service they send from. Confirm with the sender, then release and report it as a false positive.",
-      "message_type": "Ordinary message",
+      "why": "Do not release until the sending system and this message are independently confirmed.",
+      "message_type": "Unauthenticated sender (organization ownership unknown)",
       "microsoft_note": "",
       "scorecard": [
         {
@@ -657,7 +657,7 @@
       "summary": "This message is malicious or fraudulent. Do not release it.",
       "confidence": "Medium",
       "why": "1 of 4 independent checks are red.",
-      "message_type": "Credential phishing (link)",
+      "message_type": "Credential phishing (deceptive link)",
       "microsoft_note": "",
       "scorecard": [
         {

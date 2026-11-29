@@ -2100,7 +2100,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
             break
     if (cred or docs) and body_urls:
         risky = [u for u in body_urls if u['severity'] in ('medium', 'high')]
-        if risky or not from_is_org:
+        if risky or not from_is_org or node.get('auth', {}).get('dmarc') == 'fail':
             rep.add('high' if risky else 'medium', 'CRED_LURE' if cred else 'DOC_LURE',
                     'Sign-in / account lure with a link' if cred else 'Document-share / e-signature lure with a link',
                     f'Wording: {", ".join((cred + docs)[:4])}. Real services rarely ask you to sign in from an email link.', where)
@@ -2256,16 +2256,42 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
                     'DDE', 'EQUATION', 'RTF_OBJECT', 'RTF_OBJUPDATE', 'CRED_FORM', 'SVG_ACTIVE', 'OBFUSCATED_SCRIPT',
                     'XLM', 'URL_SHORTCUT', 'INSTALLER', 'MIME_MISMATCH'}
     attachments = sum(int(m.get('attachment_count', 0)) for m in msgs)
+    auth_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL'}
+    identity_codes = auth_codes | {'INTERNAL_SPOOF', 'ORG_OWNERSHIP_UNKNOWN'}
+    doc_lure = has('DOC_LURE')
+    risk_urls = [u for u in rep.urls.values() if u['severity'] in ('high', 'medium')]
+    deceptive = any(any('link text shows' in flag for flag in u['flags']) for u in risk_urls)
+    auth_pattern = (bool(top) and result.get('complete', True) and has('DMARC_FAIL')
+                    and cat not in MS_MALWARE | MS_HIGH_PHISH | (MS_PHISH - {'SPOOF'})
+                    and not risk_urls and all(x['code'] in identity_codes | {'DOC_LURE'}
+                                              for x in worst(sev=('medium', 'high'))))
+    ownership = top.get('ownership', 'unknown')
+    ms_content = cat in MS_MALWARE | MS_HIGH_PHISH | (MS_PHISH - {'SPOOF'})
 
     # ---- message type (what kind of attack / mail is this?)
-    if worst(attach_codes):
+    if worst(attach_codes - {'CRED_FORM'}):
         mtype = 'Malware / phishing attachment'
+    elif has('CRED_FORM'):
+        mtype = 'Credential phishing (password form and deceptive link)' if deceptive else 'Credential phishing (password form)'
     elif has('BEC_PAYMENT', 'GIFT_CARD') and worst(('BEC_PAYMENT', 'GIFT_CARD', 'SECRECY')):
         mtype = 'Business email compromise (payment / gift-card fraud)'
     elif has('CALLBACK') and worst(('CALLBACK',)):
         mtype = 'Callback phishing (phone scam)'
-    elif has('CRED_LURE', 'DOC_LURE', 'BRAND_LINK_MISMATCH', 'CRED_FORM', 'IMAGE_ONLY', 'QR_LURE') or url_high or worst(('LOOKALIKE_LINK',)):
-        mtype = 'Credential phishing (link)'
+    elif worst(('LOOKALIKE_LINK',)):
+        mtype = 'Credential phishing (lookalike link)'
+    elif worst(('BRAND_LINK_MISMATCH',)):
+        mtype = 'Credential phishing (brand-impersonating link)'
+    elif deceptive:
+        mtype = 'Credential phishing (deceptive link)'
+    elif url_high or (risk_urls and has('CRED_LURE', 'DOC_LURE')):
+        mtype = 'Credential phishing (risky link)'
+    elif auth_pattern:
+        mtype = {'external': 'Unauthenticated external sender', 'internal': 'Spoofed internal sender',
+                 'unknown': 'Unauthenticated sender (organization ownership unknown)'}[ownership]
+        if doc_lure:
+            mtype += ' + document lure'
+    elif doc_lure or has('CRED_LURE', 'IMAGE_ONLY', 'QR_LURE'):
+        mtype = 'Document lure with a link' if doc_lure else 'Possible phishing lure'
     elif has('VIP_IMPERSONATION', 'DISPLAY_SPOOF', 'LOOKALIKE', 'HOMOGLYPH', 'BEC_OPENER', 'REPLYTO_FREEMAIL'):
         mtype = 'Impersonation / BEC attempt'
     elif sigs.get('bulk'):
@@ -2281,10 +2307,9 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     def q(qid, question, status, answer, codes):
         ev = [f'[{x["severity"].upper()}] {x["title"]}' for x in f if x['code'] in codes and x['severity'] != 'info'][:5]
         return {'id': qid, 'question': question, 'status': status, 'answer': answer, 'evidence': ev}
-    id_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL', 'DISPLAY_SPOOF', 'LOOKALIKE', 'HOMOGLYPH', 'VIP_IMPERSONATION',
+    id_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL', 'ORG_OWNERSHIP_UNKNOWN', 'DISPLAY_SPOOF', 'LOOKALIKE', 'HOMOGLYPH', 'VIP_IMPERSONATION',
                 'BRAND_DISPLAY', 'DOMAIN_CONTAINS', 'IDN_SENDER', 'INTERNAL_SPOOF', 'REPLYTO_MISMATCH', 'REPLYTO_FREEMAIL', 'FREEMAIL_ROLE'}
     id_bad = [x for x in f if x['code'] in id_codes and x['severity'] in ('high', 'medium')]
-    auth_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL'}
     imperson_high = [x for x in id_bad if x['severity'] == 'high' and x['code'] not in auth_codes]
     auth_only = bool(id_bad) and all(x['code'] in auth_codes for x in id_bad)
     if not top:
@@ -2302,7 +2327,9 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     else:
         sender = q('sender', 'Is the sender who they claim to be?', 'amber', 'Not proven - no aligned SPF/DKIM pass in this copy.', id_codes)
 
-    att_bad = worst(attach_codes, ('high', 'medium'))
+    body_form = any(x['code'] == 'CRED_FORM' and x['where'] == top.get('where') for x in f)
+    att_bad = [x for x in worst(attach_codes, ('high', 'medium'))
+               if x['code'] != 'CRED_FORM' or x['where'] != top.get('where')]
     if any(x['severity'] == 'high' for x in att_bad):
         attq = q('files', 'Are the attachments dangerous?', 'red', 'Yes - dangerous file content found.', attach_codes)
     elif not result.get('complete', True):
@@ -2321,15 +2348,21 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'green', 'No links.', link_codes)
     elif url_high or worst(link_codes):
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'red', f'Yes - {len(url_high) or "some"} link(s) are deceptive or high-risk.', link_codes)
-    elif url_med or worst(link_codes, ('medium',)):
+    elif url_med or worst(link_codes - {'DOC_LURE'}, ('medium',)):
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'amber', f'{len(url_med)} link(s) look suspicious - see Links tab.', link_codes)
+    elif doc_lure:
+        linkq = q('links', 'Do the links lead somewhere dangerous?', 'green', 'No inspected link was rated risky.', link_codes - {'DOC_LURE'})
     else:
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'green', f'No warning signs on {len(rep.urls)} link(s).', link_codes)
 
     trick_codes = {'BEC_PAYMENT', 'GIFT_CARD', 'SECRECY', 'BEC_OPENER', 'CALLBACK', 'CRED_LURE', 'DOC_LURE', 'QR_LURE', 'LURE_SUBJECT', 'URGENCY'}
     tb = worst(trick_codes, ('high', 'medium'))
-    if any(x['severity'] == 'high' for x in tb):
+    if body_form:
+        trickq = q('ask', 'Does it try to trick someone into acting?', 'red', 'The message contains a password form.', {'CRED_FORM'})
+    elif any(x['severity'] == 'high' for x in tb):
         trickq = q('ask', 'Does it try to trick someone into acting?', 'red', 'Yes - ' + mtype.lower() + ' pattern.', trick_codes)
+    elif doc_lure:
+        trickq = q('ask', 'Does it try to trick someone into acting?', 'amber', 'Document-sharing wording accompanies a body link.', trick_codes)
     elif tb:
         trickq = q('ask', 'Does it try to trick someone into acting?', 'amber', 'Possibly - pressure or payment wording found.', trick_codes)
     else:
@@ -2357,15 +2390,18 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     partner = bool(top) and registrable(top.get('from_domain', '')) in {registrable(d) for d in (cfg_partners or [])}
     if not result.get('complete', True):
         outcome, confidence, why = 'RERUN', 'n/a', 'The analysis did not finish, so there is nothing reliable to decide on yet.'
+    elif auth_pattern:
+        outcome, confidence = 'VERIFY', 'Medium'
+        why = 'Do not release until the sending system and this message are independently confirmed.'
     elif reds:
         outcome = 'DELETE'
-        agree = cat in MS_MALWARE | MS_HIGH_PHISH | MS_PHISH
+        agree = ms_content
         confidence = 'High' if (reds >= 2 or agree) else 'Medium'
         why = (f'{reds} of 4 independent checks are red' + (' and Microsoft agrees' if agree else '') + '.')
-    elif ambers >= 3 and (cat in MS_PHISH | MS_HIGH_PHISH or '9.25' in (top.get('sfty') or {})):
-        outcome, confidence = 'DELETE', 'High' if cat in MS_PHISH | MS_HIGH_PHISH else 'Medium'
+    elif ambers >= 3 and (cat in (MS_PHISH - {'SPOOF'}) | MS_HIGH_PHISH or '9.25' in (top.get('sfty') or {})):
+        outcome, confidence = 'DELETE', 'High' if ms_content else 'Medium'
         why = (f'{ambers} of 4 independent checks are amber at the same time' +
-               (', and Microsoft also classed it as phishing.' if cat in MS_PHISH | MS_HIGH_PHISH else ', from a first-time sender.') +
+               (', and Microsoft also classed it as phishing.' if ms_content else ', from a first-time sender.') +
                ' Several weak signals together are a strong one.')
     elif cat in MS_MALWARE:
         outcome, confidence = 'DELETE', 'High'
@@ -2439,7 +2475,9 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     ms_note = ''
     if cat:
         independent = 'red' if reds else ('amber' if ambers else 'green')
-        if cat in MS_MALWARE | MS_HIGH_PHISH | MS_PHISH and independent == 'green':
+        if cat == 'SPOOF':
+            ms_note = 'Microsoft flagged sender identity. This verdict supplies no independent content evidence.'
+        elif ms_content and independent == 'green':
             ms_note = 'Microsoft and this review DISAGREE (Microsoft: threat, review: clean). Verify carefully - see checks.'
         elif cat in MS_MALWARE | MS_HIGH_PHISH | MS_PHISH and independent == 'red':
             ms_note = 'Microsoft and this review AGREE: malicious.'
