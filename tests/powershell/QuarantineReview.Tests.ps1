@@ -457,18 +457,29 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         $copy = Join-Path $app 'QuarantineReview.ps1'
         $source = [IO.File]::ReadAllText($copy)
         # Substitute the clipboard sink only. The real WinForms button and its click handler still run.
-        $source = $source.Replace('[Windows.Forms.Clipboard]::SetText($explainText.Text)', '$script:CapturedCopy = $explainText.Text')
+        $source = $source.Replace('[Windows.Forms.Clipboard]::SetText($script:ExplanationCopy)', '$script:CapturedCopy = $script:ExplanationCopy')
         $probe = @'
         $notice = $decPanel.Controls | Where-Object AccessibleName -eq 'Additional high-severity attachment observations'
         $jump = $decPanel.Controls | Where-Object AccessibleName -eq 'Open first high-severity attachment observation'
         if ($notice.Text -ne 'Explain this attachment found 1 high-severity observations that this recommendation does not use yet. Review them before releasing.') { throw 'Unexpected Decision notice' }
         $tabs.SelectedTab = $tDecision
+        $checks = $decPanel.Controls | Where-Object Text -eq 'All checks'
+        $checks.PerformClick()
+        if (-not $checks.Tag.Visible -or -not $checks.Tag.Controls.Count) { throw 'All checks did not expand' }
+        $checks.PerformClick()
+        $decNote.Text = 'Synthetic reviewer note'
         $jump.PerformClick()
+        if ($tLinks.Text -notlike 'URLS*') { throw 'URLS tab missing' }
+        if (-not $lvFindings.Visible -or $lvFindings.Groups.Count -lt 1) { throw 'Grouped findings lost during drill-down' }
+        $toggle = $explainBody.Controls | Where-Object Text -eq 'Technical details' | Select-Object -First 1
+        if (-not $toggle -or $toggle.Tag.Visible) { throw 'Technical details must start collapsed' }
+        $toggle.PerformClick()
+        if (-not $toggle.Tag.Visible) { throw 'Technical details did not expand' }
         if ($tabs.SelectedTab -ne $tFindings -or -not $script:ExplainOpen) { throw 'Observation button did not open the Evidence panel' }
-        if ($explainText.Text -notmatch '\[High\] LNK_ENCODED_COMMAND') { throw 'Observation evidence missing from the panel' }
-        if (-not $explainText.Text.Contains('Synthetic observation placeholder')) { throw 'Neutral renderer evidence missing from the panel' }
+        if ($script:ExplanationCopy -notmatch '\[High\] LNK_ENCODED_COMMAND') { throw 'Observation evidence missing from the panel' }
+        if (-not $script:ExplanationCopy.Contains('Synthetic observation placeholder')) { throw 'Neutral renderer evidence missing from the panel' }
         $bExplainCopy.PerformClick()
-        if ($script:CapturedCopy -cne $explainText.Text) { throw 'Copy changed the shown panel text' }
+        if ($script:CapturedCopy -cne $script:ExplanationCopy) { throw 'Copy changed the shown panel text' }
         [IO.File]::WriteAllText((Join-Path $Screenshot 'copied.txt'), $script:CapturedCopy)
         $explainSelector.SelectedIndex = 1
         $bExplain.PerformClick()
@@ -476,8 +487,13 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         if ($quoted.Contains([char]0x202E) -or -not $quoted.Contains('\u202e')) { throw 'Bidi formatting was lost' }
         if (-not $quoted.Contains('https://files.invalid')) { throw 'Filename punctuation changed' }
         if ($quoted.Length -gt 120 -or -not $quoted.EndsWith(([string][char]0x2026 + '"'))) { throw 'Filename cap was lost' }
-        if (-not $explainText.Text.Contains($quoted)) { throw 'Panel did not display the formatted filename' }
+        if (-not ($explainBody.Controls | Where-Object Text -eq $quoted)) { throw 'Panel did not display the formatted filename' }
         $bExplainClose.PerformClick()
+        if ($decNote.Text -ne 'Synthetic reviewer note') { throw 'Decision note lost during navigation' }
+        $tabs.SelectedTab = $tAttach
+        $tree.SelectedNode = $tree.Nodes[0].Nodes[0]
+        if ($tabs.SelectedTab -ne $tAttach -or $explainPanel.Parent -ne $attSplit.Panel2 -or -not $explainPanel.Visible) { throw 'Selecting a file must explain it beside the tree' }
+        $bDecision.PerformClick()
         if ($tabs.SelectedTab -ne $tDecision) { throw 'Close did not return to Decision' }
         [void]$form.Close()
         exit 0

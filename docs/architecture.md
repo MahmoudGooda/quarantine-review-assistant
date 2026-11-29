@@ -57,7 +57,7 @@ For the plain-language version, see [for-security-teams.md](for-security-teams.m
 
 Runs inside the Sandbox. It checks that it really is in a Sandbox, offline and read-only (the status chips), starts the
 analyzer as a child process, sends the passwords through its standard input, and shows the JSON result in eight tabs:
-**Decision, Summary, Findings, Attachments, Links, Headers, Message text, Full report**. **Record decision** writes
+**Decision, Summary, Findings, Attachments, URLS, Headers, Message text, Full report**. **Record decision** writes
 the companion reports and audit row for each target before publishing its completed decision JSON. The save dialog identifies any target that failed.
 
 ## 3. Analyzer: `app/inspect_eml.py`
