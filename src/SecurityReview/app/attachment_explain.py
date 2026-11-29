@@ -16,7 +16,9 @@ import zlib
 NO_STRONG = 'No strong indicators found. This is not a safe verdict.'
 SUBMISSIONS = 'For deeper analysis, consider Submissions in the Microsoft Defender portal.'
 LNK_HEADER = bytes.fromhex('4c000000 0114020000000000c000000000000046')
-DOMAIN = re.compile(r'(?i)(?<![\w.\-])(?:[^\W_](?:(?:[^\W_]|-){0,61}[^\W_])?\.)+(?!\d)[^\W_](?:[^\W_]|-){1,62}(?![\w.\-])')
+DOMAIN = re.compile(r'(?<![\w.-])(?ai:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})(?![\w.-])')
+FILE_SUFFIXES = set('png jpg jpeg gif bmp webp svg tif tiff ico exe dll zip rar pdf doc docx xls xlsx ppt pptx htm html js txt xml eml lnk bin json csv gz tar bat cmd vbs rtf css'.split())
+PRINTABLE_ASCII = bytes(i if 32 <= i < 127 else 32 for i in range(256))
 IPV4 = re.compile(r'(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])')
 IPV6 = re.compile(r'(?i)(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])')
 SCHEME = re.compile(r'(?i)\b(https?|ftp)(?=://)')
@@ -33,7 +35,7 @@ class InvalidStructure(Exception):
     """A declared field or record could not be read within its bounds."""
 
 
-def quote_data(value, passwords=(), cap=120, *, evidence=False, defang=True):
+def quote_data(value, passwords=(), cap=120, *, evidence=False, defang=False):
     value = str(value)
     if passwords:
         value = re.sub('|'.join(re.escape(p) for p in sorted(passwords, key=lambda p: (-len(p), p))),
@@ -185,8 +187,8 @@ class Explanation:
         if self.identity['size'] is None:
             self.identity['size'] = node.get('declared_size')
 
-    def quote(self, value, *, evidence=False, cap=120):
-        return quote_data(value, self.passwords, cap, evidence=evidence)
+    def quote(self, value, *, evidence=False, cap=120, defang=False):
+        return quote_data(value, self.passwords, cap, evidence=evidence, defang=defang)
 
     def check(self):
         if time.monotonic() >= self.deadline:
@@ -258,13 +260,11 @@ class Explanation:
         self.indicators.sort(key=lambda item: (-severity[item['severity'].lower()], item['id'],
                                                item.get('part', ''), item.get('offset', -1), item['evidence']))
         summary = [{'sentence': row['sentence'], 'indicator_id': row['id'], 'where': row['where'],
-                    'evidence': row['evidence']} for row in self.indicators[:4]]
-        no_strong = not any(severity[row['severity'].lower()] >= severity['medium'] for row in self.indicators)
-        if no_strong:
-            summary.insert(0, {'sentence': NO_STRONG, 'where': self.where,
-                               'evidence': 'No High or Medium observations in the recorded inspection'})
+                    'evidence': row['evidence']} for row in self.indicators if row['severity'] != 'Info'][:5]
         coverage = self.coverage
-        summary = summary[:3 if no_strong else 4] + [{'sentence': coverage['reason'], 'where': self.where, 'evidence': coverage['evidence']}]
+        if not summary:
+            summary = [{'sentence': NO_STRONG, 'where': self.where, 'evidence': 'No High, Medium or Low observations'},
+                       {'sentence': coverage['reason'], 'where': self.where, 'evidence': coverage['evidence']}]
         if coverage['status'] != 'Parsed':
             self.limit(SUBMISSIONS, coverage['evidence'])
         if not self.limitations:
@@ -280,8 +280,10 @@ class Explanation:
 def render_explanation(explain):
     identity = explain['identity']
     coverage = explain['coverage']
-    lines = [f"Detected type · {identity['detected_type']}",
-             f"Coverage · {coverage['status']} · {coverage['reason']}", '', 'Summary']
+    lines = [identity['name'], f"Detected type · {identity['detected_type']}", f"Coverage · {coverage['status']}"]
+    if identity['mismatch']:
+        lines.append('Type mismatch')
+    lines.extend([f"Where · {coverage['where']}", '', 'What this means'])
 
     def add_evidence(row):
         where = row['where']
@@ -289,6 +291,8 @@ def render_explanation(explain):
             where += f" > {row['part']}"
         if 'stream_offset' in row:
             where += f" · decoded stream at byte {row['stream_offset']}"
+        if 'chunk_offset' in row:
+            where += f" · chunk at byte {row['chunk_offset']}"
         if 'offset' in row:
             where += f" · byte {row['offset']}"
         if 'target_offset' in row:
@@ -301,23 +305,30 @@ def render_explanation(explain):
 
     for row in explain['summary']:
         lines.append(row['sentence'])
+
+    def observation(row):
+        attack = f" · ATT&CK {row['attack']}" if row['attack'] else ''
+        lines.append(f"[{row['severity']}] {row['id']}{attack} · {row['sentence']}")
         add_evidence(row)
+
+    lines.extend(['', 'Observations'])
+    for row in explain['indicators']:
+        if row['severity'] != 'Info':
+            observation(row)
+    lines.extend(['', 'What QRA could not check'])
+    for row in explain['limitations']:
+        lines.append(row['sentence'])
+        add_evidence(row)
+    lines.extend(['', 'Technical details'])
+    for row in explain['indicators']:
+        if row['severity'] == 'Info':
+            observation(row)
     size = identity['size']
     mismatch = {True: 'Yes', False: 'No', None: 'Undetermined'}[identity['mismatch']]
     lines.extend(['', 'Identity', identity['name'], f"Where · {coverage['where']}",
                   f"Declared extension · {identity['declared_extension'] or 'Unavailable'}",
                   f"Size · {f'{size:,} bytes' if size is not None else 'Unavailable'}",
                   f"SHA-256 · {identity['sha256'] or 'Unavailable'}", f'Type mismatch · {mismatch}'])
-    if explain['indicators']:
-        lines.extend(['', 'Indicators'])
-        for row in explain['indicators']:
-            attack = f" · ATT&CK {row['attack']}" if row['attack'] else ''
-            lines.append(f"[{row['severity']}] {row['id']}{attack} · {row['sentence']}")
-            add_evidence(row)
-    lines.extend(['', 'Limitations'])
-    for row in explain['limitations']:
-        lines.append(row['sentence'])
-        add_evidence(row)
     return '\n'.join(lines)
 
 
@@ -698,7 +709,7 @@ def pdf_region(ex, data, base=0, stream_offset=None):
             uri = PDF_URI.match(data, match.end())
             if uri:
                 ex.add('PDF_URI', 'low', 'The PDF contains an address that an action or link can reference.',
-                       ex.quote(uri[1].decode('latin-1')), offset=offset, **source)
+                       ex.quote(uri[1].decode('ascii', errors='replace'), defang=True), offset=offset, **source)
     if counts:
         evidence = ', '.join(f'/{key.decode()}={value}' for key, value in sorted(counts.items()))
         ex.add('PDF_KEYWORD_COUNTS', 'info', 'The inspected PDF region contains these named markers.',
@@ -900,7 +911,7 @@ def inspect_office(ex, state):
                 rel_type = element.get('Type', '').rsplit('/', 1)[-1]
                 target = element.get('Target', '')
                 if target:
-                    ev = ex.quote(target)
+                    ev = ex.quote(target, defang=bool(URL.fullmatch(target)))
                     ex.add('OOXML_EXTERNAL_REL', 'low', 'An Office relationship points outside this document package.', ev, part=part)
                     if rel_type in {'attachedTemplate', 'oleObject', 'frame', 'subDocument', 'externalLinkPath'}:
                         ex.add('REMOTE_TEMPLATE', 'high', LEGACY_SENTENCES['REMOTE_TEMPLATE'], ev, part=part)
@@ -943,7 +954,17 @@ def script_type(ext, kind, text):
     return None
 
 
-def inspect_addresses(ex, text, *, binary=False):
+def inspect_addresses(ex, text, *, binary=False, **source):
+    # Only an authority can turn a familiar file suffix into a domain. Paths
+    # within a URL can themselves end in a filename.
+    def url_host(start, end):
+        scheme = text.rfind('://', max(0, start - 2048), start)
+        if scheme < 0:
+            return False
+        prefix = text[max(0, scheme - 6):scheme]
+        return (re.search(r'(?ai)\b(?:https?|ftp|hxxps?)$', prefix) is not None and
+                re.fullmatch(r'(?:[^/@?#\s]+@)?', text[scheme + 3:start]) is not None and
+                (end == len(text) or text[end] in ' /:?#'))
     address_sets = [('ATTACHMENT_URL', URL, 'The inspected attachment text contains this URL.'),
                     ('ATTACHMENT_DOMAIN', DOMAIN, 'The inspected attachment text contains this domain-like name.'),
                     ('ATTACHMENT_IP', IPV4, 'The inspected attachment text contains this IP address.'),
@@ -954,6 +975,10 @@ def inspect_addresses(ex, text, *, binary=False):
             if idx % 128 == 0:
                 ex.check()
             value = match[0].rstrip('.,;)')
+            if not value.isascii() or (code == 'ATTACHMENT_DOMAIN' and
+                    (not 5 <= len(value) <= 253 or
+                     (value.rsplit('.', 1)[1].lower() in FILE_SUFFIXES and not url_host(*match.span())))):
+                continue
             if value.casefold() in found or (code == 'ATTACHMENT_IP' and not is_ip(value)):
                 continue
             if len(found) >= 16:
@@ -961,13 +986,15 @@ def inspect_addresses(ex, text, *, binary=False):
                 break
             found.add(value.casefold())
             location = {'offset' if binary else 'text_offset': match.start()}
-            ex.add(code, 'info', sentence, ex.quote(value), **location)
+            ex.add(code, 'info', sentence, ex.quote(value, defang=True), **location, **source)
 
 
 def inspect_printable(ex, data, text=None):
     binary = text is None
-    text = data.decode('latin-1') if binary else text
-    inspect_addresses(ex, text, binary=binary)
+    text = data.decode('ascii', errors='replace') if binary else text
+    addresses = (data.translate(PRINTABLE_ASCII).decode('ascii') if binary else
+                 re.sub(r'[^ -~]+', lambda match: ' ' * len(match[0]), text))
+    inspect_addresses(ex, addresses, binary=binary)
     pattern = r'[ -~]{6,}' if binary else r'[^\r\n]{6,}'
     for index, match in enumerate(re.finditer(pattern, text)):
         if index >= 6:
@@ -1258,6 +1285,151 @@ def inspect_nested_mime(ex, data, depth):
     ex.limit('QRA inspected nested MIME attachments without recomputing the message recommendation.', 'Nested MIME part tree')
 
 
+def png_text(tag, raw, limit):
+    key, sep, value = raw.partition(b'\0')
+    if not sep or not 1 <= len(key) <= 79:
+        raise InvalidStructure('Malformed PNG text keyword.')
+    compressed = tag == b'zTXt'
+    if compressed:
+        if value[:1] != b'\0':
+            raise InvalidStructure('Unsupported PNG compression method.')
+        value = value[1:]
+    elif tag == b'iTXt':
+        if value[:2] not in (b'\0\0', b'\1\0'):
+            raise InvalidStructure('Malformed international PNG text header.')
+        compressed = bool(value[0])
+        fields = value[2:].split(b'\0', 2)
+        if len(fields) != 3:
+            raise InvalidStructure('Incomplete international PNG text fields.')
+        value = fields[-1]
+    if compressed:
+        limit = min(limit, max(1, len(value)) * 200)
+        stream = zlib.decompressobj()
+        try:
+            value = stream.decompress(value, limit + 1)
+        except zlib.error:
+            raise InvalidStructure('Invalid compressed PNG text.') from None
+        if len(value) <= limit and (not stream.eof or stream.unused_data):
+            raise InvalidStructure('Invalid compressed PNG text boundary.')
+    if len(value) > limit:
+        raise ExplanationLimit('PNG metadata scan limit reached')
+    return value
+
+
+def png_end(ex, data):
+    pos = 8
+    scan_left = ex.legacy['MAX_TEXT_SCAN']
+    saw_pixels = False
+    while in_bounds(data, pos, 12):
+        ex.check()
+        length, tag = struct.unpack_from('>I4s', data, pos)
+        start = pos + 8
+        end = start + length
+        if end + 4 > len(data) or zlib.crc32(memoryview(data)[pos+4:end]) != unpack(data, '>I', end)[0]:
+            raise InvalidStructure('Invalid PNG chunk length or checksum.')
+        if pos == 8 or tag == b'IHDR':
+            if pos != 8 or tag != b'IHDR' or length != 13:
+                raise InvalidStructure('Invalid PNG image header.')
+            width, height = unpack(data, '>II', start)
+            if not width or not height:
+                raise InvalidStructure('Invalid PNG dimensions.')
+            ex.add('PNG_DIMENSIONS', 'info', 'The PNG header records its pixel dimensions.',
+                   f'{width} × {height} pixels', offset=start)
+        elif tag == b'IDAT':
+            saw_pixels = True
+        elif tag == b'IEND':
+            if length or not saw_pixels:
+                raise InvalidStructure('Invalid PNG end chunk or missing image data.')
+            return end + 4
+        elif tag in (b'tEXt', b'iTXt', b'zTXt'):
+            if length > scan_left:
+                raise ExplanationLimit('PNG metadata scan limit reached')
+            value = png_text(tag, data[start:end], min(scan_left, ex.remaining()))
+            scan_left -= max(length, len(value))
+            ex.budget.take(len(value))
+            inspect_addresses(ex, value.translate(PRINTABLE_ASCII).decode('ascii'),
+                              part=ex.quote(tag.decode('ascii')), chunk_offset=pos)
+        pos = end + 4
+    raise InvalidStructure('PNG end chunk is missing or truncated.')
+
+
+def jpeg_end(ex, data):
+    pos = 2
+    scan = False
+    while pos < len(data):
+        ex.check()
+        if scan:
+            pos = data.find(b'\xff', pos)
+            if pos < 0:
+                break
+        if data[pos] != 255:
+            raise InvalidStructure('Invalid JPEG marker boundary.')
+        while pos < len(data) and data[pos] == 255:
+            pos += 1
+        if pos == len(data):
+            break
+        marker = data[pos]
+        pos += 1
+        if scan and (marker == 0 or 0xd0 <= marker <= 0xd7):
+            continue
+        if marker == 0xd9:
+            return pos
+        if marker == 1:
+            continue
+        if marker < 0xc0 or 0xd0 <= marker <= 0xd8:
+            raise InvalidStructure('Unexpected JPEG marker.')
+        size, = unpack(data, '>H', pos)
+        if size < 2 or not in_bounds(data, pos, size):
+            raise InvalidStructure('Invalid JPEG segment size.')
+        scan = marker == 0xda
+        pos += size
+    raise InvalidStructure('JPEG end marker is missing or truncated.')
+
+
+def gif_palette_size(flags):
+    return 3 << ((flags & 7) + 1) if flags & 128 else 0
+
+
+def gif_end(ex, data):
+    if len(data) < 13:
+        raise InvalidStructure('Truncated GIF header.')
+    pos = 13 + gif_palette_size(data[10])
+    while pos < len(data):
+        ex.check()
+        tag = data[pos]
+        pos += 1
+        if tag == 0x3b:
+            return pos
+        if tag == 0x21:
+            pos += 1  # extension label
+        elif tag == 0x2c and in_bounds(data, pos, 9):
+            pos += 10 + gif_palette_size(data[pos + 8])  # descriptor, local table and LZW code size
+        else:
+            raise InvalidStructure('Invalid GIF block.')
+        while pos < len(data) and data[pos]:
+            ex.check()
+            pos += 1 + data[pos]
+        pos += 1
+    raise InvalidStructure('GIF trailer is missing or truncated.')
+
+
+IMAGE_READERS = {'PNG image': png_end, 'JPEG image': jpeg_end, 'GIF image': gif_end}
+
+
+def inspect_image(ex, data, detected, depth):
+    end = IMAGE_READERS[detected](ex, data)
+    ex.limit('QRA inspected the image structure. Pixel content was not decoded.', detected)
+    if end < len(data):
+        size = len(data) - end
+        magic = data[end:end + 12].hex(' ')
+        ex.add('IMAGE_TRAILING_DATA', 'medium', 'Additional bytes follow the end of the image.',
+               f'{size} bytes · leading bytes {magic}', offset=end)
+        if size > min(ex.remaining(), ex.legacy['MAX_READ_ENTRY']):
+            ex.add_child('Trailing data', None, depth + 1, size=size, reason='Trailing data size limit reached')
+        else:
+            ex.add_child('Trailing data', data[end:], depth + 1)
+
+
 def inspect_attachment(ex, node, state):
     data = state.get('payload')
     findings = state.get('findings', ())
@@ -1291,10 +1463,12 @@ def inspect_attachment(ex, node, state):
                        LEGACY_SENTENCES['TYPE_MISMATCH'], f'{ex.quote(ext)} and {detected}')
         readers = {'pe': inspect_pe, 'lnk': inspect_lnk, 'ole': inspect_ole, 'pdf': inspect_pdf}
         state['extension'] = ext
-        if kind in readers or kind in ('zip', 'iso', 'onenote') or (kind == 'eml' and state.get('nested')):
+        if kind in readers or detected in IMAGE_READERS or kind in ('zip', 'iso', 'onenote') or (kind == 'eml' and state.get('nested')):
             ex.cover('Parsed', 'QRA read the supported file structure within its limits.', detected)
             try:
-                if kind == 'zip':
+                if detected in IMAGE_READERS:
+                    inspect_image(ex, data, detected, state.get('depth', 0))
+                elif kind == 'zip':
                     inspect_zip(ex, data, state)
                 elif kind == 'iso':
                     inspect_disc(ex, data, disc or (None, None, None, False), state.get('depth', 0))
@@ -1324,11 +1498,11 @@ def inspect_attachment(ex, node, state):
                 if len(data) % 2 and raw.startswith((b'\xff\xfe', b'\xfe\xff')):
                     ex.partial('The UTF-16 text has a truncated code unit', 'UTF-16 byte order mark and odd file size')
             else:
-                if kind in ('unknown', 'text') and ext in ({'.lnk', '.iso', '.udf', '.one'} | set(SCRIPT_FORMATS) |
+                if kind in ('unknown', 'text') and ext in ({'.lnk', '.iso', '.udf', '.one', '.png', '.gif', '.jpg', '.jpeg'} | set(SCRIPT_FORMATS) |
                         ex.legacy['HTML_EXT'] | set().union(*(
                         ex.legacy['EXT_FAMILY'][k] for k in ('pe', 'pdf', 'ole', 'zip')))):
                     ex.partial('The declared file type could not be confirmed from its structure', ex.quote(ext))
-                if kind not in ('eml', 'rtf'):
+                if kind not in ('eml', 'rtf', 'image'):
                     inspect_printable(ex, raw, text)
             if len(raw) < len(data) and kind not in ('eml', 'rtf'):
                 ex.partial('Attachment text scan limit reached', f'{len(raw)} of {len(data)} bytes')

@@ -474,7 +474,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         $bExplain.PerformClick()
         $quoted = [string]$explainSelector.SelectedItem.Node.explain.identity.name
         if ($quoted.Contains([char]0x202E) -or -not $quoted.Contains('\u202e')) { throw 'Bidi formatting was lost' }
-        if (-not $quoted.Contains('hxxps://files[.]invalid')) { throw 'Defanging was lost' }
+        if (-not $quoted.Contains('https://files.invalid')) { throw 'Filename punctuation changed' }
         if ($quoted.Length -gt 120 -or -not $quoted.EndsWith(([string][char]0x2026 + '"'))) { throw 'Filename cap was lost' }
         if (-not $explainText.Text.Contains($quoted)) { throw 'Panel did not display the formatted filename' }
         $bExplainClose.PerformClick()

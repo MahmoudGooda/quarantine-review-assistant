@@ -48,7 +48,7 @@ def test_cli_has_a_bounded_explanation_for_every_attachment(tmp_path):
     assert identity['detected_type'] == 'Unknown binary'
     assert identity['mismatch'] is None
     assert '\\u202e' in identity['name'] and '\u202e' not in identity['name']
-    assert 'hxxps://example[.]invalid' in identity['name']
+    assert 'https://example.invalid' in identity['name']
     assert identity['name'].startswith('"') and identity['name'].endswith('…"')
     assert len(identity['name']) <= 120
     assert explain['coverage']['status'] == 'Not parsed'
@@ -116,7 +116,7 @@ def test_binary_parser_indicators_through_isolated_cli(tmp_path, name, expected)
         assert any('Macro source code is not decompressed' in row['sentence'] for row in explain['limitations'])
     if name == 'template.docm':
         assert explain['coverage']['status'] == 'Partially parsed'
-        assert by_id['OOXML_DOCTYPE']['part'] == '"word/settings[.]xml"'
+        assert by_id['OOXML_DOCTYPE']['part'] == '"word/settings.xml"'
 
 
 @pytest.mark.parametrize(('name', 'original'), explain_binary_fixtures(), ids=lambda value: value if isinstance(value, str) else None)
@@ -148,7 +148,7 @@ def test_lnk_notice_and_panel_text_are_in_the_saved_report(tmp_path):
         block = node['explain']['text']
         assert saved.count(block) == 1
         assert node['explain']['identity']['name'] in block
-        assert '\nLimitations\n' in block
+        assert '\nWhat QRA could not check\n' in block
     assert '[High] LNK_ENCODED_COMMAND' in report['messages'][0]['children'][0]['explain']['text']
     assert RENDERER_EVIDENCE in saved
 
@@ -200,7 +200,7 @@ def test_script_indicators_and_explain_only_zip_children(tmp_path):
     assert next(node for node in nodes if node['name'] == 'wrapper.html')['children'] == []
     blob, = wrapper['children']
     inner, = blob['explain']['children']
-    assert 'nested[.]txt' in inner['explain']['identity']['name']
+    assert 'nested.txt' in inner['explain']['identity']['name']
     assert 'hxxps://nested[.]example/review' in inner['explain']['text']
     assert 'hxxps://nested[.]example/review' in process.stdout
     assert 'hxxps://nested[.]example/review' not in [url['defanged'] for url in report['urls']]
@@ -225,8 +225,8 @@ def test_decoded_payload_obeys_the_legacy_depth_and_budget(tmp_path):
 
 
 @pytest.mark.parametrize(('name', 'data', 'indicator', 'child_fragment'), [
-    ('plain.iso', explain_iso(), 'ISO_FILE_ENTRY', 'REVIEW[.]LNK'),
-    ('joliet.iso', explain_iso(joliet=True), 'ISO_JOLIET', 'Review Synthétique[.]lnk'),
+    ('plain.iso', explain_iso(), 'ISO_FILE_ENTRY', 'REVIEW.LNK'),
+    ('joliet.iso', explain_iso(joliet=True), 'ISO_JOLIET', 'Review Synthétique.lnk'),
     ('notebook.one', explain_onenote(), 'ONENOTE_EMBEDDED_FILE', 'OneNote embedded file 1'),
 ])
 def test_disc_and_notebook_pass_embedded_files_to_shortcut_reader(tmp_path, name, data, indicator, child_fragment):
@@ -283,7 +283,7 @@ def test_disc_child_email_uses_the_mime_attachment_walk(tmp_path):
     disc, = report['messages'][0]['children']
     message, = disc['explain']['children']
     inner, = message['explain']['children']
-    assert '"ATTACHED[.]EML" > "inner[.]txt"' in inner['explain']['coverage']['where']
+    assert '"ATTACHED.EML" > "inner.txt"' in inner['explain']['coverage']['where']
     assert 'hxxps://inside[.]example/review' in inner['explain']['text']
     assert report['urls'] == []
 

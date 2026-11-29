@@ -4,7 +4,7 @@ In **Findings**, select an attachment and press **Explain this attachment**, Ent
 
 **Copy (Sandbox only)** copies the displayed text inside the Sandbox. **Ctrl+S** writes the same text in the saved report. If you enabled report export in the launcher, the files also go to the host's `Reports` folder. The recommendation stays in **Decision**. When Explain finds an additional High observation, the Decision tab and saved report say how many the recommendation does not use and the tab can open the first one.
 
-Sample text is quoted and clipped. Control and direction characters are shown as escapes. Addresses are defanged, for example `hxxps://files[.]example/review`. A location follows the Findings path format, such as `Message 1 > "archive[.]zip" > "file[.]lnk"`, and can name an internal part, file offset, decoded stream, or text character position. Filename and suffix are sample data. A hash appears only when QRA had the bytes to compute it.
+Sample text is quoted and clipped. Control and direction characters are shown as escapes. Addresses are defanged, for example `hxxps://files[.]example/review`. A location follows the Findings path format, such as `Message 1 > "archive.zip" > "file.lnk"`, and can name an internal part, file offset, decoded stream, or text character position. Filename and suffix are sample data. A hash appears only when QRA had the bytes to compute it.
 
 ## How to read coverage
 
@@ -20,6 +20,7 @@ The four severity words use the same order as Findings, from **High** through **
 
 | Format | What QRA reads | Limits |
 |---|---|---|
+| PNG, JPEG, GIF | Chunk, segment or block boundaries and bytes following the image end. PNG dimensions and bounded text metadata | QRA does not decode pixel content. Trailing bytes are inspected as a child within the shared limits. |
 | Windows PE | DOS and PE signatures, machine, subsystem, section table and bounded entropy, import table, CLR entry, trailing data, Authenticode entry and claimed timestamp | Import names describe capabilities. QRA does not decompile code or establish signature validity. The timestamp comes from the file header and can be changed. |
 | Shell Link | Header and CLSID, supported LinkInfo paths and StringData fields for target, arguments, working directory and icon | QRA does not resolve a Windows target ID list, follow shortcuts or run targets. Target paths can be incomplete. |
 | ZIP, OOXML, JAR, APPX/MSIX | ZIP structure and subtype markers. Office XML and relationship parts, VBA and embedded-object names, DDE and external references | Subtypes are based on package members. Document type declarations block XML parsing of that part. Binary Office components and encrypted parts without a password can leave gaps. |
@@ -153,6 +154,8 @@ Each row describes the evidence needed to emit the indicator. A severity range m
 | `SCRIPT_ENCODED_COMMAND` | High | The text contains launcher and encoded-option markers in the same bounded window. The observation records each marker's character offset. |
 | `EMBEDDED_BLOB` | Medium | The attachment contains a long encoded block. Requires the encoded character pattern and its length. The new scan also records entropy. |
 | `BASE64_PAYLOAD_TYPE` | Medium or Info | A decoded block starts with a recognized signature. Requires bounded base64 decoding and the child signature. Executable or script types use Medium. |
+| `IMAGE_TRAILING_DATA` | Medium | Bytes follow the structural end of the image. Evidence includes the offset, length and leading bytes. |
+| `PNG_DIMENSIONS` | Info | Width and height from the PNG image header. |
 | `PRINTABLE_STRING` | Info | The inspected bytes contain readable text. Requires a bounded printable run. |
 | `ATTACHMENT_URL` | Info | The inspected text contains a URL. Requires the URL pattern. |
 | `ATTACHMENT_DOMAIN` | Info | The inspected text contains a domain-like name. Requires the domain pattern. |
