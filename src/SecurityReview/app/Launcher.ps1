@@ -582,7 +582,7 @@ function ConvertTo-ReadinessResult($result) {
 }
 # Which display path the kit chose (painted controls or plain WinForms). Runs on the UI thread, not in the runspace.
 function Get-DisplayCheck([bool]$native = $script:UiNative, [string]$reason = $script:QraDisplayReason) {
-    if ($native) { return (New-Check 'display' 'Display: enhanced' 'INFO' 'Enhanced (painted controls)') }
+    if ($native) { return }
     return (New-Check 'display' 'Display: basic' 'INFO' "Basic ($reason)")
 }
 

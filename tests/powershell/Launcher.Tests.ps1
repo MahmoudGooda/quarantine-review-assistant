@@ -144,10 +144,10 @@ Describe 'Launcher: Python download in a runspace' {
 }
 
 Describe 'Launcher: display row and config watcher' {
-    It 'display row names the display mode' {
+    It 'shows a display diagnostic only when the basic renderer is active' {
         Import-LauncherFunction 'Get-DisplayCheck', 'New-Check'
         $on = Get-DisplayCheck $true ''
-        $on.Id | Should -Be 'display'; $on.Name | Should -Be 'Display: enhanced'; $on.Detail | Should -Be 'Enhanced (painted controls)'
+        $on | Should -BeNullOrEmpty
         $off = Get-DisplayCheck $false 'language mode ConstrainedLanguage'
         $off.Name | Should -Be 'Display: basic'; $off.Detail | Should -Be 'Basic (language mode ConstrainedLanguage)'
         $off.Status | Should -Be 'INFO'
