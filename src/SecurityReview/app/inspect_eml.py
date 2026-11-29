@@ -2442,7 +2442,10 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
             chk('wanted', 'The recipient actually wants this newsletter / marketing mail.')
         else:
             chk('expected', 'The recipient was expecting this message (ask them).')
-            chk('known', 'The sender is a known contact or an existing business relationship.')
+            if auth_pattern:
+                chk('system', 'The sending system and this specific message were confirmed through an independently known channel.')
+            else:
+                chk('known', 'The sender is a known contact or an existing business relationship.')
             if sender['status'] != 'green' or outcome == 'VERIFY' or sigs.get('payment') or has('BEC_PAYMENT', 'FREEMAIL_ROLE'):
                 chk('callback', 'You confirmed it with the sender using contact details you ALREADY had (not from this email).')
             if rep.urls:
@@ -2483,23 +2486,48 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
             ms_note = 'Microsoft and this review AGREE: malicious.'
         elif cat in MS_SPAM | MS_BULK and independent == 'red':
             ms_note = 'This review found MORE than Microsoft did (Microsoft: spam/bulk, review: threat). Treat as malicious.'
-    eop = (top.get('eop') or {}) if top else {}
-    infra = ''
-    ptr = (eop.get('PTR') or '').strip().lower()
-    if ptr and ptr not in ('infonorecords', 'infodomainnonexistent', 'infonxdomain'):
-        infra = registrable(ptr)
-    elif re.fullmatch(r'\d+\.\d+\.\d+\.\d+', eop.get('CIP', '') or ''):
-        infra = '.'.join(eop['CIP'].split('.')[:3]) + '.0/24'
-    spoof_pair = f"{top.get('from_domain', '')}, {infra}" if (top and infra and auth_only and outcome == 'VERIFY') else ''
     o = OUTCOMES[outcome]
-    return {'outcome': outcome, 'auth_only': bool(auth_only and outcome == 'VERIFY'), 'spoof_pair': spoof_pair, 'title': o['title'], 'color': o['color'], 'summary': o['summary'], 'confidence': confidence,
+    verify_auth = outcome == 'VERIFY' and (auth_pattern or auth_only)
+    extra = {}
+    summary = o['summary']
+    steps = DEFENDER_STEPS
+    if verify_auth:
+        steps = {key: value for key, value in steps.items() if key != 'RELEASE_SPOOF'}
+        steps['RELEASE'] = ['Release this confirmed message only.']
+        extra['possible_cause'] = {
+            'external': 'The sender’s service may be missing valid SPF or DKIM alignment. Confirm this message with the sender using contact details you already have. Ask their mail administrator to fix authentication. Messages sent through the same misconfigured service can continue to be quarantined until it is fixed.',
+            'internal': 'A scanner, fax service, or CRM may be sending for your domain without correctly aligned SPF or DKIM. Contact its owner through your internal directory. Have them confirm this specific message and correct the service’s authentication.',
+            'unknown': 'Check the organization’s accepted sending domains. Then confirm this message with the sender or service owner through contact details you already have.',
+        }[ownership]
+    if auth_pattern:
+        ending = {'external': 'Do not release until the sending system and this message are confirmed through contact details you already have.',
+                  'internal': 'Do not release until the service owner confirms both the sending system and this message through a known internal channel.',
+                  'unknown': 'Do not release until the sending system and this message are independently confirmed.'}[ownership]
+        if doc_lure:
+            start = {'external': 'The external sender failed authentication and the message contains a document lure. No inspected link, form, or attachment supplied independent evidence of credential theft.',
+                     'internal': 'The From domain belongs to your organization and failed authentication. The message contains a document lure.',
+                     'unknown': 'The sender failed authentication and the message contains a document lure. Organization ownership could not be confirmed.'}[ownership]
+            summary = linkq['answer'] + ' ' + trickq['answer']
+        else:
+            start = 'Sender authentication failed. The inspected content supplied no independent attack evidence.'
+            summary = ending
+        why = start + ' ' + ending
+    elif outcome == 'DELETE':
+        if body_form and deceptive and au.get('dmarc') == 'pass':
+            why = 'The message contains a password form and a deceptive link. Sender authentication passed. Delete the message and investigate the destination.'
+        elif body_form and has('INTERNAL_SPOOF'):
+            why = 'The message contains a password form and failed authentication for an organization domain. Delete the message and investigate the form destination.'
+        elif doc_lure and worst(('LOOKALIKE_LINK',)) and has('INTERNAL_SPOOF'):
+            why = 'The document lure directs the recipient to a domain that imitates an organization domain. The claimed internal sender also failed authentication. Delete the message and investigate the lookalike destination.'
+    return {'outcome': outcome, 'auth_only': bool(verify_auth), 'spoof_pair': '', 'title': o['title'], 'color': o['color'], 'summary': summary, 'confidence': confidence, **extra,
             'why': why, 'message_type': mtype, 'microsoft_note': ms_note, 'scorecard': scorecard, 'checks': checks,
-            'if_all_yes': ('Release, submit as a false positive and allow only the spoofed-sender pair.' if (auth_only and outcome == 'VERIFY') else
+            'if_all_yes': ('Release this confirmed message only.' if verify_auth else
                            'Release - and submit to Microsoft as a false positive.') if outcome in ('VERIFY', 'RELEASE') else
                           ('Release to that user.' if outcome == 'BULK' else ''),
-            'if_any_no': 'Do not release. Delete and block (see steps).' if outcome in ('VERIFY', 'RELEASE') else
+            'if_any_no': 'Keep this message quarantined until verification is complete.' if verify_auth else
+                         'Do not release. Delete and block (see steps).' if outcome in ('VERIFY', 'RELEASE') else
                          ('Leave it in quarantine or delete it.' if outcome == 'BULK' else ''),
-            'steps': DEFENDER_STEPS, 'iocs': iocs,
+            'steps': steps, 'iocs': iocs,
             'disclaimer': 'Confidence reflects how strongly the offline evidence and Microsoft\'s verdict agree. No static review is 100% - your checks close the gap.'}
 
 
@@ -2637,6 +2665,9 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
     result['unlocked'] = ctx.get('unlocked', [])
     result['assessment'] = assess(rep)
     result['decision'] = build_decision(result, rep, (config or {}).get('trusted_partner_domains', []))
+    decision = result['decision']
+    if decision.get('auth_only') and decision['message_type'].startswith(('Unauthenticated', 'Spoofed internal')):
+        result['assessment'].update(level='SUSPICIOUS', headline=decision['summary'], advice=decision['why'])
     # Redaction reconstructs the legacy tree. Capture the corresponding nodes before it runs.
     original_nodes = list(attachment_explain.nodes(result))
     redact_report_passwords(result, ctx['report_passwords'])
@@ -2669,6 +2700,8 @@ def render_text(r: dict) -> str:
         w(f"  Confidence: {d.get('confidence', '')}  |  Type: {d.get('message_type', '')}")
         w(f"  {d.get('summary', '')}")
         w(f"  Why: {d.get('why', '')}")
+        if d.get('possible_cause'):
+            w(f"  Possible cause: {d['possible_cause']}")
         if d.get('microsoft_note'):
             w(f"  Microsoft: {d['microsoft_note']}")
         w('#' * 78)

@@ -8,7 +8,7 @@
     "title": "KEEP QUARANTINED - VERIFY FIRST",
     "confidence": "Medium",
     "auth_only": true,
-    "spoof_pair": "sender.example, hosting.example"
+    "spoof_pair": ""
   },
   "findings": [
     {

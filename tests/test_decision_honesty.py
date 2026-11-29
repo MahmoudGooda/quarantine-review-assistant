@@ -70,10 +70,18 @@ def test_ownership(review, case, domains, internal, unknown):
     ('e', ['office.example'], 'DELETE', 'High', 'Credential phishing (password form and deceptive link)'),
 ])
 def test_decisions(review, case, domains, outcome, confidence, category):
-    d = review(case, domains)['decision']
+    report = review(case, domains)
+    d = report['decision']
     assert (d['outcome'], d['confidence'], d['message_type']) == (outcome, confidence, category)
     if case in ('0', 'a'):
         card = {row['id']: row for row in d['scorecard']}
         assert card['links']['status'] == 'green'
         assert card['links']['answer'] == 'No inspected link was rated risky.'
         assert card['ask']['answer'] == 'Document-sharing wording accompanies a body link.'
+        assert report['assessment']['headline'] == d['summary'] == card['links']['answer'] + ' ' + card['ask']['answer']
+    if outcome == 'VERIFY':
+        assert d['auth_only'] and not d['spoof_pair']
+        assert 'RELEASE_SPOOF' not in d['steps']
+        assert d['if_all_yes'] == 'Release this confirmed message only.'
+        text = analyzer.render_text(report)
+        assert d['why'] in text and d['possible_cause'] in text

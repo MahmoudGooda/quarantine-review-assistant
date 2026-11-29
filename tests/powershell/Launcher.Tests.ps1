@@ -42,6 +42,15 @@ AfterAll {
 }
 
 Describe 'Launcher: non-blocking readiness' {
+    It 'warns when domain ownership is unconfigured or only the template is present' {
+        Import-LauncherFunction 'New-Check', 'Get-OrgConfigCheck'
+        $ConfigFile = Join-Path $TestDrive 'domain-settings.json'
+        (Get-OrgConfigCheck).Status | Should -Be 'WARN'
+        '{"org_domains":["example.com"]}' | Set-Content -LiteralPath $ConfigFile
+        (Get-OrgConfigCheck).Name | Should -Be 'Organization domains not configured'
+        '{"org_domains":["office.example"]}' | Set-Content -LiteralPath $ConfigFile
+        (Get-OrgConfigCheck).Status | Should -Be 'OK'
+    }
     It 'readiness checks run in a runspace' {
         Import-LauncherFunction 'Get-ReadinessVariables'
         $fns = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess')
@@ -676,11 +685,11 @@ Describe 'Launcher: several packages in Incoming' {
             $lines | Should -Contain 'x.example'
             $lines | Should -Contain 'aaaa'
         }
-        It 'a release decision with a spoof pair contributes only that pair' {
+        It 'a legacy release decision contributes no allow pair or block targets' {
             $rel = [pscustomobject]@{ final_decision = 'Release'; recorded_local = '2026-11-25 11:10'; spoof_pair = 'spoofed@x.example, sender.example'; iocs = [pscustomobject]@{ sender = 'never@x.example' } }
             $text = Get-CombinedBlockListText @($script:RecA, $rel)
-            $text | Should -Match 'SPOOF ALLOW PAIR'
-            $text | Should -Match 'spoofed@x.example, sender.example'
+            $text | Should -Not -Match 'SPOOF ALLOW PAIR'
+            $text | Should -Not -Match 'spoofed@x.example, sender.example'
             $text | Should -Not -Match 'never@x.example'
             $text | Should -Match 'b@y.example'
         }

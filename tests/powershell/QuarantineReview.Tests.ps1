@@ -1,4 +1,4 @@
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Pester 5. Sandbox review window (src/SecurityReview/app/QuarantineReview.ps1). The script runs UI code at top level,
 # so it is never dot-sourced here: only its function definitions are extracted with the parser and defined.
 
@@ -398,6 +398,17 @@ Describe 'Review window: decision publication' {
         Update-DecisionOutcome
         $decSteps.Text | Should -Match 'Verify sender'
         $decChoice.SelectedIndex | Should -Be 4
+    }
+    It 'requires independent confirmation before recording an authentication-only release' {
+        $script:Result.decision.auth_only = $true
+        $script:Result.decision.checks = @(@{ id = 'system' })
+        $decChoice.SelectedItem = 'Release this confirmed message only'
+        $decCheckResult = @{}
+        Save-DecisionRecord
+        @(Get-Records $Work).Count | Should -Be 0
+        $script:CheckRows = @(@{ Id = 'system'; Yes = @{ Checked = $true }; No = @{ Checked = $false } })
+        Save-DecisionRecord
+        @(Get-Records $Work).Count | Should -Be 1
     }
 }
 

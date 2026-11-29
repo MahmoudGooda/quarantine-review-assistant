@@ -106,6 +106,13 @@ official Python embeddable package from python.org, once, checked against a pinn
 
 ![Explain this attachment with a synthetic shortcut](docs/screenshots/explain.png)
 
+### Configure organization domains
+
+In launcher step 1, choose **Edit** on the organization settings row. Set `org_domains` in
+`config/organization.json` to a JSON array such as `["office.example", "mail.office.example", "alias.example"]`.
+List every accepted sending domain, alias and subdomain explicitly. The Sandbox compares the visible
+From mailbox domain with this list offline. Missing settings or the unchanged template leave ownership unknown.
+
 ## Release-request intake (optional)
 
 Instead of downloading each message by hand in the Defender portal, the launcher can list the quarantined messages that have a

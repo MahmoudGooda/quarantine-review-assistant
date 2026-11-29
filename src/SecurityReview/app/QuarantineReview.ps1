@@ -939,11 +939,11 @@ function Update-DecisionOutcome {
         $eff = 'RERUN'
     } elseif ($total -gt 0) {
         if ($no -gt 0) {
-            $eff = if ($d.outcome -eq 'BULK') { 'DISCARD' } else { 'DELETE' }
+            $eff = if ($d.outcome -eq 'BULK') { 'DISCARD' } elseif ($d.auth_only) { 'VERIFY' } else { 'DELETE' }
             $decCheckResult.Text = "$($Sym.BAD)  A check failed: " + [string]$d.if_any_no
             $decCheckResult.ForeColor = $DecColors.red.Text
         } elseif ($answered -eq $total) {
-            $eff = if ($d.outcome -eq 'BULK') { 'BULK' } elseif ($d.auth_only) { 'RELEASE_SPOOF' } else { 'RELEASE' }
+            $eff = if ($d.outcome -eq 'BULK') { 'BULK' } else { 'RELEASE' }
             $decCheckResult.Text = "$($Sym.OK)  All confirmed: " + [string]$d.if_all_yes
             $decCheckResult.ForeColor = $DecColors.green.Text
         } else {
@@ -957,7 +957,7 @@ function Update-DecisionOutcome {
     $n = 0
     $decSteps.Text = (($steps | ForEach-Object { $n++; "$n.  $_" }) -join "`r`n`r`n")
     Fit-StepsBox
-    $map = @{ DELETE = 0; RELEASE = 1; RELEASE_SPOOF = 1; BULK = 2; DISCARD = 3; VERIFY = 4; RERUN = 4 }
+    $map = @{ DELETE = 0; RELEASE = 1; BULK = 2; DISCARD = 3; VERIFY = 4; RERUN = 4 }
     if ($map.ContainsKey($eff)) { $decChoice.SelectedIndex = $map[$eff] }
 }
 
@@ -979,14 +979,19 @@ function Show-Decision($r) {
     $script:CheckRows = @()
     $decRecordPanel.Visible = [bool]$d
     if (-not $d) { $decPanel.ResumeLayout(); return }
+    $decChoice.Items[1] = if ($d.auth_only) { 'Release this confirmed message only' } else { 'Release (false positive, submitted to Microsoft)' }
     $decNote.Text = ''
     Set-RecordEmphasis (-not $script:FirstNewHigh -and -not $incomplete)
     Fit-RecordPanel
     New-Section 'Why QRA recommends this'
     Add-ReadingLine $decPanel $d.why 11
+    if ($d.possible_cause) {
+        New-Section 'Possible cause'
+        Add-ReadingLine $decPanel $d.possible_cause 11
+    }
     if ($d.microsoft_note) { Add-ReadingLine $decPanel $d.microsoft_note }
     foreach ($reason in $d.scorecard) {
-        if ($reason.status -notin 'red','amber') { continue }
+        if ($reason.status -notin 'red','amber' -and -not ($d.auth_only -and $reason.id -eq 'links')) { continue }
         $subjects = @{sender='Sender identity';files='Attachments';links='URLS';ask='Message content';microsoft='Microsoft verdict'}
         if ($subjects.ContainsKey([string]$reason.id)) { Add-ReadingLine $decPanel $subjects[[string]$reason.id] 10 'Bold' }
         Add-ReadingLine $decPanel ($reason.answer -replace 'Links tab','URLS tab') 10
@@ -1122,15 +1127,6 @@ function Show-Decision($r) {
         [void]$decPanel.Controls.Add((New-WrapLabel ($(if ($EnvStatus.Export) { 'Recording the decision also saves this list to the Reports folder on the host, ready to copy from the launcher.' } else { 'Enable report export in the launcher to save this list on the host.' })) 9 'Regular' $C.TextMuted))
     }
 
-    # --- spoof allow pair (authentication-only false positives)
-    if (-not $incomplete -and $d.spoof_pair) {
-        New-Section 'Spoof allow pair (use only after the sender is confirmed)'
-        $sp = New-Object System.Windows.Forms.TextBox
-        $sp.ReadOnly = $true; $sp.Font = New-Font 10 'Regular' 'Mono'; $sp.BackColor = $C.Card; $sp.Text = [string]$d.spoof_pair; Set-Access $sp 'Spoof allow pair'
-        [void]$decPanel.Controls.Add($sp)
-        [void]$decPanel.Controls.Add((New-WrapLabel 'Tenant Allow/Block List > Spoofed senders > Add > Allow, External. Allows only this sender from this sending infrastructure.' 9 'Regular' $C.TextMuted))
-    }
-
     [void]$decPanel.Controls.Add((New-WrapLabel ([string]$d.disclaimer) 8.5 'Italic' $C.TextMuted))
     $decPanel.ResumeLayout()
     Set-DecWidths
@@ -1223,6 +1219,12 @@ function Save-DecisionRecord {
     $m = @($r.messages | Where-Object { $_ }) | Select-Object -First 1
     $answers = [ordered]@{}
     foreach ($row in $script:CheckRows) { $answers[$row.Id] = if ($row.Yes.Checked) { 'yes' } elseif ($row.No.Checked) { 'no' } else { 'unanswered' } }
+    if ($d.auth_only -and [string]$decChoice.SelectedItem -like 'Release*') {
+        if (-not $d.checks -or @($d.checks | Where-Object { $answers[$_.id] -ne 'yes' }).Count) {
+            $decCheckResult.Text = 'Confirm every verification check before recording release.'
+            return
+        }
+    }
     $record = [ordered]@{
         record_complete  = $true
         reviewer         = $decReviewer.Text
