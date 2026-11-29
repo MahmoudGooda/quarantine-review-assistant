@@ -1805,9 +1805,8 @@ function Get-ReviewedDecisionsText($reviewed, $incomingNames) {
     return ($L -join "`r`n")
 }
 function Test-DecisionHasIocs($d) {
-    if ([string]$d.final_decision -like 'Release*') { return $false }
-    $io = $d.iocs
-    return [bool]($io.sender -or $io.sender_domain -or $io.domains -or $io.urls -or $io.sha256)
+    if ($d.final_decision -notin 'Delete and block','Delete') { return $false }
+    return [bool](Get-QraBlockTargetSet $d.iocs $ConfigFile)
 }
 # Pure: the tone of a recorded decision ('Danger' | 'Success' | 'Warning' | 'Info'). Keep/verify wins over release, release over delete/block.
 function Get-DecisionTone($finalDecision) {
@@ -2025,8 +2024,9 @@ function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $display
     } catch { $null = $_ } finally { foreach ($s in $streams) { $s.Dispose() } } # hash/read failure falls back to no block list
 }
 function Get-BlockListText($d) {
-    if ([string]$d.final_decision -like 'Release*') { return '' }
-    $io = $d.iocs
+    if ($d.final_decision -notin 'Delete and block','Delete') { return '' }
+    $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
+    if (-not $io) { return '' }
     $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
     $L = @("# Block list from Quarantine Review Assistant - $($d.recorded_local) - decision: $($d.final_decision)",
            '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
@@ -2041,7 +2041,7 @@ function Get-BlockListText($d) {
 # One block list for several decisions: the union of their IOCs (senders, domains and hashes lower-cased), each value once, every section sorted. One record gives
 # exactly Get-BlockListText.
 function Get-CombinedBlockListText($records) {
-    $recs = @($records | Where-Object { $_ -and [string]$_.final_decision -notlike 'Release*' })
+    $recs = @($records | Where-Object { $_.final_decision -in 'Delete and block','Delete' })
     if (-not $recs.Count) { return '' }
     if ($recs.Count -eq 1) { return (Get-BlockListText $recs[0]) }
     $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
@@ -2050,7 +2050,8 @@ function Get-CombinedBlockListText($records) {
     $sdoms = & $newSet ([StringComparer]::OrdinalIgnoreCase); $doms = & $newSet ([StringComparer]::OrdinalIgnoreCase)
     $urls = & $newSet ([StringComparer]::Ordinal); $shas = & $newSet ([StringComparer]::OrdinalIgnoreCase)
     foreach ($d in $recs) {
-        $io = $d.iocs
+        $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
+        if (-not $io) { continue }
         if ($io.sender) { [void]$senders.Add(([string]$io.sender).ToLowerInvariant()) }
         if ($io.sender_domain) { [void]$sdoms.Add(([string]$io.sender_domain).ToLowerInvariant()) }
         foreach ($x in @($io.domains | Where-Object { $_ })) { [void]$doms.Add(([string]$x).ToLowerInvariant()) }
@@ -2058,6 +2059,7 @@ function Get-CombinedBlockListText($records) {
         foreach ($x in @($io.sha256 | Where-Object { $_ })) { [void]$shas.Add(([string]$x).Split(' ')[0].ToLowerInvariant()) }
     }
     $newest = ($recs | ForEach-Object { [string]$_.recorded_local } | Sort-Object | Select-Object -Last 1)
+    if (-not ($senders.Count -or $sdoms.Count -or $doms.Count -or $urls.Count -or $shas.Count)) { return '' }
     $L = @("# Block list from Quarantine Review Assistant - $($recs.Count) decisions, newest recorded $newest",
            '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
     if ($senders.Count) { $L += '# Sender'; $L += @($senders); $L += '' }

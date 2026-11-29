@@ -671,6 +671,21 @@ Describe 'Launcher: several packages in Incoming' {
         It 'one record gives exactly the single block list' {
             Get-CombinedBlockListText @($script:RecA) | Should -BeExactly (Get-BlockListText $script:RecA)
         }
+        It 'filters protected destinations from single and combined legacy delete records' {
+            $ConfigFile = Join-Path $TestDrive 'protected.json'
+            '{"org_domains":["office.example"]}' | Set-Content -LiteralPath $ConfigFile
+            $protected = @{final_decision='Delete and block'; iocs=@{sender='user@sub.office.example';sender_domain='office.example';urls=@('hxxps://login[.]office[.]example/path');domains=@('sub.office.example')}}
+            Get-BlockListText $protected | Should -BeNullOrEmpty
+            $text = Get-CombinedBlockListText @($script:RecA,$protected)
+            $text | Should -Not -Match 'office'
+            $text | Should -Match 'b@y.example'
+        }
+        It 'disables copying and emits no list for a recorded Keep even with legacy sender IOCs' {
+            Import-LauncherFunction 'Test-DecisionHasIocs', 'Get-CopyBlockState'
+            $keep = @{final_decision='Keep quarantined (pending verification)'; iocs=@{sender='dispatch@vendor.invalid'}}
+            (Get-CopyBlockState (Test-DecisionHasIocs $keep) $true $true).Enabled | Should -BeFalse
+            Get-BlockListText $keep | Should -BeNullOrEmpty
+        }
         It 'is the union of both, each value once, sorted, whatever the record order' {
             $one = Get-CombinedBlockListText @($script:RecA, $script:RecB)
             $two = Get-CombinedBlockListText @($script:RecB, $script:RecA)

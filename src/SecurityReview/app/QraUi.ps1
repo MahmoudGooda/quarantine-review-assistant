@@ -1931,3 +1931,40 @@ function Stop-QraWork($work) {
     } catch { $null = $_ } # stop wait best-effort before disposing runspace
     Remove-QraWorkRunspace $work
 }
+function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath) {
+    if (-not $Iocs) { return }
+    $domains = @()
+    try {
+        if ($ConfigPath -and (Test-Path -LiteralPath $ConfigPath -ErrorAction Stop)) {
+            $settings = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $domains = @($settings.org_domains | Where-Object { $_ -is [string] } |
+                ForEach-Object { $_.Trim().TrimEnd('.').ToLowerInvariant() } | Where-Object { $_ -and $_ -ne 'example.com' })
+        }
+    } catch { return } # An unreadable protection list cannot authorize block targets.
+    $permitted = {
+        param([string]$DomainName, [bool]$WholeDomain)
+        $name = $DomainName.Trim().TrimEnd('.').ToLowerInvariant()
+        if (-not $name -or $name.Contains('[redacted]')) { return $false }
+        foreach ($domain in $domains) {
+            if ($name -eq $domain -or $name.EndsWith('.' + $domain) -or ($WholeDomain -and $domain.EndsWith('.' + $name))) { return $false }
+        }
+        return $true
+    }
+    $senderAddress = [string]$Iocs.sender
+    $senderHost = ($senderAddress -split '@')[-1]
+    if (-not $senderAddress.Contains('@') -or $senderAddress.Contains('[redacted]') -or -not (& $permitted $senderHost $false)) { $senderAddress = '' }
+    $senderDomain = [string]$Iocs.sender_domain
+    if (-not (& $permitted $senderDomain $true)) { $senderDomain = '' }
+    $linkDomains = @($Iocs.domains | Where-Object { $_ -and (& $permitted $_ $true) })
+    $urls = @(foreach ($url in $Iocs.urls) {
+        if (-not $url) { continue }
+        $uri = $null
+        $live = ([string]$url -replace '^hxxp','http' -replace '^fxp','ftp' -replace '\[\.\]','.')
+        if ([Uri]::TryCreate($live, [UriKind]::Absolute, [ref]$uri) -and $uri.Host -and (& $permitted $uri.IdnHost $false)) { $url }
+    })
+    $hashes = @($Iocs.sha256 | Where-Object { $_ })
+    if ($senderAddress -or $senderDomain -or $linkDomains.Count -or $urls.Count -or $hashes.Count) {
+        [pscustomobject]@{ sender=$senderAddress; sender_domain=$senderDomain; domains=$linkDomains; urls=$urls; sha256=$hashes
+            origin_ip=$Iocs.origin_ip; not_blocked=@($Iocs.not_blocked | Where-Object { $_ -and (& $permitted $_ $false) }) }
+    }
+}

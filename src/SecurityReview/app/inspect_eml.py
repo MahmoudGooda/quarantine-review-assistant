@@ -709,6 +709,10 @@ class _LinkParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.links = []           # (url, tag, attr, anchor_text)
         self.forms = []           # action urls
+        self.form_actions = {}
+        self.password_form_ids = set()
+        self.password_actions = set()
+        self.current_action = ''
         self.password_inputs = 0
         self.meta_refresh = []
         self.scripts = 0
@@ -727,11 +731,18 @@ class _LinkParser(HTMLParser):
         elif tag in ('area', 'link') and a.get('href'):
             self.links.append((a['href'], tag, 'href', ''))
         elif tag == 'form':
-            self.forms.append(a.get('action', ''))
+            self.current_action = a.get('action', '')
+            self.forms.append(self.current_action)
+            if a.get('id'):
+                self.form_actions.setdefault(a['id'], self.current_action)
             if a.get('action'):
                 self.links.append((a['action'], 'form', 'action', ''))
         elif tag == 'input' and a.get('type', '').lower() == 'password':
             self.password_inputs += 1
+            if 'form' in a:
+                self.password_form_ids.add(a['form'])
+            elif self.current_action:
+                self.password_actions.add(self.current_action)
         elif tag == 'meta' and a.get('http-equiv', '').lower() == 'refresh':
             content = a.get('content', '')
             m = re.search(r'url\s*=\s*[\'"]?([^\'";]+)', content, re.I)
@@ -758,6 +769,8 @@ class _LinkParser(HTMLParser):
             self.hidden_text += 1
 
     def handle_endtag(self, tag):
+        if tag == 'form':
+            self.current_action = ''
         if tag == 'a' and self._a_stack:
             href, txt = self._a_stack.pop()
             if href:
@@ -926,6 +939,10 @@ def analyze_html(rep: Report, node: dict, data: bytes, where: str, ctx: dict, is
     src = 'attachment: ' + node['name'] if is_attachment else ('message body' if ' > ' not in where else f'body of {where}')
     for url, tag, attr, anchor in p.links:
         add_url(rep, url, src + ('' if tag == 'a' else f' ({tag} {attr})'), anchor, ctx)
+    for action in p.password_actions | {p.form_actions.get(i, '') for i in p.password_form_ids}:
+        entry = rep.urls.get(_norm_url(action))
+        if entry and entry['host']:
+            entry['block_evidence'] = 'CRED_FORM'
     extract_urls_from_text(rep, '\n'.join(p.text), src, ctx)
     if is_attachment:
         # Legit business mail rarely carries HTML/SVG attachments.
@@ -2071,6 +2088,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
             for od in org_domains:
                 a, b = registrable(host).split('.')[0], registrable(od).split('.')[0]
                 if len(b) >= 4 and 0 < levenshtein(a, b) <= 2:
+                    u['block_evidence'] = 'LOOKALIKE_LINK'
                     rep.add('high', 'LOOKALIKE_LINK', 'Link to a domain that imitates yours (typo-squat)', f'{u["defanged"]} vs {od}', where)
                     break
                 if len(b) >= 4 and b in a and a != b:
@@ -2190,10 +2208,15 @@ NEVER_BLOCK = {'google.com', 'gmail.com', 'googleusercontent.com', 'youtube.com'
                'windows.net', 'azureedge.net', 'doubleclick.net', 'safelinks.protection.outlook.com', 'aka.ms', 'live.net'}
 
 
-def block_domain(host: str) -> str:
+def organization_host(host: str, org_domains) -> bool:
+    h = (host or '').lower().strip('.')
+    return any(h == domain or h.endswith('.' + domain) for domain in org_domains)
+
+
+def block_domain(host: str, org_domains=()) -> str:
     """The narrowest safe domain to block for a host, or '' if it must not be blocked."""
     h = (host or '').lower().strip('.')
-    if not h:
+    if not h or organization_host(h, org_domains) or any(d.endswith('.' + h) for d in org_domains):
         return ''
     for suf in ABUSED_HOSTING:
         if h == suf:
@@ -2203,7 +2226,7 @@ def block_domain(host: str) -> str:
     reg = registrable(h)
     if reg in NEVER_BLOCK or h in NEVER_BLOCK or reg in FREEMAIL:
         return ''
-    return reg
+    return h if any(d.endswith('.' + reg) for d in org_domains) else reg
 
 
 # =========================================================================== decision builder
@@ -2263,7 +2286,7 @@ DEFENDER_STEPS = {
 }
 
 
-def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None) -> dict:
+def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None, org_domains=()) -> dict:
     if result.get('container', {}).get('requires_individual_review'):
         return {'outcome': 'RERUN', 'title': 'REVIEW EACH MESSAGE SEPARATELY', 'color': 'grey',
                 'summary': 'Keep the messages quarantined until each has its own report.',
@@ -2495,14 +2518,26 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     def wrapper(u):
         fl = ' '.join(u.get('flags', []))
         return 'trusted-site redirect' in fl or 'security link wrapper' in fl
-    bad_urls = [u for u in rep.urls.values() if u['severity'] in ('high', 'medium') and not wrapper(u)]
-    sdom = block_domain(top.get('from_domain', '')) if top else ''
-    iocs = {'sender': top.get('from_address', '') if top and outcome in ('DELETE', 'VERIFY') else '',
-            'sender_domain': sdom if outcome in ('DELETE', 'VERIFY') else '',
+    verify_auth = outcome == 'VERIFY' and (auth_pattern or auth_only)
+    bad_urls = [u for u in rep.urls.values() if (u['severity'] in ('high', 'medium') or u.get('block_evidence'))
+                and not wrapper(u) and not u['host'].endswith('...[truncated]')
+                and not u['defanged'].endswith('...[truncated]') and not organization_host(u['host'], org_domains)]
+    from_domain = top.get('from_domain', '')
+    protected_sender = (organization_host(from_domain, org_domains) or from_domain.endswith('...[truncated]')
+                        or top.get('from_address', '').endswith('...[truncated]'))
+    sdom = block_domain(from_domain, org_domains)
+    offer_sender = outcome in ('DELETE', 'VERIFY') and not verify_auth and not protected_sender
+    if verify_auth and from_domain and not protected_sender:
+        # Save only the permitted suffix length. The recorder derives targets from the
+        # reviewed mailbox only after an explicit Delete; zero permits the mailbox alone.
+        top['sender_block_labels'] = len(sdom.split('.')) if sdom else 0
+    iocs = {'sender': top.get('from_address', '') if offer_sender else '',
+            'sender_domain': sdom if offer_sender else '',
             'urls': [u['defanged'] for u in bad_urls][:15],
-            'domains': sorted({d for d in (block_domain(u.get('host', '')) for u in bad_urls) if d})[:15],
+            'domains': sorted({d for d in (block_domain(u['host'], org_domains) for u in bad_urls) if d})[:15],
             'sha256': [], 'origin_ip': top.get('origin_ip', '') if top else '',
-            'not_blocked': sorted({u.get('host', '') for u in rep.urls.values() if u['severity'] in ('high', 'medium') and u.get('host') and not block_domain(u['host'])})[:10]}
+            'not_blocked': sorted({u['host'] for u in rep.urls.values() if u['severity'] in ('high', 'medium') and u['host']
+                                   and not organization_host(u['host'], org_domains) and not block_domain(u['host'], org_domains)})[:10]}
     def walk(n):
         if n.get('hashes') and n.get('kind') not in ('message', 'dir') and any(x['where'] == n.get('where') and x['severity'] in ('high', 'medium') for x in f):
             iocs['sha256'].append(f'{n["hashes"]["sha256"]}  {n.get("name", "")}')
@@ -2524,10 +2559,11 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
         elif cat in MS_SPAM | MS_BULK and independent == 'red':
             ms_note = 'This review found MORE than Microsoft did (Microsoft: spam/bulk, review: threat). Treat as malicious.'
     o = OUTCOMES[outcome]
-    verify_auth = outcome == 'VERIFY' and (auth_pattern or auth_only)
     extra = {}
     summary = o['summary']
     steps = DEFENDER_STEPS
+    if protected_sender:
+        steps = dict(steps, DELETE=[step for step in steps['DELETE'] if 'Block all emails from this sender/domain' not in step])
     if verify_auth:
         steps = {key: value for key, value in steps.items() if key != 'RELEASE_SPOOF'}
         steps['RELEASE'] = ['Release this confirmed message only.']
@@ -2701,7 +2737,7 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
     result['complete'] = rep.complete
     result['unlocked'] = ctx.get('unlocked', [])
     result['assessment'] = assess(rep)
-    result['decision'] = build_decision(result, rep, (config or {}).get('trusted_partner_domains', []))
+    result['decision'] = build_decision(result, rep, (config or {}).get('trusted_partner_domains', []), configured_domains(config or {}))
     decision = result['decision']
     if decision.get('auth_only') and decision['message_type'].startswith(('Unauthenticated', 'Spoofed internal')):
         result['assessment'].update(level='SUSPICIOUS', headline=decision['summary'], advice=decision['why'])

@@ -399,12 +399,49 @@ Describe 'Review window: decision publication' {
         $decSteps.Text | Should -Match 'Verify sender'
         $decChoice.SelectedIndex | Should -Be 4
     }
+    It 'records sender IOCs only on Delete for synthetic case <Case> with configured domains <Configured>' -ForEach @(
+        @{Case='0';Configured=$true}, @{Case='0';Configured=$false}, @{Case='d';Configured=$true}
+    ) {
+        $launcherPath = Join-Path $script:Repo 'src/SecurityReview/app/Launcher.ps1'
+        $tokens = $null; $parseErrors = $null
+        $launcher = [Management.Automation.Language.Parser]::ParseFile($launcherPath,[ref]$tokens,[ref]$parseErrors)
+        foreach ($fn in $launcher.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -in 'Get-CopyBlockState','Test-DecisionHasIocs','Get-BlockListText'},$true)) {
+            . ([scriptblock]::Create($fn.Extent.Text))
+        }
+        $ConfigFile = Join-Path $Work 'organization.json'
+        $config = if ($Configured) { '{"org_domains":["office.example"]}' } else { '{}' }
+        Set-Content -LiteralPath $ConfigFile -Value $config
+        $path = Join-Path $Work 'fixture.eml'
+        $body = if ($Case -eq '0') { 'Fax https://vendor.invalid/document' } else { 'Meeting minutes' }
+        @('From: dispatch@vendor.invalid','To: team@office.example, archive@vendor.invalid',
+          'Authentication-Results: dkim=fail; dmarc=fail action=oreject; compauth=fail reason=000',
+          'X-Forefront-Antispam-Report: CAT:SPOOF;SCL:9;', '', $body) | Set-Content -LiteralPath $path -Encoding ascii
+        & python (Join-Path $script:Repo 'src/SecurityReview/app/inspect_eml.py') --input $path --config $ConfigFile --json-out $script:LastJson --text-out $script:LastText
+        $script:Result = Get-Content -LiteralPath $script:LastJson -Raw | ConvertFrom-Json
+        $script:Result.decision.outcome | Should -Be 'VERIFY'
+        Save-DecisionRecord
+        $keep = Get-Content (Get-Records $Work).FullName -Raw | ConvertFrom-Json
+        $keep.iocs.sender | Should -BeNullOrEmpty
+        $keep.iocs.sender_domain | Should -BeNullOrEmpty
+        (Get-CopyBlockState (Test-DecisionHasIocs $keep) $true $true).Enabled | Should -BeFalse
+        Get-BlockListText $keep | Should -BeNullOrEmpty
+        $decChoice.SelectedItem = 'Delete and block'
+        Save-DecisionRecord
+        $delete = Get-Records $Work | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json } | Where-Object final_decision -eq 'Delete and block'
+        $delete.iocs.sender | Should -Be 'dispatch@vendor.invalid'
+        $delete.iocs.sender_domain | Should -Be 'vendor.invalid'
+        (Get-CopyBlockState (Test-DecisionHasIocs $delete) $true $true).Enabled | Should -BeTrue
+        Get-BlockListText $delete | Should -Match 'dispatch@vendor.invalid'
+        $script:Result.decision.iocs.sender | Should -BeNullOrEmpty
+    }
     It 'requires independent confirmation before recording an authentication-only release' {
         $script:Result.decision.auth_only = $true
         $script:Result.decision.checks = @(@{ id = 'system' })
         $decChoice.SelectedItem = 'Release this confirmed message only'
         $decCheckResult = @{}
         Save-DecisionRecord
+        $decCheckResult.Text | Should -Match 'Confirm every verification check'
         @(Get-Records $Work).Count | Should -Be 0
         $script:CheckRows = @(@{ Id = 'system'; Yes = @{ Checked = $true }; No = @{ Checked = $false } })
         Save-DecisionRecord

@@ -11,7 +11,7 @@ import inspect_eml as analyzer
 
 @pytest.fixture
 def review(tmp_path):
-    def build(case, domains=('office.example',), action='oreject'):
+    def build(case, domains=('office.example',), action='oreject', destination=None):
         internal = case in ('a', 'b', 'c')
         domain = 'office.example' if internal else 'vendor.invalid'
         passed = case == 'e'
@@ -24,9 +24,10 @@ def review(tmp_path):
         if case != 'd' and not passed:
             msg['X-Forefront-Antispam-Report'] = 'CAT:SPOOF;SCL:9;'
         msg['Subject'] = 'Delivery'
-        dest = 'offixe.invalid' if case == 'c' else domain
+        dest = destination or ('offixe.invalid' if case == 'c' else domain)
         label = 'https://office.example/document' if passed else 'Open document'
-        form = f'<form action="https://{dest}/document"><input type="password"></form>' if case in ('b', 'e') else ''
+        action_host = 'collect.invalid' if case == 'b' else dest
+        form = f'<form action="https://{action_host}/document"><input type="password"></form>' if case in ('b', 'e') else ''
         html = 'Meeting minutes' if case == 'd' else f'Fax <a href="https://{dest}/document">{label}</a>{form}'
         msg.set_content(html, subtype='html')
         path = tmp_path / 'synthetic.eml'
@@ -38,6 +39,36 @@ def review(tmp_path):
 def test_authenticated_deceptive_form_stays_delete_high(review):
     decision = review('e')['decision']
     assert (decision['outcome'], decision['confidence']) == ('DELETE', 'High')
+
+
+@pytest.mark.parametrize('case,destination', [('a', ''), ('b', 'collect.invalid'), ('c', 'offixe.invalid')])
+def test_only_external_destinations_offered(review, case, destination):
+    iocs = review(case)['decision']['iocs']
+    assert not iocs['sender'] and not iocs['sender_domain']
+    assert iocs['domains'] == ([destination] if destination else [])
+    assert iocs['urls'] == ([analyzer.defang(f'https://{destination}/document')] if destination else [])
+
+
+@pytest.mark.parametrize('case,domains', [('0', ['office.example']), ('0', []), ('d', ['office.example'])])
+def test_verify_withholds_sender(review, case, domains):
+    iocs = review(case, domains)['decision']['iocs']
+    assert (iocs['sender'], iocs['sender_domain']) == ('', '')
+
+
+def test_risky_url_and_form_under_protected_domain_remain_evidence_only(review):
+    result = review('e', ['vendor.invalid'], destination='portal.vendor.invalid')
+    assert result['assessment']['suspicious_links'] > 0
+    assert result['decision']['outcome'] == 'DELETE'
+    iocs = result['decision']['iocs']
+    assert not any(iocs[key] for key in ('sender', 'sender_domain', 'domains', 'urls', 'not_blocked'))
+
+
+@pytest.mark.parametrize('host,expected', [
+    ('Office.Example.', ''), ('mail.office.example', ''), ('otheroffice.example', 'otheroffice.example'),
+    ('external.shared.example', 'external.shared.example'), ('shared.example', ''),
+])
+def test_block_domain_protection(host, expected):
+    assert analyzer.block_domain(host, {'office.example', 'tenant.shared.example'}) == expected
 
 
 @pytest.mark.parametrize('case,domains,internal,unknown', [

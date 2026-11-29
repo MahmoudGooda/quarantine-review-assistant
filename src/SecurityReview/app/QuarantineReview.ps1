@@ -1109,7 +1109,7 @@ function Show-Decision($r) {
     [void]$decPanel.Controls.Add($decSteps)
 
     # --- block list
-    $io = if (-not $incomplete) { $d.iocs }
+    $io = if (-not $incomplete) { Get-QraBlockTargetSet $d.iocs $ConfigFile }
     $lines = @()
     if ($io.sender) { $lines += "Sender:        $($io.sender)" }
     if ($io.sender_domain) { $lines += "Sender domain: $($io.sender_domain)" }
@@ -1225,6 +1225,19 @@ function Save-DecisionRecord {
             return
         }
     }
+    $recordIocs = $null
+    if (-not $incomplete -and $decChoice.SelectedItem -eq 'Delete and block' -and $d.iocs) {
+        $targets = $d.iocs.PSObject.Copy()
+        if ($d.auth_only -and $null -ne $m.sender_block_labels) {
+            $targets.sender = [string]$m.from_address
+            $labels = @(([string]$m.from_domain).TrimEnd('.').Split('.'))
+            $count = [int]$m.sender_block_labels
+            if ($count -gt 0 -and $count -le $labels.Count) {
+                $targets.sender_domain = ($labels | Select-Object -Last $count) -join '.'
+            }
+        }
+        $recordIocs = Get-QraBlockTargetSet $targets $ConfigFile
+    }
     $record = [ordered]@{
         record_complete  = $true
         reviewer         = $decReviewer.Text
@@ -1239,7 +1252,7 @@ function Save-DecisionRecord {
         input_file       = [string]$r.input.name
         input_sha256     = [string]$r.input.hashes.sha256
         checks           = $answers
-        iocs             = if (-not $incomplete) { $d.iocs } else { $null }
+        iocs             = $recordIocs
         spoof_pair       = if (-not $incomplete) { [string]$d.spoof_pair } else { '' }
     }
     # Preserve the original timestamp and skip already-published targets on a retry of the same decision.

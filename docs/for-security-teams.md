@@ -10,6 +10,7 @@ downloads the message as a password-protected ZIP, and the tool inspects it insi
 network. It then gives a recommendation (delete, keep, release after checks). The admin still acts in Microsoft Defender.
 
 Version 2.3.2 adds static attachment explanations with no new dependencies, network calls or execution of sample content.
+Version 2.3.3 reads `org_domains` offline from the existing configuration and adds no dependencies, network calls or execution of message content.
 The analyzer reads the file structure in memory. A reviewer can consider Submissions in the Microsoft Defender portal when the explanation identifies an inspection gap.
 
 It never:
