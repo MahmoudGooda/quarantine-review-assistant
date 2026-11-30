@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.4
+# Quarantine Review Assistant v2.3.5
 
 [![License: MIT](https://img.shields.io/github/license/MahmoudGooda/quarantine-review-assistant)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/MahmoudGooda/quarantine-review-assistant?display_name=tag)](https://github.com/MahmoudGooda/quarantine-review-assistant/releases)
@@ -224,6 +224,7 @@ The review tool covers one step. The plan is a small kit for the whole life of a
 | v2.3.2 | Explain this attachment: plain-language, evidence-backed explanation per attachment (static, standard library only) | Released |
 | v2.3.3 | Verify sender ownership against configured domains, distinguish authentication failures from credential evidence, and release only independently confirmed messages. | Released |
 | v2.3.4 | Follow where a password form really sends: button `formaction`, `<base>` and form ownership, as a browser applies them. | Released |
+| v2.3.5 | Block protection: require usable organization domains, protect their subdomains, and reject legacy `Delete` records as block sources. | Released |
 | v2.4 | **Response pack.** Save the Defender steps checklist with the decision, export the block list as a `New-TenantAllowBlockListItems` script or CSV, find other copies with message trace or Content search, and provide a user-notification template. | Planned |
 | v2.5 | **Batch mode.** Analyze a folder of user-reported messages in one summary, remember the reviewer's name and improve `.msg` handling. | Planned |
 | v2.6 | **Decisions dashboard.** Summarize monthly review volume, malicious messages, false positives and common message types from `decisions-log.csv`. | Planned |

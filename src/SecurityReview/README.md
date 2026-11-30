@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.4
+# Quarantine Review Assistant v2.3.5
 
 Offline review of emails held in **Microsoft Defender / EOP quarantine**, done inside a disposable,
 network-less **Windows Sandbox**. It inventories the message, its attachments and anything nested in them
@@ -94,7 +94,7 @@ Launcher > *Organisation settings* > **Edit** opens `config\organization.json`. 
 
 | Setting | Used for |
 |---|---|
-| `org_domains` | JSON array of accepted sending domains, including each alias and subdomain explicitly. For example, `["office.example", "mail.office.example"]`. An exact match establishes internal ownership. An absent list or the unchanged template leaves ownership unknown. |
+| `org_domains` | JSON array of accepted sending domains, including each alias and subdomain explicitly. For example, `["office.example", "mail.office.example"]`. An exact match establishes internal ownership. Blocking protects every configured domain and its subdomains. Missing, unreadable, malformed or empty settings, or only the shipped `example.com` placeholder, give no block targets. The placeholder means not configured and is not itself a protected domain. |
 | `vip_display_names` | Executives, for impersonation detection |
 | `m365_tenant_names` | Your tenants, to flag documents hosted in other organisations' Microsoft 365 |
 | `trusted_partner_domains` | Context in the decision |

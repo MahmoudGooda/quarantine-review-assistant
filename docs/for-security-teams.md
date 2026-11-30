@@ -13,6 +13,14 @@ Version 2.3.2 adds static attachment explanations with no new dependencies, netw
 Version 2.3.3 reads `org_domains` offline from the existing configuration and adds no dependencies, network calls or execution of message content.
 Version 2.3.4 reads more of the form markup already in the message to find where a password form sends. It adds no dependencies, network calls
 or execution of message content, and never submits a form.
+Version 2.3.5 requires a readable, valid `org_domains` array with at least one configured domain before producing any block targets, including file hashes.
+Missing, unreadable, malformed or empty settings, or settings containing only the shipped `example.com` placeholder, return no targets.
+The placeholder means not configured and is not itself a protected domain. All other configured domains and their subdomains are protected,
+including `.example` domains used in synthetic tests. Invalid items cause the entire list to fail closed. Invalid entries are identified by their one-based position. The launcher says "Set org_domains to get block entries".
+A new decision saved while configuration is unusable records no IOCs and a `block_entries_reason` of `organization_domains_not_configured`.
+This reason is feedback only: configuring domains later never regenerates that decision's targets. Review the message again.
+For a valid configuration with only protected values or no values, the reason is `no_blockable_values`. Older records are not rewritten; when they lack this metadata, the host can only use the current configuration and saved targets to explain disabled copying.
+Only records labeled `Delete and block` authorize host block output; legacy `Delete` records do not. There are no new cmdlets, roles, endpoints or tenant writes.
 The analyzer reads the file structure in memory. A reviewer can consider Submissions in the Microsoft Defender portal when the explanation identifies an inspection gap.
 
 It never:
@@ -104,6 +112,7 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 | Desktop shortcut (optional) | One `Quarantine Review Assistant.lnk` on the user's Desktop, and one `QuarantineReviewAssistant.ico` in the tool folder | Written only when the user clicks **Create desktop shortcut** in step 1. The shortcut starts `Start-Here.cmd`. Delete both files to remove it. |
 
 - **Disconnect** (when the intake dialog closes) ends the Exchange Online session in that window. The Windows account stays signed in to Windows, as with any other Microsoft sign-in, so a later sign-in in the same Windows session is faster.
+- **Encoding:** runtime PowerShell scripts use UTF-8 with BOM. `decisions-log.csv` intentionally keeps its UTF-8 BOM for Excel and is the data-file exception; existing logs are not rewritten. New response JSON and text in the planned response pack will be UTF-8 without BOM, including on Windows PowerShell 5.1.
 - **Clean-up:** after acting in Defender, close the Sandbox and click **Delete Incoming...** in the launcher (step 5). Delete `Reports\` yourself when you no longer need the history. The tool sends nothing off the PC.
 
 ## How to verify a release

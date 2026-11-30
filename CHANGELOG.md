@@ -5,6 +5,17 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+## [2.3.5]
+
+### Fixed
+- Decisions saved without usable organization domains now explain why no block entries were recorded and require a new review after configuration. The launcher shows the saved reason beside disabled copying; invalid configuration entries are identified by position.
+- Block targets now fail closed when organization settings are missing, unreadable, malformed, empty or contain only the shipped `example.com` placeholder. The placeholder means not configured; it is not a protected domain. The launcher explains how to configure block entries.
+- Every host block-list path requires the exact `Delete and block` decision. Legacy `Delete` records no longer enable copying or contribute targets to single or combined lists.
+- Organization-domain validation is shared between launcher readiness and target protection. Configured domains and all their subdomains remain protected, including synthetic `.example` domains. Analyzer findings and frozen baseline fields are unchanged.
+
+### Documentation
+- Documented the intentional UTF-8 BOM in `decisions-log.csv` for Excel; new response JSON/text will be BOM-free.
+
 ## [2.3.4] - 2026-11-30
 
 ### Added
@@ -173,7 +184,8 @@ First release from the public repository.
 
 Used internally before the repository was published. It was never released publicly; it is listed only because the 2.2.0 fixes refer to it.
 
-[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.4...HEAD
+[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.5...HEAD
+[2.3.5]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.4...v2.3.5
 [2.3.4]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.1...v2.3.2

@@ -10,7 +10,7 @@ Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (TextRenderer, crisp ClearType) instead of the .NET Framework default GDI+,
 # which looked thin and grey next to the kit's own painted text. Only allowed before the first control exists, so it runs first.
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ } # too late if a control already exists: keep the default
-$AppVersion   = '2.3.4'   # read by the start-up splash, so it is set before anything else
+$AppVersion   = '2.3.5'   # read by the start-up splash, so it is set before anything else
 
 # ---------------------------------------------------------------- start-up: single instance, then a splash while the window is built
 # Only for a real GUI run (not -Screenshot, -NoGui or inside the Sandbox). Plain WinForms and .NET only: nothing here needs Add-Type or the UI kit,
@@ -403,7 +403,7 @@ $PySha256     = 'a93abe456ab01bd96d7a085b3cdb6566b3063f4241360d114142fbdb07f0a31
 $QuarantineUrl = 'https://security.microsoft.com/quarantine'
 $SandboxFeature = 'Containers-DisposableClientVM'
 # Functions the background readiness runspace needs (Get-ReadinessChecks and everything it calls).
-$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess')
+$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess')
 
 # ---------------------------------------------------------------- layout (runs after scaling, so everything here uses S())
 $script:LayoutReady = $false
@@ -732,19 +732,16 @@ function Initialize-OrgConfig {
     [System.IO.File]::WriteAllText($ConfigFile, $tpl, (New-Object System.Text.UTF8Encoding($false)))
 }
 function Get-OrgConfigCheck {
-    $missing = New-Check 'orgcfg' 'Organization domains not configured' 'WARN' 'Set org_domains in config\organization.json so the Sandbox can verify ownership of the From domain.' 'Edit'
-    if (-not (Test-Path -LiteralPath $ConfigFile)) {
+    $missing = New-Check 'orgcfg' 'Organization domains not configured' 'WARN' 'Set org_domains to get block entries. In config\organization.json, replace example.com with your organization domains. Missing, unreadable, malformed or empty settings give no block entries; review can still run.' 'Edit'
+    $issue = ''
+    $doms = @(Get-QraConfiguredDomain $ConfigFile ([ref]$issue))
+    if ($issue) { return (New-Check 'orgcfg' 'Invalid organization domain' 'WARN' $issue 'Edit') }
+    if (-not $doms.Count) { return $missing }
+    try {
+        $cfg = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch {
         return $missing
     }
-    try {
-        $cfg = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    } catch {
-        return (New-Check 'orgcfg' 'Organisation settings' 'WARN' 'organization.json is not valid JSON (check commas and quotes). The review will run without it.' 'Edit')
-    }
-    $doms = @(if ($cfg.org_domains -is [array]) {
-        $cfg.org_domains | Where-Object { $_ -is [string] } | ForEach-Object { $_.Trim().TrimEnd('.') } |
-            Where-Object { $_ -match '^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+$' -and $_ -ne 'example.com' }
-    })
     $vips = @($cfg.vip_display_names | Where-Object { $_ -and $_ -notmatch '^First Last' })
     if (-not $doms.Count) { return $missing }
     return (New-Check 'orgcfg' 'Organisation settings' 'OK' "$($doms.Count) domain(s): $(($doms | Select-Object -First 3) -join ', ')$(if ($doms.Count -gt 3) { '...' }); $($vips.Count) executive name(s)." 'Edit')
@@ -1073,10 +1070,11 @@ Set-ControlStyle $decArea 'Selectable' $true     # takes the focus on mouse-over
 $decArea.Add_MouseEnter({ if (-not $this.Focused) { [void]$this.Focus() } })
 Set-Shown $lastDec $true; Set-Shown $decHead $false; Set-Shown $decArea $false
 $bCopyBlock = New-QraButton 'Copy block list' 'Secondary' $QraGlyph.Copy
+$blockCopyReason = New-TextLabel '' $Fonts.Small $C.TextMuted
 $bLog = New-QraButton 'Decisions log' 'Secondary'
 $bReports = New-QraButton 'Reports folder' 'Secondary' $QraGlyph.Folder
 $bClean = New-QraButton 'Delete Incoming...' 'Danger' $QraGlyph.Delete
-$st5.Panel.Controls.AddRange(@($doneNote, $bNext, $decHead, $decArea, $lastDec, $bCopyBlock, $bLog, $bReports, $bClean))
+$st5.Panel.Controls.AddRange(@($doneNote, $bNext, $decHead, $decArea, $lastDec, $bCopyBlock, $blockCopyReason, $bLog, $bReports, $bClean))
 
 $body.Controls.Add($pane)
 $body.Controls.Add($railGap)
@@ -1309,7 +1307,17 @@ function Update-StepContent([int]$n) {
                 $y = $lastDec.Bottom + (S 16)
             }
             $bh = S 36; $bx = $pad
-            foreach ($btn in @($bCopyBlock, $bLog, $bReports)) { $bw = Get-ButtonWidth $btn; $btn.SetBounds($bx, $y, $bw, $bh); $bx += $bw + (S 8) }
+            if ($blockCopyReason.Text) {
+                $bw = Get-ButtonWidth $bCopyBlock
+                $bCopyBlock.SetBounds($bx, $y, $bw, $bh)
+                $reasonX = $bx + $bw + (S 12)
+                $reasonW = [Math]::Max((S 100), $rw - $bw - (S 12))
+                $reasonH = Measure-Wrapped $blockCopyReason.Text $blockCopyReason.Font $reasonW
+                $blockCopyReason.SetBounds($reasonX, $y, $reasonW, $reasonH)
+                $y += [Math]::Max($bh, $reasonH) + (S 12)
+                $buttons = @($bLog, $bReports)
+            } else { $blockCopyReason.SetBounds(0, 0, 0, 0); $buttons = @($bCopyBlock, $bLog, $bReports) }
+            foreach ($btn in $buttons) { $bw = Get-ButtonWidth $btn; $btn.SetBounds($bx, $y, $bw, $bh); $bx += $bw + (S 8) }
             $y += $bh + (S 16)
             $bClean.SetBounds($pad, $y, (Get-ButtonWidth $bClean), $bh)
         }
@@ -1805,7 +1813,7 @@ function Get-ReviewedDecisionsText($reviewed, $incomingNames) {
     return ($L -join "`r`n")
 }
 function Test-DecisionHasIocs($d) {
-    if ($d.final_decision -notin 'Delete and block','Delete') { return $false }
+    if ($d.final_decision -ne 'Delete and block') { return $false }
     return [bool](Get-QraBlockTargetSet $d.iocs $ConfigFile)
 }
 # Pure: the tone of a recorded decision ('Danger' | 'Success' | 'Warning' | 'Info'). Keep/verify wins over release, release over delete/block.
@@ -1978,6 +1986,12 @@ function Set-LastDecisionView {
     $several = (($reviewed.Count -gt 1) -or ($incNames.Count -gt 1))
     $wording = Get-Step5Wording $several
     $changed = $false
+    $reason = ''
+    if (-not $enabled) {
+        $records = if ($reviewed.Count) { @($reviewed | ForEach-Object { $_.Decision }) } else { @($d) }
+        $reason = (@($records | ForEach-Object { Get-QraBlockReason $_ $ConfigFile } | Where-Object { $_ } | Select-Object -Unique) -join ' ')
+    }
+    if ($blockCopyReason.Text -ne $reason) { $blockCopyReason.Text = $reason; $changed = $true }
     if ($st5.Lead.Text -ne $wording.Lead) { $st5.Lead.Text = $wording.Lead; $changed = $true }
     $delSub = $st5.Subs[2]
     if ($delSub.Plain.Text -ne $wording.Delete) { $delSub.Plain.Text = $wording.Delete; $delSub.Text = $wording.Delete; $changed = $true }
@@ -2024,7 +2038,7 @@ function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $display
     } catch { $null = $_ } finally { foreach ($s in $streams) { $s.Dispose() } } # hash/read failure falls back to no block list
 }
 function Get-BlockListText($d) {
-    if ($d.final_decision -notin 'Delete and block','Delete') { return '' }
+    if ($d.final_decision -ne 'Delete and block') { return '' }
     $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
     if (-not $io) { return '' }
     $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
@@ -2041,7 +2055,7 @@ function Get-BlockListText($d) {
 # One block list for several decisions: the union of their IOCs (senders, domains and hashes lower-cased), each value once, every section sorted. One record gives
 # exactly Get-BlockListText.
 function Get-CombinedBlockListText($records) {
-    $recs = @($records | Where-Object { $_.final_decision -in 'Delete and block','Delete' })
+    $recs = @($records | Where-Object { $_.final_decision -eq 'Delete and block' })
     if (-not $recs.Count) { return '' }
     if ($recs.Count -eq 1) { return (Get-BlockListText $recs[0]) }
     $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
@@ -2564,7 +2578,12 @@ if ($Screenshot) {
         subject = 'Re: Fwd: Updated remittance advice for purchase order 77120-B, please confirm the new bank details before Friday'; tool_recommendation = 'Likely safe'; confidence = 'Medium'; microsoft_verdict = 'No threat found'
         iocs = [pscustomobject]@{ sender = ''; sender_domain = ''; domains = @(); urls = @(); sha256 = @() }
     }
+    $shotUnconfigured = $shotDecision.PSObject.Copy()
+    $shotUnconfigured.iocs = $null
+    $shotUnconfigured | Add-Member -NotePropertyName block_entries_reason -NotePropertyValue 'organization_domains_not_configured'
     $ScreenshotStates = [ordered]@{
+        'block-unconfigured' = @{ Checks = $shotOk; Files = @($shotFile); Decision = $shotUnconfigured
+            Facts = $withFile + @{ DecisionCurrent = $true; DecisionText = 'Delete and block' }; Select = 5 }
         'checks-running'     = @{ Checks = @(); Facts = @{ ChecksRunning = $true }; Select = 1 }
         'not-ready'          = @{ Checks = $shotNotReady; Facts = @{ BlockingCount = 2 }; Select = 1 }
         'ready'              = @{ Checks = $shotOk; Facts = @{}; Select = 2 }

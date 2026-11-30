@@ -23,7 +23,7 @@ trap {
     break
 }
 
-$AppVersion = '2.3.4'
+$AppVersion = '2.3.5'
 $ReviewRoot = 'C:\Review'
 $AppDir     = $PSScriptRoot
 $Incoming   = Join-Path $ReviewRoot 'Incoming'
@@ -312,6 +312,9 @@ $decPanel = New-Object System.Windows.Forms.FlowLayoutPanel
 $decPanel.Dock = 'Fill'; $decPanel.FlowDirection = 'TopDown'; $decPanel.WrapContents = $false; $decPanel.AutoScroll = $true
 $decPanel.Padding = New-Object System.Windows.Forms.Padding(6, 6, 6, 20); $decPanel.BackColor = $C.Card
 $tDecision.Controls.Add($decPanel)
+$decRecorded = New-Object System.Windows.Forms.Label
+$decRecorded.AutoSize = $true; $decRecorded.Font = New-Font 10.5 'Bold'; $decRecorded.Tag = 'wrap'
+$decRecorded.ForeColor = $C.TextMuted; $decRecorded.Margin = (SPad 0 8 0 4)
 $decCheckResult = New-Object System.Windows.Forms.Label
 $decCheckResult.AutoSize = $true; $decCheckResult.Font = New-Font 10.5 'Bold'; $decCheckResult.Tag = 'wrap'
 $decCheckResult.Margin = (SPad 0 8 0 4)
@@ -976,6 +979,8 @@ function Show-Decision($r) {
     $incomplete = Test-IncompleteReview $r
     $decPanel.SuspendLayout()
     $decPanel.Controls.Clear()
+    $decRecorded.Text = ''
+    [void]$decPanel.Controls.Add($decRecorded)
     $script:CheckRows = @()
     $decRecordPanel.Visible = [bool]$d
     if (-not $d) { $decPanel.ResumeLayout(); return }
@@ -1228,9 +1233,10 @@ function Save-DecisionRecord {
         }
     }
     $recordIocs = $null
-    if (-not $incomplete -and $decChoice.SelectedItem -eq 'Delete and block' -and $d.iocs) {
-        $targets = $d.iocs.PSObject.Copy()
-        if ($d.auth_only -and $null -ne $m.sender_block_labels) {
+    $blockReason = ''
+    if (-not $incomplete -and $decChoice.SelectedItem -eq 'Delete and block') {
+        $targets = if ($d.iocs) { $d.iocs.PSObject.Copy() } else { $null }
+        if ($targets -and $d.auth_only -and $null -ne $m.sender_block_labels) {
             $targets.sender = [string]$m.from_address
             $labels = @(([string]$m.from_domain).TrimEnd('.').Split('.'))
             $count = [int]$m.sender_block_labels
@@ -1238,7 +1244,7 @@ function Save-DecisionRecord {
                 $targets.sender_domain = ($labels | Select-Object -Last $count) -join '.'
             }
         }
-        $recordIocs = Get-QraBlockTargetSet $targets $ConfigFile
+        $recordIocs = Get-QraBlockTargetSet $targets $ConfigFile ([ref]$blockReason)
     }
     $record = [ordered]@{
         record_complete  = $true
@@ -1257,6 +1263,7 @@ function Save-DecisionRecord {
         iocs             = $recordIocs
         spoof_pair       = if (-not $incomplete) { [string]$d.spoof_pair } else { '' }
     }
+    if ($blockReason) { $record.block_entries_reason = $blockReason }
     # Preserve the original timestamp and skip already-published targets on a retry of the same decision.
     $key = $record | ConvertTo-Json -Depth 6 -Compress
     if (-not $script:PendingDecision -or $key -cne $script:PendingDecision.Key) {
@@ -1277,7 +1284,12 @@ function Save-DecisionRecord {
     }
     if (Show-SaveOutcome $res 'Decision recorded' "Decision recorded: $($record.final_decision)" 'Now carry it out in the Defender portal on the host.') {
         $script:RecordedDecision = [string]$record.final_decision
-        if ($decision) { $decision.Text = 'Recorded: ' + $script:RecordedDecision + '. Carry out this choice in Defender on the host.' }
+        $decRecorded.Text = Get-QraRecordedMessage $record
+        if ($record.block_entries_reason -eq 'organization_domains_not_configured') {
+            $tabs.SelectedTab = $tDecision
+            $decPanel.ScrollControlIntoView($decRecorded)
+        }
+        if ($decision) { $decision.Text = $decRecorded.Text }
         Update-ReviewStepper
     }
 }
@@ -2482,6 +2494,13 @@ if ($Screenshot) {
         $decReviewer.Text = 'J. Analyst'
         Update-ReviewStepper
         Save-ShotImage 'decision-recorded'
+        $decRecorded.Text = Get-QraRecordedMessage @{final_decision='Delete and block';block_entries_reason='organization_domains_not_configured'}
+        $decision.Text = $decRecorded.Text
+        $decNote.Text = 'Decision saved without block entries; configure domains and review again.'
+        $tabs.SelectedTab = $tDecision
+        $decPanel.ScrollControlIntoView($decRecorded)
+        Save-ShotImage 'block-unconfigured'
+        $decRecorded.Text = ''
         $tabs.SelectedTab = $tFindings
         Save-ShotImage 'result-findings'
         if ($explainSelector.Items.Count) {
