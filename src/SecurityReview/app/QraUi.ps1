@@ -1931,16 +1931,29 @@ function Stop-QraWork($work) {
     } catch { $null = $_ } # stop wait best-effort before disposing runspace
     Remove-QraWorkRunspace $work
 }
-function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath) {
-    if (-not $Iocs) { return }
+function Get-QraConfiguredDomains([string]$ConfigPath) {
     $domains = @()
     try {
-        if ($ConfigPath -and (Test-Path -LiteralPath $ConfigPath -ErrorAction Stop)) {
-            $settings = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-            $domains = @($settings.org_domains | Where-Object { $_ -is [string] } |
-                ForEach-Object { $_.Trim().TrimEnd('.').ToLowerInvariant() } | Where-Object { $_ -and $_ -ne 'example.com' })
+        if (-not $ConfigPath) { return }
+        $json = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop
+        # Check the root before conversion: PS 5.1 can unwrap a single-element JSON array.
+        if (-not $json -or -not $json.TrimStart().StartsWith('{')) { return }
+        $settings = $json | ConvertFrom-Json -ErrorAction Stop
+        if ($settings -isnot [pscustomobject] -or $settings.org_domains -isnot [array]) { return }
+        foreach ($item in $settings.org_domains) {
+            if ($item -isnot [string]) { return }
+            $domain = $item.Trim().TrimEnd('.').ToLowerInvariant()
+            if ($domain.Length -gt 253 -or $domain -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') { return }
+            if ($domain -ne 'example.com') { $domains += $domain }
         }
     } catch { return } # An unreadable protection list cannot authorize block targets.
+    # Publish only after the entire configuration has passed validation.
+    $domains | Select-Object -Unique
+}
+function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath) {
+    if (-not $Iocs) { return }
+    $domains = @(Get-QraConfiguredDomains $ConfigPath)
+    if (-not $domains.Count) { return }
     $permitted = {
         param([string]$DomainName, [bool]$WholeDomain)
         $name = $DomainName.Trim().TrimEnd('.').ToLowerInvariant()

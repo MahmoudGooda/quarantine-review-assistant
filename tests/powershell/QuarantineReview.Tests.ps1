@@ -429,10 +429,16 @@ Describe 'Review window: decision publication' {
         $decChoice.SelectedItem = 'Delete and block'
         Save-DecisionRecord
         $delete = Get-Records $Work | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json } | Where-Object final_decision -eq 'Delete and block'
-        $delete.iocs.sender | Should -Be 'dispatch@vendor.invalid'
-        $delete.iocs.sender_domain | Should -Be 'vendor.invalid'
-        (Get-CopyBlockState (Test-DecisionHasIocs $delete) $true $true).Enabled | Should -BeTrue
-        Get-BlockListText $delete | Should -Match 'dispatch@vendor.invalid'
+        if ($Configured) {
+            $delete.iocs.sender | Should -Be 'dispatch@vendor.invalid'
+            $delete.iocs.sender_domain | Should -Be 'vendor.invalid'
+            (Get-CopyBlockState (Test-DecisionHasIocs $delete) $true $true).Enabled | Should -BeTrue
+            Get-BlockListText $delete | Should -Match 'dispatch@vendor.invalid'
+        } else {
+            $delete.iocs | Should -BeNullOrEmpty
+            (Get-CopyBlockState (Test-DecisionHasIocs $delete) $true $true).Enabled | Should -BeFalse
+            Get-BlockListText $delete | Should -BeNullOrEmpty
+        }
         $script:Result.decision.iocs.sender | Should -BeNullOrEmpty
     }
     It 'requires independent confirmation before recording an authentication-only release' {
