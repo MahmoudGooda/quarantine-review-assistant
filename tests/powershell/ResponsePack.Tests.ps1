@@ -469,7 +469,9 @@ Describe 'Response dialog choices and exclusions' {
             if($Tick){$d.DomainChecks[0].Checked=$false;$d.Warning.Text | Should -BeNullOrEmpty}
         } finally {$d.Form.Dispose()}
     }
-    It 'keeps the action buttons visible and every checklist step unclipped at minimum size' {
+    # Emulated, so the result does not depend on the DPI of the machine that runs the test.
+    It 'keeps the buttons visible and wrapped text unclipped at minimum size and <Dpi> DPI' -ForEach @(@{Dpi=96},@{Dpi=120},@{Dpi=144}) {
+        Set-QraEmulatedDpi $Dpi
         $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';sender_domain='outside.example';domains=@('tenant.hosting.example');urls=@('https://outside.example:8443/signin');sha256=@('a'*64)})
         try {
             $d.Form.Size=$d.Form.MinimumSize
@@ -482,13 +484,18 @@ Describe 'Response dialog choices and exclusions' {
                 $page.ClientRectangle.Contains($shown) | Should -BeTrue -Because "$($button.Text) must stay on screen"
             }
             $d.Panel.Bottom | Should -BeLessOrEqual $d.SaveBlock.Parent.Top -Because 'the scroll area ends above the buttons'
-            foreach($check in $d.Checks){
-                # CheckBox.GetPreferredSize ignores wrapping: measure the text in the width beside the box.
-                $room=New-Object Drawing.Size(($check.Width-(S 18)),0)
-                $needed=[Windows.Forms.TextRenderer]::MeasureText($check.Text,$check.Font,$room,[Windows.Forms.TextFormatFlags]::WordBreak).Height
-                $check.Height | Should -BeGreaterOrEqual $needed -Because $check.Text
+            $d.DomainChecks[0].Checked=$true
+            [Windows.Forms.Application]::DoEvents()
+            # CheckBox.GetPreferredSize ignores wrapping: measure the text in the width it has (less the box of a CheckBox).
+            $wrapped=$d.Checks.ToArray()+$d.DomainChecks.ToArray()+@($d.Warning)+@($d.Domains.Controls|Where-Object {$_ -is [Windows.Forms.Label]})
+            $wrapped.Count | Should -Be 10
+            foreach($control in $wrapped){
+                $box=if($control -is [Windows.Forms.CheckBox]){S 18}else{0}
+                $room=New-Object Drawing.Size(($control.Width-$box),0)
+                $needed=[Windows.Forms.TextRenderer]::MeasureText($control.Text,$control.Font,$room,[Windows.Forms.TextFormatFlags]::WordBreak).Height
+                $control.Height | Should -BeGreaterOrEqual $needed -Because $control.Text
             }
-        } finally {$d.Form.Close();$d.Form.Dispose()}
+        } finally {$d.Form.Close();$d.Form.Dispose();Set-QraEmulatedDpi ([int]$script:DeviceDpi)}
     }
     It 'shows no action strip for a decision without a block' {
         $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';urls=@();sha256=@()})

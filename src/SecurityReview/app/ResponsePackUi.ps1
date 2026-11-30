@@ -63,7 +63,7 @@ function Update-RpManifest($d) {
     # Any Sender entry (address or domain) also rejects outbound mail, whether or not a domain choice is on screen.
     $notice=if(@($d.Manifest.Entries|Where-Object Type -eq 'Sender').Count){Get-RpOutboundWarning}else{$reason}
     $d.Warning.Text=[string]$notice
-    Set-RpRow $d 2 $d.Warning $(if($notice){48}else{0})
+    Set-RpRow $d 2 $d.Warning $(if($notice){52}else{0})
     $excluded=Get-RpExcludedText $d.Manifest
     $d.Excluded.Text=if($excluded){"Excluded values - not blocked by this pack:`r`n$excluded"}else{''}
     Set-RpRow $d 5 $d.Excluded $(if($excluded){104}else{0})
@@ -84,8 +84,8 @@ function Set-RpDomainList($d) {
         if($option.Type -eq 'Sender'){
             $warning=New-RpLabel (Get-RpOutboundWarning) $true
             $warning.AutoSize=$false;$warning.Dock='Fill';$warning.ForeColor=$C.Warning
-            [void]$d.Domains.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',(S 48))))
-            $d.Domains.Controls.Add($warning,0,$row);$row++;$height+=48
+            [void]$d.Domains.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',(S 52))))
+            $d.Domains.Controls.Add($warning,0,$row);$row++;$height+=52
         }
     }
     $d.Domains.RowCount=$row+1
@@ -110,7 +110,7 @@ function Set-RpContext($d) {
     $row=0
     $d.Checklist.RowStyles.Clear()
     foreach($step in $decision.Steps){
-        [void]$d.Checklist.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',(S 42))))   # two wrapped lines at minimum width
+        [void]$d.Checklist.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',(S 46))))   # two wrapped lines at minimum width, 96 DPI included
         $check=New-Object Windows.Forms.CheckBox
         $check.Text=$step.Title;$check.AutoSize=$false;$check.Dock='Fill';$check.Font=New-Font 10
         $check.Checked=($d.State.Steps[$step.Id] -eq $true);$check.Tag=$step.Id
@@ -131,7 +131,7 @@ function Set-RpContext($d) {
     }
     $d.Checklist.RowCount=$row+1
     [void]$d.Checklist.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
-    Set-RpRow $d 1 $d.Checklist (42*$row+8)
+    Set-RpRow $d 1 $d.Checklist (46*$row+8)
     Set-RpDomainList $d
     $d.Status.Text=if($d.State.Stale){'Saved checklist is stale. The decision changed; review the steps again.'}else{'Progress is saved separately from the decision. QRA does not carry out these actions.'}
     if(-not $d.NoAutoStart){
@@ -166,7 +166,7 @@ function New-RpDialog {
     Set-Access $tabs 'Response sections'
     $response=New-Object Windows.Forms.TabPage;$response.Text='Response';$response.BackColor=$C.Card
     $panel=New-Object Windows.Forms.TableLayoutPanel;$panel.Dock='Fill';$panel.ColumnCount=1;$panel.RowCount=6
-    foreach($height in 32,260,48,32,92,104){[void]$panel.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))}
+    foreach($height in 32,284,52,32,92,104){[void]$panel.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))}
     $panel.AutoScroll=$true
     $openCount=New-RpLabel '' $true
     $checklist=New-Object Windows.Forms.TableLayoutPanel;$checklist.Dock='Fill';$checklist.AutoScroll=$true;$checklist.ColumnCount=2
