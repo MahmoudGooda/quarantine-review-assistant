@@ -8,7 +8,7 @@ BeforeAll {
     $file=Join-Path $script:Repo 'src/SecurityReview/app/ResponseLookup.ps1'
     if(Test-Path $file){. $file}
     function Get-QuarantineMessage {param($Page,$PageSize,$StartReceivedDate,$EndReceivedDate,$SenderAddress,$Subject,$Type)}
-    function Get-MessageTraceV2 {param($StartDate,$EndDate,$SenderAddress,$ResultSize,$StartingRecipientAddress)}
+    function Get-MessageTraceV2 {param($StartDate,$EndDate,$SenderAddress,$ResultSize,$StartingRecipientAddress,$Subject,$SubjectFilterType)}
 }
 Describe 'Response lookup module matrix' {
     It 'enforces <PS> with module <Module>' -ForEach @(
@@ -33,6 +33,41 @@ Describe 'Response read-only search' {
         Should -Invoke Get-QuarantineMessage -Times 1 -ParameterFilter {$Page -eq 2}
         Should -Invoke Get-MessageTraceV2 -Times 1 -ParameterFilter {$StartingRecipientAddress -eq 'r2@office.example' -and $EndDate -eq [datetime]'2026-11-29Z'}
         ($result.Rows.Source|Sort-Object -Unique) | Should -Be @('Delivered','Quarantined')
+    }
+    It 'sends the subject to message trace as StartsWith and still compares the whole subject locally' {
+        Mock Get-MessageTraceV2 {'Match','Match again'|ForEach-Object {[pscustomobject]@{MessageTraceId=$_;SenderAddress='s@outside.example';RecipientAddress='r@office.example';Subject=$_;Status='Delivered';Received=[datetime]'2026-11-29Z'}}}
+        $r=Invoke-RpLookup -Key Subject -Value 'Match' -Start ([datetime]'2026-11-28Z') -End ([datetime]'2026-11-30Z') -State $LookupState
+        Should -Invoke Get-MessageTraceV2 -Times 1 -Exactly -ParameterFilter {$Subject -ceq 'Match' -and $SubjectFilterType -eq 'StartsWith'}
+        $r.Rows.Count | Should -Be 1
+        $r.Rows[0].Subject | Should -BeExactly 'Match'
+    }
+    It 'does not send subject filters for a sender search' {
+        $null=Invoke-RpLookup -Key Sender -Value 's@outside.example' -Start ([datetime]'2026-11-28Z') -End ([datetime]'2026-11-30Z') -State $LookupState
+        Should -Invoke Get-MessageTraceV2 -Times 1 -Exactly -ParameterFilter {-not $Subject -and -not $SubjectFilterType}
+    }
+    It 'limits quarantine to 30 days, keeps trace at 90, and says so' {
+        $end=[datetime]::SpecifyKind([datetime]'2026-11-30',[DateTimeKind]::Utc);$start=$end.AddDays(-90)
+        $r=Invoke-RpLookup -Key Sender -Value 's@outside.example' -Start $start -End $end -State $LookupState
+        Should -Invoke Get-QuarantineMessage -Times 1 -Exactly -ParameterFilter {$StartReceivedDate -eq $end.AddDays(-30) -and $EndReceivedDate -eq $end}
+        Should -Invoke Get-MessageTraceV2 -Times 9 -Exactly
+        Should -Invoke Get-MessageTraceV2 -Times 1 -ParameterFilter {$StartDate -eq $start}
+        $r.StopReason | Should -Match 'Quarantine searched for the last 30 days only'
+        $r.StopReason | Should -Match 'not proof'
+    }
+    It 'adds no clamp note at 30 days or less' {
+        $r=Invoke-RpLookup -Key Sender -Value 's@outside.example' -Start ([datetime]'2026-11-01Z') -End ([datetime]'2026-11-30Z') -State $LookupState
+        $r.StopReason | Should -Not -Match '30 days only'
+    }
+    It 'shows the quarantine limit in the dialog status before a long search' {
+        Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+        . (Join-Path $script:Repo 'src/SecurityReview/app/QraUi.ps1')
+        . (Join-Path $script:Repo 'src/SecurityReview/app/ResponsePackUi.ps1')
+        $d=New-RpLookupDialog @{sender='s@outside.example';subject='x'} -NoAutoStart
+        try {
+            $d.Days.Value=60
+            $d.Status.Text | Should -Match 'Quarantine searched for the last 30 days only'
+        } finally {$d.Form.Dispose()}
+        Get-RpLookupFunctionName | Should -Contain 'Get-RpQuarantineNote'
     }
     It 'caps scanned rows even when a domain search has no matches' {
         Mock Get-QuarantineMessage {1..2|ForEach-Object {[pscustomobject]@{Identity="q$_";SenderAddress='s@other.example';RecipientAddress='r@office.example'}}}
@@ -64,5 +99,6 @@ Describe 'Manual URL search guidance' {
         $text | Should -Match 'tenant.hosting'
         $text | Should -Match 'Preview'
         $text | Should -Match 'not searched automatically'
+        $text | Should -Match "Follow Microsoft's linked"
     }
 }

@@ -1,14 +1,10 @@
 {
   "locale": "en",
+  "direction": "ltr",
   "decisions": {
     "Delete and block": {
       "Notice": "To: {recipient}\nSubject: Update on your message release request\n\nHello {recipient},\n\nWe reviewed the message you asked us to release. It appears harmful and will remain unavailable. We are arranging its removal and blocking the confirmed values.\n\nMessage reference: {message_reference}\n\nIf you already clicked or replied, contact {security_contact} now and tell us what happened. If you entered a password or shared information, mention that too. Please do not forward the message or interact with it again while we check. You did the right thing by asking us to review it.\n\n{reviewer}\n{contact_details}",
       "Steps": [
-        {
-          "Id": "quarantine",
-          "Title": "Delete the message from quarantine",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
-        },
         {
           "Id": "submit",
           "Title": "Submit the missed threat to Microsoft",
@@ -20,19 +16,22 @@
           "Url": "https://learn.microsoft.com/en-us/defender-office-365/tenant-allow-block-list-about"
         },
         {
+          "Id": "quarantine",
+          "Title": "Delete the message from quarantine",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        },
+        {
           "Id": "copies",
           "Title": "Find other copies; review delivered matches before following the manual removal procedure",
           "Url": "https://learn.microsoft.com/en-us/purview/edisc-search-mailbox-data"
         },
         {
           "Id": "notify",
-          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself"
         },
         {
           "Id": "record",
-          "Title": "Confirm the actions are complete and save this checklist",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+          "Title": "Confirm the actions are complete and save this checklist"
         }
       ]
     },
@@ -51,13 +50,11 @@
         },
         {
           "Id": "notify",
-          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself"
         },
         {
           "Id": "record",
-          "Title": "Confirm the actions are complete and save this checklist",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+          "Title": "Confirm the actions are complete and save this checklist"
         }
       ]
     },
@@ -71,13 +68,11 @@
         },
         {
           "Id": "notify",
-          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself"
         },
         {
           "Id": "record",
-          "Title": "Confirm the actions are complete and save this checklist",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+          "Title": "Confirm the actions are complete and save this checklist"
         }
       ]
     },
@@ -96,13 +91,11 @@
         },
         {
           "Id": "notify",
-          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself"
         },
         {
           "Id": "record",
-          "Title": "Confirm the actions are complete and save this checklist",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+          "Title": "Confirm the actions are complete and save this checklist"
         }
       ]
     },
@@ -121,13 +114,11 @@
         },
         {
           "Id": "notify",
-          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself"
         },
         {
           "Id": "record",
-          "Title": "Confirm the actions are complete and save this checklist",
-          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+          "Title": "Confirm the actions are complete and save this checklist"
         }
       ]
     }

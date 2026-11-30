@@ -7,7 +7,7 @@
 # Exchange admin center > Roles > Admin Roles), or another documented TABL write role.
 # This write role is separate from the read-only QRA intake/lookup permissions.
 # Sign in to the intended Exchange Online tenant yourself before choosing Create.
-# Warning: a sender or domain block also rejects outbound mail to it;
+# Warning: a sender or sender-domain block also rejects outbound mail to it;
 # the whole message fails for all recipients, even if only one recipient is blocked.
 # Results JSON is written next to this script after each entry. Preserve every run's file.
 # Undo: use only CreatedId values from rows marked Created in that results JSON.

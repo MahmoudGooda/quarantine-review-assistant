@@ -2,6 +2,7 @@
 /src/SecurityReview/Incoming/*
 !/src/SecurityReview/Incoming/PLACE_ZIP_HERE.txt
 /src/SecurityReview/Reports/
+/src/SecurityReview/Responses/
 /src/SecurityReview/Profiles/
 /src/SecurityReview/Tools/
 /src/SecurityReview/config/organization.json

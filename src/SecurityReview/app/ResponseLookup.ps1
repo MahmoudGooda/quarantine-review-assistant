@@ -38,6 +38,10 @@ function Test-RpLookupMatch($Message,[string]$Key,[string]$Value) {
     }
     return $false
 }
+function Get-RpQuarantineNote([datetime]$Start,[datetime]$End) {
+    if(($End-$Start).TotalDays -gt 30){return 'Quarantine searched for the last 30 days only (message trace searches the full window).'}
+    ''
+}
 function Invoke-RpLookup {
     param([ValidateSet('Sender','Domain','Subject')][string]$Key,[string]$Value,[datetime]$Start,[datetime]$End,$State,
         [ValidateRange(1,1000)][int]$PageSize=1000,[ValidateRange(1,10000)][int]$MaxRows=10000,
@@ -63,13 +67,14 @@ function Invoke-RpLookup {
             [void]$State.Rows.Add([pscustomobject]@{Source=$label;Received=$received;Sender=[string]$message.SenderAddress;Subject=[string]$message.Subject;RecipientCount=$count;Recipients=($recipients -join '; ');Identity=$id})
         }
     }
+    $quarantineStart=$End.AddDays(-30);if($quarantineStart -lt $Start){$quarantineStart=$Start}
     try {
         $page=1
         do {
             if(Test-RpLookupStop $State $Deadline $MaxRows){break}
             Wait-RpLookupSlot $State $Deadline
             if(Test-RpLookupStop $State $Deadline $MaxRows){break}
-            $q=@{Page=$page;PageSize=$PageSize;StartReceivedDate=$Start;EndReceivedDate=$End;ErrorAction='Stop'}
+            $q=@{Page=$page;PageSize=$PageSize;StartReceivedDate=$quarantineStart;EndReceivedDate=$End;ErrorAction='Stop'}
             if($Key -eq 'Sender'){$q.SenderAddress=$Value}
             if($Key -eq 'Subject'){$q.Subject=$Value}
             if($QuarantineType){$q.Type=$QuarantineType}
@@ -87,6 +92,8 @@ function Invoke-RpLookup {
                 if(Test-RpLookupStop $State $Deadline $MaxRows){break}
                 $p=@{StartDate=$windowStart;EndDate=$cursorEnd;ResultSize=$PageSize;ErrorAction='Stop'}
                 if($Key -eq 'Sender'){$p.SenderAddress=$Value}
+                # The service narrows by prefix; Test-RpLookupMatch still compares the whole subject.
+                if($Key -eq 'Subject'){$p.Subject=$Value;$p.SubjectFilterType='StartsWith'}
                 if($cursorRecipient){$p.StartingRecipientAddress=$cursorRecipient}
                 $batch=@(Get-MessageTraceV2 @p)
                 & $collect $batch 'Trace'
@@ -103,10 +110,12 @@ function Invoke-RpLookup {
         }
     }catch{$State.StopReason='Lookup stopped: '+$_.Exception.Message+' Results are partial; narrow the window or retry after throttling clears.'}
     if(-not $State.StopReason){$State.StopReason='Window queried. This is not proof that no other copies exist.'}
+    $note=Get-RpQuarantineNote $Start $End
+    if($note){$State.StopReason+=' '+$note}
     [pscustomobject]@{Rows=@($State.Rows.ToArray());Scanned=$State.Scanned;StopReason=$State.StopReason}
 }
 function Get-RpLookupFunctionName {
-    'Test-RpModuleVersion','Get-RpLookupModule','Test-RpLookupStop','Wait-RpLookupSlot','Test-RpLookupMatch','Invoke-RpLookup'
+    'Test-RpModuleVersion','Get-RpLookupModule','Test-RpLookupStop','Wait-RpLookupSlot','Test-RpLookupMatch','Get-RpQuarantineNote','Invoke-RpLookup'
 }
 function Update-RpLookupRow($d) {
     $rows=@($d.Session.State.Rows.ToArray())
@@ -151,13 +160,20 @@ function New-RpLookupDialog($Record,[switch]$NoAutoStart) {
     foreach($name in 'Location / status','Received UTC','Sender','Subject','Recipients','Addresses (host only)'){[void]$list.Columns.Add($name)}
     $widths=@(140,150,170,220,80,260);for($i=0;$i -lt $widths.Count;$i++){$list.Columns[$i].Width=S $widths[$i]}
     Set-Access $list 'Other copies - host-only recipient details'
-    $status=New-RpLabel 'Select a key and time window. Limits: 10,000 scanned rows / five minutes. Domain and subject trace searches may scan the whole window. Trace history: 90 days; quarantine is limited by retention (up to 30 days). URL content is not searched automatically.'
+    $intro='Select a key and time window. Limits: 10,000 scanned rows / five minutes. Domain and subject trace searches may scan the whole window. Trace history: 90 days; the quarantine query covers at most 30 days. URL content is not searched automatically.'
+    $status=New-RpLabel $intro
     $status.AutoSize=$false;$status.Dock='Fill'
     $root.Controls.Add($info,0,0);$root.Controls.Add($controls,0,1);$root.Controls.Add($buttons,0,2);$root.Controls.Add($list,0,3);$root.Controls.Add($status,0,4);$f.Controls.Add($root)
-    $d=[pscustomobject]@{Form=$f;Record=$Record;Info=$info;Key=$key;Value=$value;Days=$days;Type=$type;Connect=$connect;Search=$search;Cancel=$cancel;List=$list;Status=$status;Module=$module;Session=$null;Work=$null;Timer=$null;Query=$false;ShownRows=0;Deadline=[datetime]::MaxValue;Stopping=$false}
+    $d=[pscustomobject]@{Form=$f;Record=$Record;Info=$info;Key=$key;Value=$value;Days=$days;Type=$type;Connect=$connect;Search=$search;Cancel=$cancel;List=$list;Status=$status;Module=$module;Session=$null;Work=$null;Timer=$null;Query=$false;ShownRows=0;Deadline=[datetime]::MaxValue;Stopping=$false;Intro=$intro;Note=''}
     $f.Tag=$d
     $key.Add_SelectedIndexChanged({$dialog=$this.FindForm().Tag;$dialog.Value.Text=switch([string]$dialog.Key.SelectedItem){Sender{[string]$dialog.Record.sender} Domain{(([string]$dialog.Record.sender -split '@')[-1])} Subject{[string]$dialog.Record.subject}}})
     $key.SelectedIndex=0
+    $days.Add_ValueChanged({
+        $dialog=$this.FindForm().Tag
+        if($dialog.Work){return}
+        $end=[datetime]::UtcNow
+        $dialog.Status.Text=($dialog.Intro+' '+(Get-RpQuarantineNote $end.AddDays(-[int]$dialog.Days.Value) $end)).Trim()
+    })
     $connect.Add_Click({
         $dialog=$this.FindForm().Tag
         $dialog.Session=New-RrSession (Get-RpLookupFunctionName)
@@ -180,9 +196,10 @@ function New-RpLookupDialog($Record,[switch]$NoAutoStart) {
         $dialog.List.Items.Clear();$dialog.ShownRows=0;$dialog.Session.State.Rows.Clear();$dialog.Session.State.Cancelled=$false;$dialog.Session.State.Scanned=0;$dialog.Session.State.StopReason=''
         $dialog.Stopping=$false;$dialog.Deadline=[datetime]::UtcNow.AddMinutes(5);$dialog.Query=$true
         $end=[datetime]::UtcNow;$start=$end.AddDays(-[int]$dialog.Days.Value)
+        $dialog.Note=Get-RpQuarantineNote $start $end
         $vars=@{SearchKey=[string]$dialog.Key.SelectedItem;SearchValue=$dialog.Value.Text.Trim();StartTime=$start;EndTime=$end;Deadline=$dialog.Deadline;FilterType=$(if($dialog.Type.SelectedIndex -gt 0){[string]$dialog.Type.SelectedItem}else{''})}
         $dialog.Work=Invoke-RrStep $dialog.Session {Invoke-RpLookup -Key $SearchKey -Value $SearchValue -Start $StartTime -End $EndTime -State $State -Deadline $Deadline -QuarantineType $FilterType} $vars
-        $dialog.Search.Enabled=$false;$dialog.Cancel.Enabled=$true;$dialog.Status.Text='Searching; recipient details stay on this host.';$dialog.Timer.Start()
+        $dialog.Search.Enabled=$false;$dialog.Cancel.Enabled=$true;$dialog.Status.Text=('Searching; recipient details stay on this host. '+$dialog.Note).Trim();$dialog.Timer.Start()
     })
     $cancel.Add_Click({$dialog=$this.FindForm().Tag;if($dialog.Session){$dialog.Session.State.Cancelled=$true};if($dialog.Work -and -not $dialog.Stopping){$dialog.Stopping=$true;[void]$dialog.Work.PowerShell.BeginStop($null,$null)};$dialog.Status.Text='Cancelled; displayed results are partial.'})
     $timer=New-Object Windows.Forms.Timer;$timer.Interval=300;$timer.Tag=$d;$d.Timer=$timer
@@ -199,6 +216,7 @@ function New-RpLookupDialog($Record,[switch]$NoAutoStart) {
                 Update-RpLookupRow $dialog
                 $reason=$dialog.Session.State.StopReason;if($dialog.Session.State.Cancelled){$reason='Cancelled; results are partial.'}
                 if($result.Error -and -not $reason){$reason=$result.Error}
+                if($dialog.Note -and -not ([string]$reason).Contains($dialog.Note)){$reason="$reason $($dialog.Note)"}
                 $dialog.Status.Text="$($dialog.List.Items.Count) matching rows; $($dialog.Session.State.Scanned) scanned. $reason Recipient counts are per row, not a distinct-person total."
                 $dialog.Search.Enabled=$true
             }elseif($result.Error){$dialog.Status.Text=$result.Error;$dialog.Connect.Enabled=$true}
@@ -216,5 +234,5 @@ function Show-RpLookup($Record,$Owner) {
 function Get-RpManualSearchText($Record) {
     $values=@($Record.iocs.domains|Where-Object {$_})+@($Record.iocs.urls|Where-Object {$_})
     $evidence=if($values.Count){$values -join "`r`n"}else{'No link values were saved with this decision. Consult the recorded review evidence.'}
-    "URL contents are not searched automatically. In Microsoft Purview, create a content search using the saved link host/path as a search term. Preview matches and verify the link in each message before taking action; rewritten or shortened URLs can differ. Follow Microsoft''s linked search/removal procedure and use its required roles. QRA does not run that procedure.`r`n`r`nSaved link evidence:`r`n$evidence"
+    "URL contents are not searched automatically. In Microsoft Purview, create a content search using the saved link host/path as a search term. Preview matches and verify the link in each message before taking action; rewritten or shortened URLs can differ. Follow Microsoft's linked search/removal procedure and use its required roles. QRA does not run that procedure.`r`n`r`nSaved link evidence:`r`n$evidence"
 }

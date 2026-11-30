@@ -208,7 +208,8 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |
 | `Reports\`, `Profiles\`, `Tools\Python\` | Created by the launcher |
+| `Responses\` | Response packs and checklist progress, created when you save one. The Sandbox can read it but not write to it. |
 
 ## Response pack
 
-After recording a decision, open **Response pack** in launcher step 5. Choose the record, track the checklist, and copy a user notice on the host. For **Delete and block**, review the outbound warning, select optional domain blocks explicitly, then save the script and matching portal steps. QRA opens the output folder; the reviewer runs the script separately. It defaults to preview. **Find other copies** is read-only and keeps recipient details on the host. See [security-team documentation](https://github.com/MahmoudGooda/quarantine-review-assistant/blob/main/docs/for-security-teams.md) for roles and limits.
+After recording a decision, open **Response pack** in launcher step 5. Choose the record, track the checklist, and copy a user notice on the host. For **Delete and block**, review the outbound warning, select optional domain blocks explicitly, then save the script and matching portal steps. QRA opens the output folder (under `Responses\`, beside `Reports\`); the reviewer runs the script separately. It defaults to preview. **Find other copies** is read-only and keeps recipient details on the host. See [security-team documentation](https://github.com/MahmoudGooda/quarantine-review-assistant/blob/main/docs/for-security-teams.md) for roles and limits.

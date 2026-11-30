@@ -933,6 +933,27 @@ Describe 'Launcher: sandbox profile settings' {
         (Get-Mapping (Get-Wsb $false $true $true) 'C:\Reports').Count | Should -Be 0
         @((Get-Wsb $false $false $false).Configuration.MappedFolders.MappedFolder).Count | Should -Be 1
     }
+    It 'never gives the Sandbox write access to the response folder' {
+        . (Join-Path (Split-Path -Parent $script:LauncherPath) 'ResponsePack.ps1')
+        $toolRoot = (Get-Variable -Name Root -Scope Global).Value
+        $responses = Split-Path -Parent (Get-RpFolder (Join-Path $toolRoot 'Reports\Decision-demo.json'))
+        $responses | Should -Be (Join-Path $toolRoot 'Responses')
+        $under = { param($child, $parent) ($child.TrimEnd('\') + '\').StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }
+        $realReports = (Get-Variable -Name Reports -Scope Global).Value
+        $reportsDir = Join-Path $toolRoot 'Reports'   # the launcher's real layout
+        try {
+            Set-Variable -Name Reports -Scope Global -Value $reportsDir
+            & $under $responses $reportsDir | Should -BeFalse -Because 'Responses is not inside Reports'
+            foreach ($export in $true, $false) { foreach ($protectedClient in $true, $false) { foreach ($compat in $true, $false) {
+                $writable = @((Get-Wsb $export $protectedClient $compat).Configuration.MappedFolders.MappedFolder | Where-Object { $_.ReadOnly -ne 'true' })
+                (@($writable | ForEach-Object { $_.HostFolder }) -join '|') | Should -Be $(if ($export) { $reportsDir } else { '' }) -Because 'Reports is the only writable mapping'
+                foreach ($m in $writable) {
+                    & $under $responses $m.HostFolder | Should -BeFalse -Because "$($m.HostFolder) must not be Responses or a parent of it"
+                    & $under $m.HostFolder $responses | Should -BeFalse -Because "$($m.HostFolder) must not be inside Responses"
+                }
+            } } }
+        } finally { Set-Variable -Name Reports -Scope Global -Value $realReports }
+    }
     It 'starts the review window in the Sandbox and nothing else' {
         $x = Get-Wsb $true $false $false
         $x.Configuration.LogonCommand.Command | Should -Be 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'

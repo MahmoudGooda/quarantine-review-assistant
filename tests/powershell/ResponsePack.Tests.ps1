@@ -25,13 +25,16 @@ Describe 'Response feedback' {
     }
 }
 Describe 'Response decisions and state' {
-    It 'provides a notice and linked checklist for every exact dropdown key' {
+    It 'provides a notice and checklist for every exact dropdown key' {
         foreach ($label in $Labels) {
             $response = Get-RpDecision $label
             $response.Notice | Should -Match '\{recipient\}'
             $response.Notice | Should -Match 'clicked or replied'
             @($response.Steps).Count | Should -BeGreaterThan 2
-            foreach ($step in $response.Steps) { $step.Url | Should -Match '^https://learn.microsoft.com/' }
+            foreach ($step in $response.Steps) {
+                if ($step.Id -in 'notify','record') { $step.Url | Should -BeNullOrEmpty -Because "$label/$($step.Id) is a QRA action" }
+                else { $step.Url | Should -Match '^https://learn.microsoft.com/' }
+            }
             @($response.Steps | Where-Object Id -eq 'block').Count | Should -Be $(if($label -eq 'Delete and block'){1}else{0})
         }
     }
@@ -40,8 +43,26 @@ Describe 'Response decisions and state' {
         @((Get-RpDecision 'Delete').Steps | Where-Object Id -eq 'block').Count | Should -Be 0
     }
     It 'refuses unknown labels' { {Get-RpDecision 'unexpected'} | Should -Throw }
+    It 'orders Delete and block: submit, block, quarantine, copies, notify, record' {
+        ((Get-RpDecision 'Delete and block').Steps.Id -join ',') | Should -BeExactly 'submit,block,quarantine,copies,notify,record'
+    }
+    It 'declares a direction in the English locale and refuses a locale without one' {
+        (Get-RpDecision 'Delete and block').Direction | Should -BeExactly 'ltr'
+        $real = $script:RpRoot
+        try {
+            $script:RpRoot = Join-Path $TestDrive 'nodirection'
+            New-Item -ItemType Directory -Force (Join-Path $script:RpRoot 'locales') | Out-Null
+            '{"decisions":{"Delete and block":{"Notice":"n","Steps":[]}}}' | Set-Content (Join-Path $script:RpRoot 'locales/xx.json')
+            { Get-RpDecision 'Delete and block' 'xx' } | Should -Throw "*locale 'xx'*direction*ltr*rtl*"
+        } finally { $script:RpRoot = $real }
+    }
+    It 'keeps response files in <tool>\Responses, beside Reports and never inside it' {
+        $record = Join-Path $TestDrive 'tool\Reports\Decision-demo.json'
+        Get-RpFolder $record | Should -BeExactly (Join-Path $TestDrive 'tool\Responses\Decision-demo')
+    }
     It 'writes progress separately without touching the decision and without a BOM' {
-        $path = Join-Path $TestDrive 'Decision-demo.json'
+        $path = Join-Path $TestDrive 'Reports\Decision-demo.json'
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
         [IO.File]::WriteAllText($path,'{"final_decision":"Delete and block"}')
         $before = (Get-FileHash $path).Hash
         $state = New-RpState $path
@@ -49,6 +70,7 @@ Describe 'Response decisions and state' {
         $state.Checklist[0].Url | Should -Match '^https://learn.microsoft.com/'
         $state.Steps['notify'] = $true
         $saved = Save-RpState $path $state
+        $saved | Should -BeExactly (Join-Path $TestDrive 'Responses\Decision-demo\progress.json')
         (Get-FileHash $path).Hash | Should -Be $before
         $bytes = [IO.File]::ReadAllBytes($saved)
         ($bytes[0..2] -join ',') | Should -Not -Be '239,187,191'
@@ -61,10 +83,11 @@ Describe 'Response manifest and generated script' {
     BeforeEach {
         $script:RpConfig = Join-Path $TestDrive 'org.json'
         '{"org_domains":["office.example"]}' | Set-Content $RpConfig
-        $script:RpRecordPath = Join-Path $TestDrive 'Decision-demo.json'
+        $script:RpRecordPath = Join-Path $TestDrive 'Reports\Decision-demo.json'
+        New-Item -ItemType Directory -Force (Split-Path $RpRecordPath) | Out-Null
         $script:RpRecord = [pscustomobject]@{final_decision='Delete and block';record_complete=$true;input_sha256=('b'*64);iocs=@{
             sender="o'cash`$``;@outside.example"; sender_domain='outside.example';domains=@('tenant.hosting.example');
-            urls=@("hxxps://outside[.]example/O'Cash`$``;",'https://sub.office.example/private','https://tenant.hosting.example/exact');
+            urls=@("hxxps://outside[.]example/Cash`$``;",'https://sub.office.example/private','https://tenant.hosting.example/exact');
             sha256=@('a'*64);origin_ip='192.0.2.1';not_blocked=@('hosting.example') }}
         [IO.File]::WriteAllText($RpRecordPath,($RpRecord | ConvertTo-Json -Depth 8))
         $script:RpVerified = [pscustomobject]@{Record=$RpRecord;RecordPath=$RpRecordPath;RecordDigest=(Get-RpDigest $RpRecordPath);Targets=(Get-QraBlockTargetSet $RpRecord.iocs $RpConfig)}
@@ -77,19 +100,34 @@ Describe 'Response manifest and generated script' {
         $m.Entries.Value | Should -Contain 'tenant.hosting.example/exact'
         $m.Entries.Value | Should -Not -Contain 'hosting.example'
         $m.Entries.Value | Should -Not -Contain 'outside.example'
-        $m.Entries.Value | Should -Contain "outside.example/O'Cash`$``;"
+        $m.Entries.Value | Should -Contain "outside.example/Cash`$``;"
     }
     It 'requires explicit validated per-decision domain choices' {
-        $m=New-RpManifest $RpVerified @('outside.example','tenant.hosting.example')
+        $m=New-RpManifest $RpVerified @('Sender:outside.example','Url:tenant.hosting.example')
         @($m.Entries).Count | Should -Be 6
-        {New-RpManifest $RpVerified @('hosting.example')} | Should -Throw
-        {New-RpManifest $RpVerified @('*.outside.example')} | Should -Throw
+        {New-RpManifest $RpVerified @('Url:hosting.example')} | Should -Throw
+        {New-RpManifest $RpVerified @('Sender:*.outside.example')} | Should -Throw
+        {New-RpManifest $RpVerified @('Url:outside.example')} | Should -Throw -Because 'a choice never switches list type'
     }
     It 'refuses all non-block decisions including legacy Delete' {
         foreach($label in @($Labels|Where-Object {$_ -ne 'Delete and block'}) + @('Delete')) {
             $RpVerified.Record.final_decision=$label
             @( (New-RpManifest $RpVerified).Entries ).Count | Should -Be 0
         }
+    }
+    It 'adds only the chosen list type when sender and link domain are the same name' {
+        $RpVerified.Targets.domains = @('outside.example')
+        $m=New-RpManifest $RpVerified @('Url:outside.example')
+        @($m.Entries|Where-Object {$_.Value -ceq 'outside.example'}).Type | Should -Be 'Url'
+    }
+    It 'saves under <tool>\Responses and checks staleness there' {
+        $saved=Save-RpPack $RpVerified (New-RpManifest $RpVerified)
+        $saved.Folder | Should -BeLike (Join-Path $TestDrive 'Responses\Decision-demo\block-*')
+        Join-Path $TestDrive 'Responses\Decision-demo\latest-block.json' | Should -Exist
+        Join-Path $TestDrive 'Reports\Responses' | Should -Not -Exist
+        $check=Test-RpPackStale $RpRecordPath $RpVerified
+        $check.Stale | Should -BeFalse
+        $check.Folder | Should -BeExactly $saved.Folder
     }
     It 'writes matching portal and script entries with digests and safe literal quoting' {
         $m=New-RpManifest $RpVerified
@@ -103,7 +141,7 @@ Describe 'Response manifest and generated script' {
         $preview=@(& $saved.Script -Mode Preview)
         @($preview).Count | Should -Be 4
         $preview.Value | Should -Contain "o'cash`$``;@outside.example"
-        $preview.Value | Should -Contain "outside.example/O'Cash`$``;"
+        $preview.Value | Should -Contain "outside.example/Cash`$``;"
         foreach($e in $m.Entries) {[IO.File]::ReadAllText($saved.Portal) | Should -Match ([regex]::Escape($e.Value))}
         (Test-RpPackStale $RpRecordPath).Stale | Should -BeFalse
         [IO.File]::AppendAllText($RpRecordPath,' ')
@@ -137,7 +175,8 @@ Describe 'Reviewer-operated create script (mock tenant only)' {
         function Remove-TenantAllowBlockListItems { param($ListType,$Ids) }
     }
     BeforeEach {
-        $script:CreateRecordPath=Join-Path $TestDrive 'Decision-create.json'
+        $script:CreateRecordPath=Join-Path $TestDrive 'Reports\Decision-create.json'
+        New-Item -ItemType Directory -Force (Split-Path $CreateRecordPath) | Out-Null
         $record=@{final_decision='Delete and block';iocs=@{sender='user@outside.example';urls=@('https://HOST.example/Path');sha256=@('a'*64)}}
         [IO.File]::WriteAllText($CreateRecordPath,($record|ConvertTo-Json -Depth 8))
         $v=[pscustomobject]@{Record=$record;RecordPath=$CreateRecordPath;RecordDigest=(Get-RpDigest $CreateRecordPath);Targets=$record.iocs}
@@ -228,15 +267,14 @@ Describe 'Response dialog' {
         if(Test-Path $ui){. $ui}
     }
     It 'aligns checklist columns, shows warning before save and offers one Copy per value' {
-        $path=Join-Path $TestDrive 'Decision-ui.json'
+        $path=Join-Path $TestDrive 'Reports\Decision-ui.json'
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
         $record=@{final_decision='Delete and block';sender='sender@outside.example';subject='Synthetic review';iocs=@{sender='sender@outside.example';urls=@('https://outside.example/path');sha256=@('a'*64)}}
         [IO.File]::WriteAllText($path,($record|ConvertTo-Json -Depth 8))
         $v=[pscustomobject]@{Record=$record;RecordPath=$path;RecordDigest=(Get-RpDigest $path);Targets=$record.iocs}
         $d=New-RpDialog @($v) -NoAutoStart
         try {
             $d.Checklist.ColumnCount | Should -Be 2
-            $d.Warning.Text | Should -Match 'whole message fails for all recipients'
-            $d.Warning.ForeColor | Should -Be $C.Warning
             $d.PortalCopies.Count | Should -Be 3
             $d.SaveBlock.Enabled | Should -BeTrue
             $d.Notice.Text | Should -Match '\{recipient\}'
@@ -244,6 +282,182 @@ Describe 'Response dialog' {
             $v.Record.final_decision='Delete'
             Set-RpContext $d
             $d.Tabs.TabPages.Contains($d.Portal) | Should -BeFalse
+        } finally {$d.Form.Dispose()}
+    }
+}
+Describe 'Response generated-script quoting' {
+    BeforeAll {
+        function Get-RpParsed([string]$Text) {
+            $tokens=$null;$errors=$null
+            $ast=[Management.Automation.Language.Parser]::ParseInput($Text,[ref]$tokens,[ref]$errors)
+            [pscustomobject]@{Ast=$ast;Errors=@($errors);Commands=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst]},$true))}
+        }
+        function Get-RpHostileValue([int]$Code) { 'a'+[char]$Code+';Remove-Item x;#@outside.example' }
+        function Get-RpHostileContext([string]$Address) {
+            $path=Join-Path $TestDrive 'Reports\Decision-quote.json'
+            New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+            [IO.File]::WriteAllText($path,'{"final_decision":"Delete and block"}')
+            [pscustomobject]@{Record=[pscustomobject]@{final_decision='Delete and block'};RecordPath=$path;RecordDigest=(Get-RpDigest $path)
+                Targets=[pscustomobject]@{sender=$Address;urls=@();sha256=@('a'*64)}}
+        }
+    }
+    It 'keeps U+<Hex> inside one single-quoted literal' -ForEach @(@{Hex='0027'},@{Hex='2018'},@{Hex='2019'},@{Hex='201A'},@{Hex='201B'},@{Hex='0024'},@{Hex='0060'},@{Hex='003B'},@{Hex='000A'}) {
+        $value=Get-RpHostileValue ([Convert]::ToInt32($Hex,16))
+        $parsed=Get-RpParsed ('$x='+(ConvertTo-RpLiteral $value))
+        $parsed.Errors.Count | Should -Be 0
+        $parsed.Commands.Count | Should -Be 0
+        $strings=@($parsed.Ast.FindAll({param($n)$n -is [Management.Automation.Language.StringConstantExpressionAst]},$true))
+        $strings.Count | Should -Be 1
+        $strings[0].Value | Should -BeExactly $value
+    }
+    It 'quotes or excludes a sender containing U+<Hex>, with one command per entry and no others' -ForEach @(
+        @{Hex='0027';Included=$true},@{Hex='0024';Included=$true},@{Hex='0060';Included=$true},@{Hex='003B';Included=$true},
+        @{Hex='2018';Included=$false},@{Hex='2019';Included=$false},@{Hex='201A';Included=$false},@{Hex='201B';Included=$false},
+        @{Hex='000A';Included=$false},@{Hex='00E9';Included=$false}
+    ) {
+        $value=Get-RpHostileValue ([Convert]::ToInt32($Hex,16))
+        $context=Get-RpHostileContext $value
+        $m=New-RpManifest $context
+        @($m.Entries|Where-Object Type -eq 'Sender').Count | Should -Be $(if($Included){1}else{0})
+        @($m.Excluded|Where-Object Type -eq 'Sender').Count | Should -Be $(if($Included){0}else{1})
+        if(-not $Included){
+            $m.Excluded[0].Reason | Should -Match 'printable ASCII'
+            $m.Excluded[0].Value | Should -Not -Match '[^\x20-\x7e]' -Because 'the listed form cannot break a line or hide a character'
+        }
+        $saved=Save-RpPack $context $m
+        $template=[IO.File]::ReadAllText((Join-Path $script:Repo 'src/SecurityReview/app/BlockScript.template.txt'))
+        $base=Get-RpParsed ($template.Replace('@@NOTE@@',"''").Replace('@@ENTRIES@@',''))
+        $made=Get-RpParsed ([IO.File]::ReadAllText($saved.Script))
+        $made.Errors.Count | Should -Be 0
+        $expected=@($base.Commands|ForEach-Object {[string]$_.GetCommandName()})+@(@($m.Entries)|ForEach-Object {'New-TenantAllowBlockListItems'})
+        (@($made.Commands|ForEach-Object {[string]$_.GetCommandName()}|Sort-Object) -join ',') | Should -BeExactly (@($expected|Sort-Object) -join ',')
+    }
+    It 'stays one command per entry even if a hostile value reaches the script writer' {
+        $context=Get-RpHostileContext 'plain@outside.example'
+        $m=New-RpManifest $context
+        $values=@(0x27,0x2018,0x2019,0x201A,0x201B,0x24,0x60,0x3B,0x0A|ForEach-Object {Get-RpHostileValue $_})
+        $m.Entries=@($values|ForEach-Object {[pscustomobject]@{Type='Sender';Value=$_}})
+        $made=Get-RpParsed ([IO.File]::ReadAllText((Save-RpPack $context $m).Script))
+        $made.Errors.Count | Should -Be 0
+        @($made.Commands|Where-Object {$_.GetCommandName() -eq 'New-TenantAllowBlockListItems'}).Count | Should -Be $values.Count
+        @($made.Commands|Where-Object {$_.GetCommandName() -eq 'Remove-Item'}).Count | Should -Be 0
+    }
+}
+Describe 'Response URL entry syntax' {
+    BeforeAll {
+        function Get-RpUrlContext([string[]]$Urls) {
+            $path=Join-Path $TestDrive 'Reports\Decision-url.json'
+            New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+            [IO.File]::WriteAllText($path,'{"final_decision":"Delete and block"}')
+            [pscustomobject]@{Record=[pscustomobject]@{final_decision='Delete and block'};RecordPath=$path;RecordDigest=(Get-RpDigest $path)
+                Targets=[pscustomobject]@{sender='';urls=$Urls;sha256=@('a'*64)}}
+        }
+    }
+    It 'excludes <Name> and says why' -ForEach @(
+        @{Name='ftp';Url='fxp://outside[.]example/a';Reason='http'},
+        @{Name='mailto';Url='mailto:someone@outside.example';Reason='http'},
+        @{Name='a port';Url='hxxps://outside[.]example:8443/a';Reason='port'},
+        @{Name='a default port';Url='https://outside.example:443/a';Reason='port'},
+        @{Name='credentials';Url='https://user:secret@outside.example/a';Reason='credentials'},
+        @{Name='an apostrophe';Url="https://outside.example/O'a";Reason='quote'},
+        @{Name='a double quote';Url='https://outside.example/"a';Reason='quote'},
+        @{Name='non-ASCII';Url=('https://outside.example/'+[char]0x00E9);Reason='printable ASCII'},
+        @{Name='a line break';Url="https://outside.example/a`nb";Reason='printable ASCII'},
+        @{Name='a space';Url='https://outside.example/a b';Reason='space'},
+        @{Name='a wildcard';Url='https://outside.example/*';Reason='wildcard'},
+        @{Name='a tilde';Url='https://outside.example/~a';Reason='wildcard'},
+        @{Name='an odd host';Url='https://outside.example\a';Reason='host'},
+        @{Name='251 characters';Url=('https://outside.example/'+('a'*235));Reason='250'}
+    ) {
+        $m=New-RpManifest (Get-RpUrlContext @($Url))
+        @($m.Entries|Where-Object Type -eq 'Url').Count | Should -Be 0 -Because 'nothing broader or rewritten replaces it'
+        @($m.Excluded).Count | Should -Be 1
+        $m.Excluded[0].Type | Should -BeExactly 'Url'
+        $m.Excluded[0].Reason | Should -Match $Reason
+        $m.Excluded[0].Value | Should -Not -Match 'secret|[^\x20-\x7e]'
+    }
+    It 'accepts http, https and exactly 250 characters without the protocol' {
+        $long='outside.example/'+('a'*234)
+        $long.Length | Should -Be 250
+        $m=New-RpManifest (Get-RpUrlContext @("https://$long",'http://outside.example/p?q=1&r=%27','hxxps://other[.]example'))
+        @($m.Entries|Where-Object Type -eq 'Url').Count | Should -Be 3
+        @($m.Excluded).Count | Should -Be 0
+    }
+    It 'lists exclusions in the manifest and the saved portal steps, covered by the digest' {
+        $context=Get-RpUrlContext @('https://outside.example:8443/signin','https://outside.example/ok')
+        $m=New-RpManifest $context
+        $saved=Save-RpPack $context $m
+        $stored=[IO.File]::ReadAllText($saved.Manifest)|ConvertFrom-Json
+        $stored.Excluded[0].Value | Should -BeExactly 'https://outside.example:8443/signin'
+        $stored.Excluded[0].Reason | Should -Match 'port'
+        $portal=[IO.File]::ReadAllText($saved.Portal)
+        $portal | Should -Match 'Excluded from this pack'
+        $portal | Should -Match ([regex]::Escape('https://outside.example:8443/signin - '+$m.Excluded[0].Reason))
+        [IO.File]::ReadAllText($saved.Script) | Should -Not -Match '8443'
+        $stored.Excluded=@()
+        [IO.File]::WriteAllText($saved.Manifest,($stored|ConvertTo-Json -Depth 8))
+        (Test-RpPackStale $context.RecordPath $context).Stale | Should -BeTrue
+    }
+}
+Describe 'Response dialog choices and exclusions' {
+    BeforeAll {
+        . (Join-Path $script:Repo 'src/SecurityReview/app/ResponsePackUi.ps1')
+        function Get-RpChoiceDialog($Targets) {
+            $record=[pscustomobject]@{final_decision='Delete and block';iocs=$Targets}
+            $context=[pscustomobject]@{Record=$record;RecordPath=(Join-Path $TestDrive 'Reports\Decision-choice.json');RecordDigest=('b'*64);Targets=$Targets}
+            New-RpDialog @($context) -NoAutoStart
+        }
+    }
+    It 'labels each optional domain by type and warns about outbound mail only beside sender domains' {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';sender_domain='outside.example';domains=@('tenant.hosting.example');urls=@();sha256=@()})
+        try {
+            $d.DomainChecks.Count | Should -Be 2
+            $d.DomainChecks[0].Text | Should -BeExactly 'outside.example - Sender domain: blocks all mail from any address at this domain, and outbound mail to it'
+            $d.DomainChecks[1].Text | Should -BeExactly 'tenant.hosting.example - Link domain: blocks every URL on this host and its paths'
+            @($d.DomainChecks|Where-Object Checked).Count | Should -Be 0
+            $d.DomainTitle.Text | Should -Not -Match 'exact'
+            $warnings=@($d.Domains.Controls|Where-Object {$_ -is [Windows.Forms.Label] -and $_ -isnot [Windows.Forms.LinkLabel] -and $_.Text -match 'outbound'})
+            $warnings.Count | Should -Be 1
+            $d.Domains.GetRow($warnings[0]) | Should -Be ($d.Domains.GetRow($d.DomainChecks[0])+1)
+            $warnings[0].ForeColor | Should -Be $C.Warning
+            $d.Warning.Text | Should -BeNullOrEmpty
+            $d.DomainChecks[1].Checked=$true
+            (@($d.Manifest.Entries|Where-Object Type -eq 'Url').Value) | Should -Be 'tenant.hosting.example'
+            @($d.Manifest.Entries|Where-Object {$_.Value -ceq 'outside.example'}).Count | Should -Be 0
+        } finally {$d.Form.Dispose()}
+    }
+    It 'shows no outbound warning when only link domains can be chosen' {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender='';sender_domain='';domains=@('tenant.hosting.example');urls=@();sha256=@('a'*64)})
+        try {
+            $d.DomainChecks.Count | Should -Be 1
+            @($d.Domains.Controls|Where-Object {$_.Text -match 'warning'}).Count | Should -Be 0
+        } finally {$d.Form.Dispose()}
+    }
+    It 'shows excluded values and reasons on the Response tab' {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender='';sender_domain='';domains=@();urls=@('https://outside.example:8443/signin');sha256=@('a'*64)})
+        try {
+            $d.Excluded.Text | Should -Match ([regex]::Escape('https://outside.example:8443/signin'))
+            $d.Excluded.Text | Should -Match 'port'
+            $d.Excluded.Parent.Parent.Text | Should -BeExactly 'Response'
+        } finally {$d.Form.Dispose()}
+    }
+    It 'says that every value was excluded when nothing can be saved' {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender='';sender_domain='';domains=@();urls=@('https://outside.example:8443/signin');sha256=@()})
+        try {
+            $d.SaveBlock.Enabled | Should -BeFalse
+            $d.Warning.Text | Should -Match 'every value was excluded'
+        } finally {$d.Form.Dispose()}
+    }
+    It 'labels notify and record as QRA actions without a Microsoft link' {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';urls=@();sha256=@()})
+        try {
+            foreach($check in $d.Checks){
+                $beside=$d.Checklist.GetControlFromPosition(1,$d.Checklist.GetRow($check))
+                if($check.Tag -in 'notify','record'){
+                    $beside.Text | Should -BeExactly 'QRA action'
+                    $beside -is [Windows.Forms.LinkLabel] | Should -BeFalse
+                } else { $beside -is [Windows.Forms.LinkLabel] | Should -BeTrue }
+            }
         } finally {$d.Form.Dispose()}
     }
 }

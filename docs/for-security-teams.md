@@ -65,6 +65,10 @@ review window with that same command plus `-WindowStyle Hidden`.
 | Tool folder (`C:\Review`) | Mapped read-only | Mapped read-only |
 | `Reports` folder (`C:\Reports`) | Writable, only if the reviewer allows it | Same |
 
+The tool-folder mapping includes `Responses\` (the response pack's output), so it is visible **read-only** inside the Sandbox. The
+Sandbox cannot write there: its only writable mapping is `Reports`, and `Responses` is beside `Reports`, never inside it. Nothing in
+`Responses` is secret, and recipient details are never saved. The same test class checks the writable mapping.
+
 Compatibility mode exists for PCs where the Sandbox will not start. It is weaker: the clipboard and the other redirections keep
 the Windows defaults. Networking stays off in both modes.
 
@@ -106,13 +110,14 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 |---|---|---|
 | Downloaded ZIPs | `Incoming\` in the tool folder | Password-protected ZIPs only. The intake never writes any other file type. |
 | Analysis report and decision | `C:\Work` inside the Sandbox, and `Reports\` on the host if allowed | `C:\Work` is deleted when the Sandbox closes. |
+| Response pack | `Responses\Decision-<id>\` in the tool folder | Checklist progress, block script, portal steps and manifest. Visible read-only inside the Sandbox, never writable there. No recipient details. Delete it yourself when no longer needed. |
 | Audit log | `Reports\decisions-log.csv` | One row per recorded decision: reviewer, decision, recommendation, Microsoft's verdict, input SHA-256. Formula-like fields are escaped. |
 | Python runtime | `Tools\Python\` in the tool folder | Downloaded once. |
 | Sandbox profile | `Profiles\QuarantineReview.wsb` | Rewritten at each launch. |
 | Desktop shortcut (optional) | One `Quarantine Review Assistant.lnk` on the user's Desktop, and one `QuarantineReviewAssistant.ico` in the tool folder | Written only when the user clicks **Create desktop shortcut** in step 1. The shortcut starts `Start-Here.cmd`. Delete both files to remove it. |
 
 - **Disconnect** (when the intake dialog closes) ends the Exchange Online session in that window. The Windows account stays signed in to Windows, as with any other Microsoft sign-in, so a later sign-in in the same Windows session is faster.
-- **Encoding:** runtime PowerShell scripts use UTF-8 with BOM. `decisions-log.csv` intentionally keeps its UTF-8 BOM for Excel and is the data-file exception; existing logs are not rewritten. New response JSON and text in the planned response pack will be UTF-8 without BOM, including on Windows PowerShell 5.1.
+- **Encoding:** runtime PowerShell scripts use UTF-8 with BOM. `decisions-log.csv` intentionally keeps its UTF-8 BOM for Excel and is the data-file exception; existing logs are not rewritten. New response JSON and text in the response pack are UTF-8 without BOM, including on Windows PowerShell 5.1.
 - **Clean-up:** after acting in Defender, close the Sandbox and click **Delete Incoming...** in the launcher (step 5). Delete `Reports\` yourself when you no longer need the history. The tool sends nothing off the PC.
 
 ## How to verify a release
@@ -143,13 +148,15 @@ Please do not weaken a policy globally to run this tool.
 
 QRA never writes to a tenant, runs its generated block script, purges messages, or sends notices. Saving a response opens its folder. The reviewer chooses whether to run the script outside QRA, or follow the matching portal steps. The generated script needs a write role that the read-only intake does not need or request.
 
-Only `Delete and block` enters the existing `Get-VerifiedBlockList` path, extended to return a locked record digest and the `Get-QraBlockTargetSet` result. No target is reconstructed from report content. Sender maps to an exact **Sender** entry; URLs map to **Url** host/path entries without adding wildcards or tilde syntax; SHA256 maps to **FileHash**. Sender-domain and link-domain entries are unchecked, explicit per-decision choices from the same protected set. `origin_ip` and `not_blocked` are never exported. Organization domains/subdomains, redacted evidence and shared-host widening remain excluded.
+Only `Delete and block` enters the existing `Get-VerifiedBlockList` path, extended to return a locked record digest and the `Get-QraBlockTargetSet` result. No target is reconstructed from report content. Sender maps to an exact **Sender** entry; URLs map to **Url** host/path entries without adding wildcards or tilde syntax; SHA256 maps to **FileHash**. Sender-domain and link-domain entries are unchecked, explicit per-decision choices from the same protected set, each labelled by type: a sender domain blocks all mail from any address at that domain and outbound mail to it; a link domain blocks every URL on that host and its paths.
+
+Every value must be printable ASCII without wildcard characters. A URL must also be `http` or `https`, at most 250 characters without the protocol, and have a plain host name with no port, credentials, quotes or spaces. A value that fails is left out and listed with its reason in the manifest, the saved portal steps and the Response tab (credentials and `mailto:` addresses are removed from that listing). It is never replaced by a shorter or broader entry. The script quotes values with PowerShell's own single-quote escaper. `origin_ip` and `not_blocked` are never exported. Organization domains/subdomains, redacted evidence and shared-host widening remain excluded.
 
 The script and portal guidance use one manifest. Notes contain only decision ID and decision label. A documented maximum note length was **not found**; record accepted length in the demo check. Scripts are UTF-8 with BOM; all new response JSON/text, including result journals, are BOM-free on both engines. `decisions-log.csv` intentionally retains its Excel BOM as the one data exception.
 
-Response files live under `Reports/Responses/Decision-<id>/`: `progress.json` stores checkbox state and UTC update time separately from the immutable decision. Each save creates a new block folder with `manifest.json`, `block.ps1` and `portal-steps.txt`. `latest-block.json` identifies the latest save. Both digests appear in the script header. Changed decisions invalidate saved progress/scripts; the dialog disables saving until reopened. Missing host configuration does not require another review if the record already contains targets. Records saved without targets still require a fresh review after configuration.
+Response files live under `Responses\Decision-<id>\` in the tool folder, beside `Reports`: `progress.json` stores checkbox state and UTC update time separately from the immutable decision. Each save creates a new block folder with `manifest.json`, `block.ps1` and `portal-steps.txt`. `latest-block.json` identifies the latest save. Both digests appear in the script header. Changed decisions invalidate saved progress/scripts; the dialog disables saving until reopened. Missing host configuration does not require another review if the record already contains targets. Records saved without targets still require a fresh review after configuration.
 
-Notices are resources in `app/locales/<locale>.json`. Add a locale resource (and `direction: rtl` where needed) to offer another language without code changes. The five dropdown labels have separate notices and checklists; historical `Delete` maps only to unwanted/no-block, and the existing confirmed-message-only release label maps to the confirmed-release workflow. Filled notice text and lookup recipient addresses stay on the host and are never saved in response reports.
+Notices are resources in `app/locales/<locale>.json`. Add a locale resource, with its required `direction` (`ltr` or `rtl`), to offer another language without code changes. The five dropdown labels have separate notices and checklists; historical `Delete` maps only to unwanted/no-block, and the existing confirmed-message-only release label maps to the confirmed-release workflow. Filled notice text and lookup recipient addresses stay on the host and are never saved in response reports.
 
 ## v2.4 cmdlets, roles and endpoints
 
@@ -175,7 +182,7 @@ Sources: [Exchange roles](https://learn.microsoft.com/en-us/exchange/permissions
 
 The dialog detects installed/loaded versions, explains incompatibility and never installs or upgrades. See [module compatibility](https://learn.microsoft.com/en-us/powershell/exchange/exchange-online-powershell-v2) and [trace module minimum](https://learn.microsoft.com/en-us/exchange/monitoring/trace-an-email-message/message-trace-modern-eac). Legacy trace cmdlets are not used; Microsoft announced deprecation beginning September 1, 2025 ([Exchange announcement](https://techcommunity.microsoft.com/blog/Exchange/announcing-general-availability-ga-of-the-new-message-trace-in-exchange-online/4420243)).
 
-The host defaults to seven days and permits 1–90 days. Sender, sender domain and subject come from the recorded decision, with an editable host-side search value. Exact sender filters are sent to both services. Subject uses the quarantine subject filter and exact local comparison; trace subject/domain searches use bounded local filtering to support the minimum module version. Link domains and URL contents require the manual Content Search procedure; trace does not supply message bodies. No automated URL matching occurs.
+The host defaults to seven days and permits 1–90 days. Sender, sender domain and subject come from the recorded decision, with an editable host-side search value. Exact sender filters are sent to both services. Subject uses the quarantine subject filter, and in trace `-Subject` with `-SubjectFilterType StartsWith`; both are followed by an exact local comparison. Trace domain searches use bounded local filtering. The quarantine query covers at most the last 30 days of the chosen window (trace covers all of it), and the status text says so. Link domains and URL contents require the manual Content Search procedure; trace does not supply message bodies. No automated URL matching occurs.
 
 [Message trace](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/get-messagetracev2) supports 90-day history, ten days per query, 1000 default/5000 maximum rows, and 100 requests per rolling five minutes. QRA uses 1000-row batches, ten-day windows and the documented last-recipient/received-time continuation. It spaces requests at least 3.1 seconds apart and stops on a repeated cursor or a service/throttling error. [Quarantine](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/get-quarantinemessage) uses Page/PageSize, SenderAddress or Subject, StartReceivedDate/EndReceivedDate and optional Type. Retention can be shorter than the requested period.
 
