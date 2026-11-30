@@ -2,6 +2,7 @@
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions','',Scope='Function',Target='New-RpState|New-RpManifest',Justification='Creates in-memory response objects; no external state is changed.')]
 param()
 $script:RpRoot = $PSScriptRoot
+$script:RpReportsDir = ''   # the host sets its Reports folder before any response file is read or written
 function Get-RpDecision([string]$Label, [string]$Locale = 'en') {
     if ($Locale -notmatch '\A[a-z]{2}(?:-[A-Z]{2})?\z') { throw 'Invalid notice locale.' }
     if ($Label -eq 'Delete') { $Label = 'Delete (unwanted, no block)' }
@@ -15,9 +16,12 @@ function Get-RpDecision([string]$Label, [string]$Locale = 'en') {
 }
 function Get-RpDigest([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() }
 function Get-RpFolder([string]$RecordPath) {
-    # <tool>\Responses, beside Reports and never inside it: Reports is the Sandbox's only writable mapping.
-    $tool = Split-Path -Parent (Split-Path -Parent $RecordPath)
-    Join-Path (Join-Path $tool 'Responses') ([IO.Path]::GetFileNameWithoutExtension($RecordPath))
+    # Responses is the sibling of the configured Reports folder, never inside it: Reports is the Sandbox's only writable mapping.
+    if (-not $script:RpReportsDir) { throw 'The Reports folder is not configured.' }
+    $reports = [IO.Path]::GetFullPath($script:RpReportsDir).TrimEnd('\')
+    $responses = Join-Path (Split-Path -Parent $reports) 'Responses'
+    if (($responses + '\').StartsWith($reports + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'The response folder would be inside Reports, which the Sandbox can write to.' }
+    Join-Path $responses ([IO.Path]::GetFileNameWithoutExtension($RecordPath))
 }
 function New-RpState([string]$RecordPath) {
     $record=[IO.File]::ReadAllText($RecordPath)|ConvertFrom-Json -ErrorAction Stop

@@ -10,6 +10,7 @@ BeforeAll {
     . (Join-Path $script:Repo 'src/SecurityReview/app/QraUi.ps1')
     $response = Join-Path $script:Repo 'src/SecurityReview/app/ResponsePack.ps1'
     if (Test-Path $response) { . $response }
+    $script:RpReportsDir = Join-Path $TestDrive 'Reports'
     $script:Labels = @('Delete and block','Release (false positive, submitted to Microsoft)','Release to user (bulk / marketing)','Delete (unwanted, no block)','Keep quarantined (pending verification)')
 }
 Describe 'Response feedback' {
@@ -56,9 +57,35 @@ Describe 'Response decisions and state' {
             { Get-RpDecision 'Delete and block' 'xx' } | Should -Throw "*locale 'xx'*direction*ltr*rtl*"
         } finally { $script:RpRoot = $real }
     }
-    It 'keeps response files in <tool>\Responses, beside Reports and never inside it' {
-        $record = Join-Path $TestDrive 'tool\Reports\Decision-demo.json'
-        Get-RpFolder $record | Should -BeExactly (Join-Path $TestDrive 'tool\Responses\Decision-demo')
+    It 'keeps response files beside the configured Reports folder, even for a record in a subfolder of it' {
+        $real = $script:RpReportsDir
+        try {
+            $script:RpReportsDir = Join-Path $TestDrive 'tool\Reports'
+            foreach ($record in 'tool\Reports\Decision-demo.json', 'tool\Reports\older\2026\Decision-demo.json') {
+                Get-RpFolder (Join-Path $TestDrive $record) | Should -BeExactly (Join-Path $TestDrive 'tool\Responses\Decision-demo')
+            }
+        } finally { $script:RpReportsDir = $real }
+    }
+    It 'saves a pack for a record in a subfolder of Reports outside Reports' {
+        $path = Join-Path $TestDrive 'Reports\older\Decision-nested.json'
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+        [IO.File]::WriteAllText($path,'{"final_decision":"Delete and block"}')
+        $v = [pscustomobject]@{Record=[pscustomobject]@{final_decision='Delete and block'};RecordPath=$path;RecordDigest=(Get-RpDigest $path);Targets=[pscustomobject]@{sha256=@('a'*64)}}
+        (Save-RpPack $v (New-RpManifest $v)).Folder | Should -BeLike (Join-Path $TestDrive 'Responses\Decision-nested\block-*')
+        (Save-RpState $path (New-RpState $path)) | Should -BeExactly (Join-Path $TestDrive 'Responses\Decision-nested\progress.json')
+        @(Get-ChildItem (Join-Path $TestDrive 'Reports') -Recurse -Include 'block.ps1','progress.json','latest-block.json').Count | Should -Be 0
+    }
+    It 'refuses a response folder inside Reports, or no configured Reports folder' {
+        $real = $script:RpReportsDir
+        try {
+            $script:RpReportsDir = Join-Path $TestDrive 'tool\Responses'
+            { Get-RpFolder (Join-Path $script:RpReportsDir 'Decision-demo.json') } | Should -Throw '*inside Reports*'
+            $script:RpReportsDir = ''
+            { Get-RpFolder (Join-Path $TestDrive 'Reports\Decision-demo.json') } | Should -Throw '*Reports folder is not configured*'
+        } finally { $script:RpReportsDir = $real }
+    }
+    It 'is given the Reports folder by the launcher' {
+        [IO.File]::ReadAllText((Join-Path $script:Repo 'src/SecurityReview/app/Launcher.ps1')) | Should -Match '(?m)^\$script:RpReportsDir = \$Reports\r?$'
     }
     It 'writes progress separately without touching the decision and without a BOM' {
         $path = Join-Path $TestDrive 'Reports\Decision-demo.json'
@@ -408,7 +435,7 @@ Describe 'Response dialog choices and exclusions' {
             New-RpDialog @($context) -NoAutoStart
         }
     }
-    It 'labels each optional domain by type and warns about outbound mail only beside sender domains' {
+    It 'labels each optional domain by type and warns about outbound mail beside sender domains' {
         $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';sender_domain='outside.example';domains=@('tenant.hosting.example');urls=@();sha256=@()})
         try {
             $d.DomainChecks.Count | Should -Be 2
@@ -420,16 +447,63 @@ Describe 'Response dialog choices and exclusions' {
             $warnings.Count | Should -Be 1
             $d.Domains.GetRow($warnings[0]) | Should -Be ($d.Domains.GetRow($d.DomainChecks[0])+1)
             $warnings[0].ForeColor | Should -Be $C.Warning
-            $d.Warning.Text | Should -BeNullOrEmpty
+            $d.Warning.Text | Should -BeExactly (Get-RpOutboundWarning) -Because 'the default sender address is a Sender entry'
             $d.DomainChecks[1].Checked=$true
             (@($d.Manifest.Entries|Where-Object Type -eq 'Url').Value) | Should -Be 'tenant.hosting.example'
             @($d.Manifest.Entries|Where-Object {$_.Value -ceq 'outside.example'}).Count | Should -Be 0
+        } finally {$d.Form.Dispose()}
+    }
+    It 'warns about outbound mail whenever the pack has a sender <Kind> entry' -ForEach @(
+        @{Kind='address';Address='s@outside.example';Domain='';Tick=$false},
+        @{Kind='domain';Address='';Domain='outside.example';Tick=$true}
+    ) {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender=$Address;sender_domain=$Domain;domains=@();urls=@();sha256=@('a'*64)})
+        try {
+            if($Tick){
+                $d.Warning.Text | Should -BeNullOrEmpty -Because 'no Sender entry yet'
+                $d.DomainChecks[0].Checked=$true
+            }
+            $d.Warning.Text | Should -BeExactly (Get-RpOutboundWarning)
+            $d.Warning.ForeColor | Should -Be $C.Warning
+            $d.Panel.RowStyles[2].Height | Should -BeGreaterThan 0
+            if($Tick){$d.DomainChecks[0].Checked=$false;$d.Warning.Text | Should -BeNullOrEmpty}
+        } finally {$d.Form.Dispose()}
+    }
+    It 'keeps the action buttons visible and every checklist step unclipped at minimum size' {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';sender_domain='outside.example';domains=@('tenant.hosting.example');urls=@('https://outside.example:8443/signin');sha256=@('a'*64)})
+        try {
+            $d.Form.Size=$d.Form.MinimumSize
+            $d.Form.ShowInTaskbar=$false;$d.Form.Opacity=0;$d.Form.StartPosition='Manual';$d.Form.Location=New-Object Drawing.Point(-32000,-32000)
+            $d.Form.Show();[Windows.Forms.Application]::DoEvents()
+            $page=$d.Tabs.TabPages[0]
+            foreach($button in $d.SaveBlock,$d.PortalButton,$d.OpenPack){
+                $button.Parent.Parent | Should -Be $page -Because 'outside the scrolling panel'
+                $shown=$page.RectangleToClient($button.RectangleToScreen($button.ClientRectangle))
+                $page.ClientRectangle.Contains($shown) | Should -BeTrue -Because "$($button.Text) must stay on screen"
+            }
+            $d.Panel.Bottom | Should -BeLessOrEqual $d.SaveBlock.Parent.Top -Because 'the scroll area ends above the buttons'
+            foreach($check in $d.Checks){
+                # CheckBox.GetPreferredSize ignores wrapping: measure the text in the width beside the box.
+                $room=New-Object Drawing.Size(($check.Width-(S 18)),0)
+                $needed=[Windows.Forms.TextRenderer]::MeasureText($check.Text,$check.Font,$room,[Windows.Forms.TextFormatFlags]::WordBreak).Height
+                $check.Height | Should -BeGreaterOrEqual $needed -Because $check.Text
+            }
+        } finally {$d.Form.Close();$d.Form.Dispose()}
+    }
+    It 'shows no action strip for a decision without a block' {
+        $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';urls=@();sha256=@()})
+        try {
+            $d.Context.Record.final_decision='Delete';Set-RpContext $d
+            $d.Actions.Height | Should -BeGreaterThan 0
+            $d.Actions.Controls.Count | Should -Be 3
+            $d.Warning.Text | Should -BeNullOrEmpty
         } finally {$d.Form.Dispose()}
     }
     It 'shows no outbound warning when only link domains can be chosen' {
         $d=Get-RpChoiceDialog ([pscustomobject]@{sender='';sender_domain='';domains=@('tenant.hosting.example');urls=@();sha256=@('a'*64)})
         try {
             $d.DomainChecks.Count | Should -Be 1
+            $d.Warning.Text | Should -BeNullOrEmpty
             @($d.Domains.Controls|Where-Object {$_.Text -match 'warning'}).Count | Should -Be 0
         } finally {$d.Form.Dispose()}
     }

@@ -395,6 +395,7 @@ $Root         = Split-Path -Parent $PSScriptRoot
 $AppDir       = $PSScriptRoot
 $Incoming     = Join-Path $Root 'Incoming'
 $Reports      = Join-Path $Root 'Reports'
+$script:RpReportsDir = $Reports
 $ProfilesDir  = Join-Path $Root 'Profiles'
 $ConfigDir    = Join-Path $Root 'config'
 $ConfigFile   = Join-Path $ConfigDir 'organization.json'

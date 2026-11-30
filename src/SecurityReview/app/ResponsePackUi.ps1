@@ -60,8 +60,10 @@ function Update-RpManifest($d) {
     if(-not $d.SaveBlock.Enabled){
         $reason=if(@($d.Manifest.Excluded).Count){'No block entries: every value was excluded (listed below).'}else{Get-QraBlockReason $d.Context.Record $d.ConfigPath}
     }
-    $d.Warning.Text=[string]$reason
-    Set-RpRow $d 2 $d.Warning $(if($reason){48}else{0})
+    # Any Sender entry (address or domain) also rejects outbound mail, whether or not a domain choice is on screen.
+    $notice=if(@($d.Manifest.Entries|Where-Object Type -eq 'Sender').Count){Get-RpOutboundWarning}else{$reason}
+    $d.Warning.Text=[string]$notice
+    Set-RpRow $d 2 $d.Warning $(if($notice){48}else{0})
     $excluded=Get-RpExcludedText $d.Manifest
     $d.Excluded.Text=if($excluded){"Excluded values - not blocked by this pack:`r`n$excluded"}else{''}
     Set-RpRow $d 5 $d.Excluded $(if($excluded){104}else{0})
@@ -102,13 +104,13 @@ function Set-RpContext($d) {
     $decision=Get-RpDecision $d.Context.Record.final_decision $d.Locale
     $d.Notice.Text=$decision.Notice
     $blocking=$d.Context.Record.final_decision -eq 'Delete and block'
-    foreach($control in @($d.SaveBlock,$d.PortalButton,$d.OpenPack)){$control.Visible=$blocking}
+    foreach($control in @($d.Actions,$d.SaveBlock,$d.PortalButton,$d.OpenPack)){$control.Visible=$blocking}
     if($blocking){if(-not $d.Tabs.TabPages.Contains($d.Portal)){[void]$d.Tabs.TabPages.Add($d.Portal)}}else{$d.Tabs.TabPages.Remove($d.Portal)}
     $d.Checklist.Controls.Clear();$d.Checks.Clear()
     $row=0
     $d.Checklist.RowStyles.Clear()
     foreach($step in $decision.Steps){
-        [void]$d.Checklist.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',(S 36))))
+        [void]$d.Checklist.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',(S 42))))   # two wrapped lines at minimum width
         $check=New-Object Windows.Forms.CheckBox
         $check.Text=$step.Title;$check.AutoSize=$false;$check.Dock='Fill';$check.Font=New-Font 10
         $check.Checked=($d.State.Steps[$step.Id] -eq $true);$check.Tag=$step.Id
@@ -129,7 +131,7 @@ function Set-RpContext($d) {
     }
     $d.Checklist.RowCount=$row+1
     [void]$d.Checklist.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
-    Set-RpRow $d 1 $d.Checklist (36*$row+8)
+    Set-RpRow $d 1 $d.Checklist (42*$row+8)
     Set-RpDomainList $d
     $d.Status.Text=if($d.State.Stale){'Saved checklist is stale. The decision changed; review the steps again.'}else{'Progress is saved separately from the decision. QRA does not carry out these actions.'}
     if(-not $d.NoAutoStart){
@@ -163,8 +165,8 @@ function New-RpDialog {
     $tabs=New-Object Windows.Forms.TabControl;$tabs.Dock='Fill';$tabs.Font=New-Font 10
     Set-Access $tabs 'Response sections'
     $response=New-Object Windows.Forms.TabPage;$response.Text='Response';$response.BackColor=$C.Card
-    $panel=New-Object Windows.Forms.TableLayoutPanel;$panel.Dock='Fill';$panel.ColumnCount=1;$panel.RowCount=7
-    foreach($height in 32,224,48,32,92,104,52){[void]$panel.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))}
+    $panel=New-Object Windows.Forms.TableLayoutPanel;$panel.Dock='Fill';$panel.ColumnCount=1;$panel.RowCount=6
+    foreach($height in 32,260,48,32,92,104){[void]$panel.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height)))}
     $panel.AutoScroll=$true
     $openCount=New-RpLabel '' $true
     $checklist=New-Object Windows.Forms.TableLayoutPanel;$checklist.Dock='Fill';$checklist.AutoScroll=$true;$checklist.ColumnCount=2
@@ -178,14 +180,15 @@ function New-RpDialog {
     $excluded=New-Object Windows.Forms.TextBox;$excluded.Multiline=$true;$excluded.ReadOnly=$true;$excluded.ScrollBars='Vertical';$excluded.Dock='Fill';$excluded.Font=New-Font 10
     $excluded.BackColor=$C.Card;$excluded.ForeColor=$C.Warning
     Set-Access $excluded 'Excluded values and reasons'
-    $actions=New-Object Windows.Forms.FlowLayoutPanel;$actions.Dock='Fill'
+    # Docked below the scrolling panel, so the buttons stay on screen at any window size.
+    $actions=New-Object Windows.Forms.FlowLayoutPanel;$actions.Dock='Bottom';$actions.Height=52
     $save=New-QraButton 'Save script + portal steps' 'Primary';$save.AutoSize=$true
     $portalButton=New-QraButton 'View portal steps' 'Secondary';$portalButton.AutoSize=$true
     $openPack=New-QraButton 'Open saved pack folder' 'Secondary';$openPack.AutoSize=$true
     $actions.Controls.AddRange(@($save,$portalButton,$openPack))
     $panel.Controls.Add($openCount,0,0);$panel.Controls.Add($checklist,0,1);$panel.Controls.Add($warning,0,2)
-    $panel.Controls.Add($domainTitle,0,3);$panel.Controls.Add($domains,0,4);$panel.Controls.Add($excluded,0,5);$panel.Controls.Add($actions,0,6)
-    $response.Controls.Add($panel)
+    $panel.Controls.Add($domainTitle,0,3);$panel.Controls.Add($domains,0,4);$panel.Controls.Add($excluded,0,5)
+    $response.Controls.Add($panel);$response.Controls.Add($actions)
     $portal=New-Object Windows.Forms.TabPage;$portal.Text='Portal steps'
     $portalTabs=New-Object Windows.Forms.TabControl;$portalTabs.Dock='Fill';Set-Access $portalTabs 'Block list types';$portal.Controls.Add($portalTabs)
     $noticePage=New-Object Windows.Forms.TabPage;$noticePage.Text='User notice'
@@ -206,7 +209,7 @@ function New-RpDialog {
     $root.Controls.Add($selector,0,0);$root.Controls.Add($status,0,1);$root.Controls.Add($tabs,0,2);$root.Controls.Add($bottom,0,3);$f.Controls.Add($root)
     $d=[pscustomobject]@{Form=$f;Records=$Records;Verify=$Verify;ConfigPath=$ConfigPath;Locale=$Locale;NoAutoStart=[bool]$NoAutoStart;Selector=$selector;Status=$status;
         Tabs=$tabs;Portal=$portal;PortalTabs=$portalTabs;PortalCopies=(New-Object Collections.Generic.List[object]);Checklist=$checklist;Checks=(New-Object Collections.Generic.List[object]);
-        OpenCount=$openCount;DomainTitle=$domainTitle;PortalButton=$portalButton;OpenPack=$openPack;Warning=$warning;Domains=$domains;DomainChecks=(New-Object Collections.Generic.List[object]);Excluded=$excluded;Panel=$panel;SaveBlock=$save;Notice=$notice;Find=$find;Context=$null;State=$null;Manifest=$null;Timer=$null;ConfigDigest='' }
+        OpenCount=$openCount;DomainTitle=$domainTitle;PortalButton=$portalButton;OpenPack=$openPack;Warning=$warning;Domains=$domains;DomainChecks=(New-Object Collections.Generic.List[object]);Excluded=$excluded;Panel=$panel;Actions=$actions;SaveBlock=$save;Notice=$notice;Find=$find;Context=$null;State=$null;Manifest=$null;Timer=$null;ConfigDigest='' }
     $f.Tag=$d
     $selector.Add_SelectedIndexChanged({Set-RpContext $this.FindForm().Tag})
     $openPack.Add_Click({

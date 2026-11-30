@@ -936,6 +936,7 @@ Describe 'Launcher: sandbox profile settings' {
     It 'never gives the Sandbox write access to the response folder' {
         . (Join-Path (Split-Path -Parent $script:LauncherPath) 'ResponsePack.ps1')
         $toolRoot = (Get-Variable -Name Root -Scope Global).Value
+        $script:RpReportsDir = Join-Path $toolRoot 'Reports'
         $responses = Split-Path -Parent (Get-RpFolder (Join-Path $toolRoot 'Reports\Decision-demo.json'))
         $responses | Should -Be (Join-Path $toolRoot 'Responses')
         $under = { param($child, $parent) ($child.TrimEnd('\') + '\').StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }
