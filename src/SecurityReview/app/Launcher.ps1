@@ -10,7 +10,7 @@ Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (TextRenderer, crisp ClearType) instead of the .NET Framework default GDI+,
 # which looked thin and grey next to the kit's own painted text. Only allowed before the first control exists, so it runs first.
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ } # too late if a control already exists: keep the default
-$AppVersion   = '2.3.2'   # read by the start-up splash, so it is set before anything else
+$AppVersion   = '2.3.3'   # read by the start-up splash, so it is set before anything else
 
 # ---------------------------------------------------------------- start-up: single instance, then a splash while the window is built
 # Only for a real GUI run (not -Screenshot, -NoGui or inside the Sandbox). Plain WinForms and .NET only: nothing here needs Add-Type or the UI kit,
@@ -582,7 +582,7 @@ function ConvertTo-ReadinessResult($result) {
 }
 # Which display path the kit chose (painted controls or plain WinForms). Runs on the UI thread, not in the runspace.
 function Get-DisplayCheck([bool]$native = $script:UiNative, [string]$reason = $script:QraDisplayReason) {
-    if ($native) { return (New-Check 'display' 'Display: enhanced' 'INFO' 'Enhanced (painted controls)') }
+    if ($native) { return }
     return (New-Check 'display' 'Display: basic' 'INFO' "Basic ($reason)")
 }
 
@@ -732,17 +732,21 @@ function Initialize-OrgConfig {
     [System.IO.File]::WriteAllText($ConfigFile, $tpl, (New-Object System.Text.UTF8Encoding($false)))
 }
 function Get-OrgConfigCheck {
+    $missing = New-Check 'orgcfg' 'Organization domains not configured' 'WARN' 'Set org_domains in config\organization.json so the Sandbox can verify ownership of the From domain.' 'Edit'
     if (-not (Test-Path -LiteralPath $ConfigFile)) {
-        return (New-Check 'orgcfg' 'Organisation settings' 'INFO' 'Not set. Add your domains and executive names so impersonation and look-alike checks know what "you" look like.' 'Edit')
+        return $missing
     }
     try {
         $cfg = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
     } catch {
         return (New-Check 'orgcfg' 'Organisation settings' 'WARN' 'organization.json is not valid JSON (check commas and quotes). The review will run without it.' 'Edit')
     }
-    $doms = @($cfg.org_domains | Where-Object { $_ -and $_ -ne 'example.com' })
+    $doms = @(if ($cfg.org_domains -is [array]) {
+        $cfg.org_domains | Where-Object { $_ -is [string] } | ForEach-Object { $_.Trim().TrimEnd('.') } |
+            Where-Object { $_ -match '^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+$' -and $_ -ne 'example.com' }
+    })
     $vips = @($cfg.vip_display_names | Where-Object { $_ -and $_ -notmatch '^First Last' })
-    if (-not $doms.Count) { return (New-Check 'orgcfg' 'Organisation settings' 'INFO' 'Still has example values. Add your real domains and executive names.' 'Edit') }
+    if (-not $doms.Count) { return $missing }
     return (New-Check 'orgcfg' 'Organisation settings' 'OK' "$($doms.Count) domain(s): $(($doms | Select-Object -First 3) -join ', ')$(if ($doms.Count -gt 3) { '...' }); $($vips.Count) executive name(s)." 'Edit')
 }
 
@@ -1801,8 +1805,8 @@ function Get-ReviewedDecisionsText($reviewed, $incomingNames) {
     return ($L -join "`r`n")
 }
 function Test-DecisionHasIocs($d) {
-    $io = $d.iocs
-    return [bool]($io.sender -or $io.sender_domain -or $io.domains -or $io.urls -or $io.sha256 -or $d.spoof_pair)
+    if ($d.final_decision -notin 'Delete and block','Delete') { return $false }
+    return [bool](Get-QraBlockTargetSet $d.iocs $ConfigFile)
 }
 # Pure: the tone of a recorded decision ('Danger' | 'Success' | 'Warning' | 'Info'). Keep/verify wins over release, release over delete/block.
 function Get-DecisionTone($finalDecision) {
@@ -2020,14 +2024,12 @@ function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $display
     } catch { $null = $_ } finally { foreach ($s in $streams) { $s.Dispose() } } # hash/read failure falls back to no block list
 }
 function Get-BlockListText($d) {
-    $io = $d.iocs
+    if ($d.final_decision -notin 'Delete and block','Delete') { return '' }
+    $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
+    if (-not $io) { return '' }
     $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
     $L = @("# Block list from Quarantine Review Assistant - $($d.recorded_local) - decision: $($d.final_decision)",
            '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
-    if ($d.spoof_pair -and [string]$d.final_decision -like 'Release*') {
-        $L += '# SPOOF ALLOW PAIR (Tenant Allow/Block List > Spoofed senders > Add > Allow, External)'; $L += [string]$d.spoof_pair; $L += ''
-        return ($L -join "`r`n")
-    }
     if ($io.sender) { $L += '# Sender'; $L += [string]$io.sender; $L += '' }
     if ($io.sender_domain) { $L += '# Sender domain'; $L += [string]$io.sender_domain; $L += '' }
     $doms = @($io.domains | Where-Object { $_ }); if ($doms.Count) { $L += '# Link domains (URLs tab)'; $L += $doms; $L += '' }
@@ -2039,16 +2041,17 @@ function Get-BlockListText($d) {
 # One block list for several decisions: the union of their IOCs (senders, domains and hashes lower-cased), each value once, every section sorted. One record gives
 # exactly Get-BlockListText.
 function Get-CombinedBlockListText($records) {
-    $recs = @($records | Where-Object { $_ })
+    $recs = @($records | Where-Object { $_.final_decision -in 'Delete and block','Delete' })
+    if (-not $recs.Count) { return '' }
     if ($recs.Count -eq 1) { return (Get-BlockListText $recs[0]) }
     $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
     $newSet = { param($cmp) New-Object 'System.Collections.Generic.SortedSet[string]' $cmp }
-    $spoof = & $newSet ([StringComparer]::OrdinalIgnoreCase); $senders = & $newSet ([StringComparer]::OrdinalIgnoreCase)
+    $senders = & $newSet ([StringComparer]::OrdinalIgnoreCase)
     $sdoms = & $newSet ([StringComparer]::OrdinalIgnoreCase); $doms = & $newSet ([StringComparer]::OrdinalIgnoreCase)
     $urls = & $newSet ([StringComparer]::Ordinal); $shas = & $newSet ([StringComparer]::OrdinalIgnoreCase)
     foreach ($d in $recs) {
-        if ($d.spoof_pair -and [string]$d.final_decision -like 'Release*') { [void]$spoof.Add([string]$d.spoof_pair); continue }
-        $io = $d.iocs
+        $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
+        if (-not $io) { continue }
         if ($io.sender) { [void]$senders.Add(([string]$io.sender).ToLowerInvariant()) }
         if ($io.sender_domain) { [void]$sdoms.Add(([string]$io.sender_domain).ToLowerInvariant()) }
         foreach ($x in @($io.domains | Where-Object { $_ })) { [void]$doms.Add(([string]$x).ToLowerInvariant()) }
@@ -2056,9 +2059,9 @@ function Get-CombinedBlockListText($records) {
         foreach ($x in @($io.sha256 | Where-Object { $_ })) { [void]$shas.Add(([string]$x).Split(' ')[0].ToLowerInvariant()) }
     }
     $newest = ($recs | ForEach-Object { [string]$_.recorded_local } | Sort-Object | Select-Object -Last 1)
+    if (-not ($senders.Count -or $sdoms.Count -or $doms.Count -or $urls.Count -or $shas.Count)) { return '' }
     $L = @("# Block list from Quarantine Review Assistant - $($recs.Count) decisions, newest recorded $newest",
            '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
-    if ($spoof.Count) { $L += '# SPOOF ALLOW PAIR (Tenant Allow/Block List > Spoofed senders > Add > Allow, External)'; $L += @($spoof); $L += '' }
     if ($senders.Count) { $L += '# Sender'; $L += @($senders); $L += '' }
     if ($sdoms.Count) { $L += '# Sender domain'; $L += @($sdoms); $L += '' }
     if ($doms.Count) { $L += '# Link domains (URLs tab)'; $L += @($doms); $L += '' }

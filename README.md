@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.2
+# Quarantine Review Assistant v2.3.3
 
 [![License: MIT](https://img.shields.io/github/license/MahmoudGooda/quarantine-review-assistant)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/MahmoudGooda/quarantine-review-assistant?display_name=tag)](https://github.com/MahmoudGooda/quarantine-review-assistant/releases)
@@ -105,6 +105,13 @@ official Python embeddable package from python.org, once, checked against a pinn
 | ![The Decision tab](docs/screenshots/decision.png) | ![The Findings tab](docs/screenshots/evidence.png) | ![Recording a decision](docs/screenshots/reviewer-action.png) |
 
 ![Explain this attachment with a synthetic shortcut](docs/screenshots/explain.png)
+
+### Configure organization domains
+
+In launcher step 1, choose **Edit** on the organization settings row. Set `org_domains` in
+`config/organization.json` to a JSON array such as `["office.example", "mail.office.example", "alias.example"]`.
+List every accepted sending domain, alias and subdomain explicitly. The Sandbox compares the visible
+From mailbox domain with this list offline. Missing settings or the unchanged template leave ownership unknown.
 
 ## Release-request intake (optional)
 
@@ -214,6 +221,7 @@ The review tool covers one step. The plan is a small kit for the whole life of a
 |---|---|---|
 | v2.3 | **Release-request intake.** List pending release requests using read-only Exchange Online PowerShell and export password-protected messages to `Incoming`. | Released |
 | v2.3.2 | Explain this attachment: plain-language, evidence-backed explanation per attachment (static, standard library only) | Released |
+| v2.3.3 | Verify sender ownership against configured domains, distinguish authentication failures from credential evidence, and release only independently confirmed messages. | Released |
 | v2.4 | **Response pack.** Save the Defender steps checklist with the decision, export the block list as a `New-TenantAllowBlockListItems` script or CSV, find other copies with message trace or Content search, and provide a user-notification template. | Planned |
 | v2.5 | **Batch mode.** Analyze a folder of user-reported messages in one summary, remember the reviewer's name and improve `.msg` handling. | Planned |
 | v2.6 | **Decisions dashboard.** Summarize monthly review volume, malicious messages, false positives and common message types from `decisions-log.csv`. | Planned |

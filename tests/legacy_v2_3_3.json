@@ -4,8 +4,8 @@
       {
         "severity": "medium",
         "code": "DMARC_FAIL",
-        "title": "DMARC failed (sender has no enforced policy)",
-        "detail": "sender.example has a weak/monitor-only DMARC set-up. Very common sender misconfiguration - proves nothing on its own.",
+        "title": "DMARC failed without a reported enforcement action",
+        "detail": "DMARC failed. The receiving system did not report an explicit DMARC enforcement action in the captured result.",
         "where": "Message 1",
         "attack": ""
       },
@@ -39,13 +39,14 @@
     "decision": {
       "outcome": "VERIFY",
       "auth_only": true,
-      "spoof_pair": "sender.example, hosting.example",
+      "spoof_pair": "",
       "title": "KEEP QUARANTINED - VERIFY FIRST",
       "color": "amber",
-      "summary": "Not proven malicious, but there are warning signs. Release only if every check below is confirmed.",
+      "summary": "Do not release until the sending system and this message are independently confirmed.",
       "confidence": "Medium",
-      "why": "Only the sender authentication fails; the content, links and attachments show no attack. This is the classic pattern of a legitimate sender whose SPF/DKIM/DMARC is not set up for the service they send from. Confirm with the sender, then release and report it as a false positive.",
-      "message_type": "Ordinary message",
+      "possible_cause": "Check the organization’s accepted sending domains. Then confirm this message with the sender or service owner through contact details you already have.",
+      "why": "Sender authentication failed. The inspected content supplied no independent attack evidence. Do not release until the sending system and this message are independently confirmed.",
+      "message_type": "Unauthenticated sender (organization ownership unknown)",
       "microsoft_note": "",
       "scorecard": [
         {
@@ -54,7 +55,7 @@
           "status": "amber",
           "answer": "Not proven - authentication fails. Often a sender misconfiguration, not an attack; confirm with the sender.",
           "evidence": [
-            "[MEDIUM] DMARC failed (sender has no enforced policy)",
+            "[MEDIUM] DMARC failed without a reported enforcement action",
             "[MEDIUM] Microsoft composite authentication failed",
             "[MEDIUM] SPF fail"
           ]
@@ -97,8 +98,8 @@
           "required": true
         },
         {
-          "id": "known",
-          "text": "The sender is a known contact or an existing business relationship.",
+          "id": "system",
+          "text": "The sending system and this specific message were confirmed through an independently known channel.",
           "required": true
         },
         {
@@ -107,8 +108,8 @@
           "required": true
         }
       ],
-      "if_all_yes": "Release, submit as a false positive and allow only the spoofed-sender pair.",
-      "if_any_no": "Do not release. Delete and block (see steps).",
+      "if_all_yes": "Release this confirmed message only.",
+      "if_any_no": "Keep this message quarantined until verification is complete.",
       "steps": {
         "DELETE": [
           "Defender portal > Email & collaboration > Review > Quarantine: select the message > Delete messages (permanent).",
@@ -125,17 +126,7 @@
           "Answer the checks on the left. The recommendation updates: release only if every required check is \"Yes\"."
         ],
         "RELEASE": [
-          "Quarantine: select the message > Release > Release to all recipients.",
-          "Tick \"Submit the message to Microsoft to improve detection\" so it learns from the false positive.",
-          "Only if you trust this sender long-term, also allow similar messages (creates a temporary Tenant Allow/Block List entry; default 30 days). Not available for malware/high-confidence phishing - use Submissions for those.",
-          "Do NOT add the domain to anti-spam allowed lists or create mail-flow rules that bypass filtering (Microsoft secure-by-default ignores them for high-confidence threats)."
-        ],
-        "RELEASE_SPOOF": [
-          "Quarantine: select the message > Release > Release to all recipients.",
-          "Submissions > Emails > Submit to Microsoft > \"Should not have been blocked\", and turn on the option to allow emails with similar attributes. For a spoof detection this adds the sender + sending-infrastructure pair to Tenant Allow/Block List > Spoofed senders.",
-          "Recurring sender? Add that domain pair yourself in Tenant Allow/Block List > Spoofed senders > Add (Allow, External) - see \"Spoof allow pair\" below. It allows only this sender from this infrastructure, not anyone using the domain.",
-          "Do NOT add the whole domain to anti-spam allowed domains or create a mail-flow rule that bypasses filtering.",
-          "Tell the sender (via their usual contact) that their SPF/DKIM/DMARC does not cover the service they send from, so they can fix it. Their domain is spoofable until they do."
+          "Release this confirmed message only."
         ],
         "BULK": [
           "If the user wants it: Quarantine > Release to that user (or let them release it themselves).",
@@ -149,8 +140,8 @@
         ]
       },
       "iocs": {
-        "sender": "alice@sender.example",
-        "sender_domain": "sender.example",
+        "sender": "",
+        "sender_domain": "",
         "urls": [],
         "domains": [],
         "sha256": [],
@@ -161,8 +152,8 @@
     },
     "assessment": {
       "level": "SUSPICIOUS",
-      "headline": "Suspicious indicators - verify before any release.",
-      "advice": "Confirm with the sender through a known channel (phone/Teams - not by replying). Release only if the business reason and the attachment are confirmed.",
+      "headline": "Do not release until the sending system and this message are independently confirmed.",
+      "advice": "Sender authentication failed. The inspected content supplied no independent attack evidence. Do not release until the sending system and this message are independently confirmed.",
       "counts": {
         "high": 0,
         "medium": 3,
@@ -657,7 +648,7 @@
       "summary": "This message is malicious or fraudulent. Do not release it.",
       "confidence": "Medium",
       "why": "1 of 4 independent checks are red.",
-      "message_type": "Credential phishing (link)",
+      "message_type": "Credential phishing (deceptive link)",
       "microsoft_note": "",
       "scorecard": [
         {

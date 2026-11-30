@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.2
+# Quarantine Review Assistant v2.3.3
 
 Offline review of emails held in **Microsoft Defender / EOP quarantine**, done inside a disposable,
 network-less **Windows Sandbox**. It inventories the message, its attachments and anything nested in them
@@ -83,20 +83,7 @@ the human checks close that gap.
 
 ### When only sender authentication fails
 
-A message that fails SPF, DKIM or DMARC but has no dangerous links, attachments or requests is usually a legitimate
-sender with a mis-configured mail set-up, for example a new hosting provider that is not in their SPF record. The
-tool treats this as **KEEP QUARANTINED, VERIFY FIRST**, not **DELETE**. Real impersonation is still treated as an
-attack: a fake display name, a look-alike domain, spoofing your own domain or one of your executives.
-
-After you confirm the sender through contact details you already have:
-
-1. **Release** the message.
-2. On the **Submissions** page, report it to Microsoft as *Should not have been blocked*, and turn on the option to
-   allow emails with similar attributes.
-3. If the sender writes to you regularly, add the **spoof allow pair** the tool shows (`sender domain, sending
-   infrastructure`) under Tenant Allow/Block List > Spoofed senders. This allows only that sender from that
-   infrastructure. Do **not** add the whole domain to the anti-spam allowed domains.
-4. Tell the sender to fix their SPF, DKIM and DMARC records.
+Keep the message quarantined until the sending system and this message are independently confirmed. For an internal domain, contact the service owner. For an external sender, use contact details you already have. Confirmation releases this message only. Ask the service owner to correct SPF or DKIM alignment.
 
 ### Organisation settings (recommended)
 
@@ -104,7 +91,7 @@ Launcher > *Organisation settings* > **Edit** opens `config\organization.json`. 
 
 | Setting | Used for |
 |---|---|
-| `org_domains` | Your domains, for look-alike detection |
+| `org_domains` | JSON array of accepted sending domains, including each alias and subdomain explicitly. For example, `["office.example", "mail.office.example"]`. An exact match establishes internal ownership. An absent list or the unchanged template leaves ownership unknown. |
 | `vip_display_names` | Executives, for impersonation detection |
 | `m365_tenant_names` | Your tenants, to flag documents hosted in other organisations' Microsoft 365 |
 | `trusted_partner_domains` | Context in the decision |

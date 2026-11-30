@@ -39,7 +39,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-VERSION = '2.3.2'
+VERSION = '2.3.3'
 
 # Isolated mode excludes the script directory from the import search path.
 _explain_spec = importlib.util.spec_from_file_location('attachment_explain', Path(__file__).with_name('attachment_explain.py'))
@@ -709,6 +709,10 @@ class _LinkParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.links = []           # (url, tag, attr, anchor_text)
         self.forms = []           # action urls
+        self.form_actions = {}
+        self.password_form_ids = set()
+        self.password_actions = set()
+        self.current_action = ''
         self.password_inputs = 0
         self.meta_refresh = []
         self.scripts = 0
@@ -727,11 +731,18 @@ class _LinkParser(HTMLParser):
         elif tag in ('area', 'link') and a.get('href'):
             self.links.append((a['href'], tag, 'href', ''))
         elif tag == 'form':
-            self.forms.append(a.get('action', ''))
+            self.current_action = a.get('action', '')
+            self.forms.append(self.current_action)
+            if a.get('id'):
+                self.form_actions.setdefault(a['id'], self.current_action)
             if a.get('action'):
                 self.links.append((a['action'], 'form', 'action', ''))
         elif tag == 'input' and a.get('type', '').lower() == 'password':
             self.password_inputs += 1
+            if 'form' in a:
+                self.password_form_ids.add(a['form'])
+            elif self.current_action:
+                self.password_actions.add(self.current_action)
         elif tag == 'meta' and a.get('http-equiv', '').lower() == 'refresh':
             content = a.get('content', '')
             m = re.search(r'url\s*=\s*[\'"]?([^\'";]+)', content, re.I)
@@ -758,6 +769,8 @@ class _LinkParser(HTMLParser):
             self.hidden_text += 1
 
     def handle_endtag(self, tag):
+        if tag == 'form':
+            self.current_action = ''
         if tag == 'a' and self._a_stack:
             href, txt = self._a_stack.pop()
             if href:
@@ -926,6 +939,10 @@ def analyze_html(rep: Report, node: dict, data: bytes, where: str, ctx: dict, is
     src = 'attachment: ' + node['name'] if is_attachment else ('message body' if ' > ' not in where else f'body of {where}')
     for url, tag, attr, anchor in p.links:
         add_url(rep, url, src + ('' if tag == 'a' else f' ({tag} {attr})'), anchor, ctx)
+    for action in p.password_actions | {p.form_actions.get(i, '') for i in p.password_form_ids}:
+        entry = rep.urls.get(_norm_url(action))
+        if entry and entry['host']:
+            entry['block_evidence'] = 'CRED_FORM'
     extract_urls_from_text(rep, '\n'.join(p.text), src, ctx)
     if is_attachment:
         # Legit business mail rarely carries HTML/SVG attachments.
@@ -1303,19 +1320,39 @@ def walk_zip(rep: Report, parent: dict, zf: zipfile.ZipFile, where: str, budget:
 
 
 # =========================================================================== header analysis
+def dmarc_result(value: str) -> tuple[str, str]:
+    # Ignore comments (including nested comments) before examining method clauses.
+    depth = 0
+    clean = []
+    for char in value:
+        if char == '(':
+            depth += 1
+        elif char == ')' and depth:
+            depth -= 1
+        elif not depth:
+            clean.append(char)
+    for clause in ''.join(clean).split(';'):
+        match = re.match(r'\s*dmarc\s*=\s*([a-z]+)\b', clause, re.I)
+        if match:
+            action = re.search(r'(?<!\S)action\s*=\s*([\w.-]+)', clause[match.end():], re.I)
+            return match[1].lower(), action[1].lower() if action else ''
+    return '', ''
+
+
 def parse_auth_results(values: list[str]) -> dict:
     out = {}
     for v in values:
-        for key in ('spf', 'dkim', 'dmarc', 'compauth', 'arc'):
+        if 'dmarc' not in out:
+            result, action = dmarc_result(v)
+            if result:
+                out.update(dmarc=result, dmarc_action=action)
+        for key in ('spf', 'dkim', 'compauth', 'arc'):
             m = re.search(rf'(?i)\b{key}\s*=\s*([a-z]+)', v)
             if m and key not in out:
                 out[key] = m.group(1).lower()
         m = re.search(r'(?i)\breason\s*=\s*(\d+)', v)
         if m and 'reason' not in out:
             out['reason'] = m.group(1)
-        m = re.search(r'(?i)action\s*=\s*([a-z]+)', v)
-        if m and 'dmarc_action' not in out:
-            out['dmarc_action'] = m.group(1).lower()
         m = re.search(r'(?i)header\.from\s*=\s*([^\s;]+)', v)
         if m and 'header_from' not in out:
             out['header_from'] = m.group(1)
@@ -1344,6 +1381,20 @@ def is_private_ip(ip: str) -> bool:
     except ValueError:
         return True
     return a in (10, 127) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or a == 0
+
+
+def configured_domains(config: dict) -> set[str]:
+    values = config.get('org_domains')
+    if not isinstance(values, list):
+        return set()
+    domains = set()
+    for value in values:
+        domain = value.strip().lower().rstrip('.') if isinstance(value, str) else ''
+        if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+', domain):
+            continue
+        if domain != 'example.com':
+            domains.add(domain)
+    return domains
 
 
 def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
@@ -1389,9 +1440,27 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     from_dom = domain_of(from_addr)
     reply_dom = domain_of(parseaddr(h('Reply-To'))[1])
     rp_dom = domain_of(parseaddr(h('Return-Path'))[1])
-    rcpts = [a for _, a in getaddresses(h_all('To') + h_all('Cc')) if a]
+    rcpts = []
+    overlap = ''
+    exact = False
+    for field in ('To', 'Cc'):
+        for occurrence, value in enumerate(h_all(field), 1):
+            for position, (_, address) in enumerate(getaddresses([value]), 1):
+                if address:
+                    rcpts.append(address)
+                domain = domain_of(address)
+                if exact or not from_dom or registrable(domain) != registrable(from_dom):
+                    continue
+                exact = domain == from_dom
+                if exact or not overlap:
+                    relation = 'exact domain' if exact else 'shared estimated registrable domain'
+                    overlap = f'{field} occurrence {occurrence}, mailbox {position} ({relation}).'
     ctx['recipients'] = list(dict.fromkeys(ctx.get('recipients', []) + rcpts))[:20]
     rcpt_doms = {domain_of(a) for a in rcpts if domain_of(a)}
+    domains = configured_domains(ctx.get('config', {}))
+    ownership = 'unknown'
+    if domains and from_dom and len(getaddresses(h_all('From'))) == 1 and len(h_all('From')) == 1:
+        ownership = 'internal' if from_dom in domains else 'external'
 
     # --- Microsoft verdict ---------------------------------------------------
     cat = ff.get('CAT', '').upper()
@@ -1400,15 +1469,19 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         rep.add('info', 'EOP_VERDICT', f'Microsoft filtering verdict: {label} (CAT:{cat})',
                 f'SFV:{ff.get("SFV", "-")} SCL:{ff.get("SCL", "-")} - from X-Forefront-Antispam-Report.', where)
     # --- authentication -------------------------------------------------------
-    if auth.get('dmarc') == 'fail':
-        enforced = auth.get('reason') == '000' or auth.get('dmarc_action', '') in ('quarantine', 'reject', 'oreject', 'pct.quarantine', 'pct.reject')
+    failed_dmarc = auth.get('dmarc') == 'fail'
+    enforced = failed_dmarc and auth.get('dmarc_action') in ('quarantine', 'reject', 'oreject', 'pct.quarantine', 'pct.reject')
+    if failed_dmarc:
+        ownership_basis = {'external': 'From domain is outside the configured organization list.',
+                           'internal': 'From domain exactly matches a configured organization domain.',
+                           'unknown': 'Organization ownership could not be confirmed.'}
+        basis = f' {ownership_basis[ownership]} Recipient overlap: {overlap}' if overlap else ''
         if enforced:
-            rep.add('high', 'DMARC_FAIL', 'DMARC failed against an enforced policy',
-                    f'{from_dom} publishes p=quarantine/reject, i.e. its owner says mail like this is not theirs. '
-                    'Still check: legitimate senders sometimes forget to authorise a new mail provider.', where)
+            rep.add('high', 'DMARC_FAIL', 'DMARC failed with a reported enforcement action',
+                    'DMARC failed. The receiving system reported an enforcement action.' + basis, where)
         else:
-            rep.add('medium', 'DMARC_FAIL', 'DMARC failed (sender has no enforced policy)',
-                    f'{from_dom} has a weak/monitor-only DMARC set-up. Very common sender misconfiguration - proves nothing on its own.', where)
+            rep.add('medium', 'DMARC_FAIL', 'DMARC failed without a reported enforcement action',
+                    'DMARC failed. The receiving system did not report an explicit DMARC enforcement action in the captured result.' + basis, where)
     if auth.get('compauth') == 'fail':
         rep.add('medium', 'COMPAUTH_FAIL', 'Microsoft composite authentication failed', f'compauth=fail reason={auth.get("reason", "?")}', where)
     if auth.get('spf') in ('fail', 'softfail'):
@@ -1442,8 +1515,13 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
                 rep.add('medium', 'DOMAIN_CONTAINS', 'Sender domain contains your domain name', f'{from_dom} contains "{b}".', where)
     if 'xn--' in from_dom or any(ord(c) > 127 for c in from_dom):
         rep.add('medium', 'IDN_SENDER', 'Internationalised (punycode) sender domain', from_dom, where)
-    if from_dom and rcpt_doms and registrable(from_dom) in {registrable(d) for d in rcpt_doms} and auth.get('dmarc') in ('fail', 'none') and auth.get('compauth') == 'fail':
-        rep.add('high', 'INTERNAL_SPOOF', 'Spoofs your own domain', 'Claims to be internal but failed authentication.', where)
+    composite_failed = auth.get('compauth') == 'fail' and auth.get('dmarc') not in ('pass', 'bestguesspass')
+    if ownership == 'internal' and (enforced or composite_failed):
+        rep.add('high', 'INTERNAL_SPOOF', 'Spoofs your own domain',
+                ('The From domain matches a configured organization domain. Authentication failed. ' + overlap).rstrip(), where)
+    elif ownership == 'unknown' and exact and (failed_dmarc or composite_failed):
+        rep.add('medium', 'ORG_OWNERSHIP_UNKNOWN', 'Sender domain matches a recipient domain (ownership not confirmed)',
+                'A recipient shares the From domain. Organization ownership could not be confirmed. ' + overlap, where)
     subj = h('Subject').lower()
     lures = [w for w in LURE_WORDS if w in subj]
     if lures:
@@ -1464,7 +1542,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     if ff.get('IPV', '').upper() == 'CAL' or ff.get('SFV', '').upper() in ('SKA', 'SKN', 'SKI', 'SFE'):
         rep.add('info', 'FILTER_BYPASS', 'Spam filtering was bypassed by an allow rule',
                 EOP_SFV.get(ff.get('SFV', '').upper(), '') or IPV_MEANING.get('CAL'), where)
-    return {'auth_full': auth_full, 'alignment': align, 'sfty': sfty,
+    return {'auth_full': auth_full, 'alignment': align, 'sfty': sfty, 'ownership': ownership,
             'compauth_meaning': compauth_meaning(auth_full.get('reason', '')) if auth_full.get('compauth') else '',
             'dmarc_action': auth_full.get('dmarc_action', ''), 'ipv': IPV_MEANING.get(ff.get('IPV', '').upper(), ff.get('IPV', '')),
             'direction': DIR_MEANING.get(ff.get('DIR', '').upper(), ff.get('DIR', '')), 'custom_spam': safe(h('X-CustomSpam'), 200),
@@ -1777,12 +1855,7 @@ def parse_auth_full(values: list[str]) -> dict:
         out['mailfrom'] = m.group(1).lower().strip('<>')
     for m in re.finditer(r'(?i)\bdkim=(\w+)(?:\s*\([^)]*\))?\s*(?:header\.d=([^\s;]+))?', flat):
         out['dkim'].append({'result': m.group(1).lower(), 'domain': (m.group(2) or '').lower()})
-    m = re.search(r'(?i)\bdmarc=(\w+)', flat)
-    if m:
-        out['dmarc'] = m.group(1).lower()
-    m = re.search(r'(?i)\baction=([\w.]+)', flat)
-    if m:
-        out['dmarc_action'] = m.group(1).lower()
+    out['dmarc'], out['dmarc_action'] = dmarc_result(flat)
     m = re.search(r'(?i)header\.from=([^\s;]+)', flat)
     if m:
         out['header_from'] = m.group(1).lower()
@@ -1969,7 +2042,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
     from_name = hinfo.get('from_display', '')
     subj = hinfo.get('headers', {}).get('Subject', '')
     cfg = ctx.get('config', {})
-    org_domains = {d.lower() for d in cfg.get('org_domains', [])}
+    org_domains = configured_domains(cfg)
     vip_names = [v.lower() for v in cfg.get('vip_display_names', []) if v]
     partner_domains = {d.lower() for d in cfg.get('trusted_partner_domains', [])}
     tenants = {t.lower() for t in cfg.get('m365_tenant_names', [])}
@@ -1978,7 +2051,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
     msg_urls = [u for u in rep.urls.values() if any(s == 'message body' or s.startswith('body of ' + where) or s.startswith('attachment') for s in u['sources'])]
     body_urls = [u for u in rep.urls.values() if any(s in ('message body', f'body of {where}') for s in u['sources'])]
     from_is_free = registrable(from_dom) in FREEMAIL or from_dom in FREEMAIL
-    from_is_org = bool(org_domains) and registrable(from_dom) in {registrable(d) for d in org_domains}
+    from_is_org = node['ownership'] == 'internal'
     signals = {}
 
     # --- impersonation of your people / organisation
@@ -2015,6 +2088,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
             for od in org_domains:
                 a, b = registrable(host).split('.')[0], registrable(od).split('.')[0]
                 if len(b) >= 4 and 0 < levenshtein(a, b) <= 2:
+                    u['block_evidence'] = 'LOOKALIKE_LINK'
                     rep.add('high', 'LOOKALIKE_LINK', 'Link to a domain that imitates yours (typo-squat)', f'{u["defanged"]} vs {od}', where)
                     break
                 if len(b) >= 4 and b in a and a != b:
@@ -2077,7 +2151,7 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
             break
     if (cred or docs) and body_urls:
         risky = [u for u in body_urls if u['severity'] in ('medium', 'high')]
-        if risky or not from_is_org:
+        if risky or not from_is_org or node.get('auth', {}).get('dmarc') == 'fail':
             rep.add('high' if risky else 'medium', 'CRED_LURE' if cred else 'DOC_LURE',
                     'Sign-in / account lure with a link' if cred else 'Document-share / e-signature lure with a link',
                     f'Wording: {", ".join((cred + docs)[:4])}. Real services rarely ask you to sign in from an email link.', where)
@@ -2134,10 +2208,15 @@ NEVER_BLOCK = {'google.com', 'gmail.com', 'googleusercontent.com', 'youtube.com'
                'windows.net', 'azureedge.net', 'doubleclick.net', 'safelinks.protection.outlook.com', 'aka.ms', 'live.net'}
 
 
-def block_domain(host: str) -> str:
+def organization_host(host: str, org_domains) -> bool:
+    h = (host or '').lower().strip('.')
+    return any(h == domain or h.endswith('.' + domain) for domain in org_domains)
+
+
+def block_domain(host: str, org_domains=()) -> str:
     """The narrowest safe domain to block for a host, or '' if it must not be blocked."""
     h = (host or '').lower().strip('.')
-    if not h:
+    if not h or organization_host(h, org_domains) or any(d.endswith('.' + h) for d in org_domains):
         return ''
     for suf in ABUSED_HOSTING:
         if h == suf:
@@ -2147,7 +2226,7 @@ def block_domain(host: str) -> str:
     reg = registrable(h)
     if reg in NEVER_BLOCK or h in NEVER_BLOCK or reg in FREEMAIL:
         return ''
-    return reg
+    return h if any(d.endswith('.' + reg) for d in org_domains) else reg
 
 
 # =========================================================================== decision builder
@@ -2207,7 +2286,7 @@ DEFENDER_STEPS = {
 }
 
 
-def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None) -> dict:
+def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None, org_domains=()) -> dict:
     if result.get('container', {}).get('requires_individual_review'):
         return {'outcome': 'RERUN', 'title': 'REVIEW EACH MESSAGE SEPARATELY', 'color': 'grey',
                 'summary': 'Keep the messages quarantined until each has its own report.',
@@ -2233,16 +2312,46 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
                     'DDE', 'EQUATION', 'RTF_OBJECT', 'RTF_OBJUPDATE', 'CRED_FORM', 'SVG_ACTIVE', 'OBFUSCATED_SCRIPT',
                     'XLM', 'URL_SHORTCUT', 'INSTALLER', 'MIME_MISMATCH'}
     attachments = sum(int(m.get('attachment_count', 0)) for m in msgs)
+    auth_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL'}
+    identity_codes = auth_codes | {'INTERNAL_SPOOF', 'ORG_OWNERSHIP_UNKNOWN'}
+    doc_lure = has('DOC_LURE')
+    risk_urls = [u for u in rep.urls.values() if u['severity'] in ('high', 'medium')]
+    deceptive = any(any('link text shows' in flag for flag in u['flags']) for u in risk_urls)
+    top_auth = top.get('auth', {})
+    failed_identity = (top_auth.get('dmarc') == 'fail' or
+                       (top_auth.get('dmarc') not in ('pass', 'bestguesspass') and
+                        (top_auth.get('compauth') == 'fail' or top_auth.get('spf') in ('fail', 'softfail'))))
+    auth_pattern = (failed_identity and result.get('complete', True)
+                    and cat not in MS_MALWARE | MS_HIGH_PHISH | (MS_PHISH - {'SPOOF'})
+                    and not risk_urls and all(x['code'] in identity_codes | {'DOC_LURE'}
+                                              for x in worst(sev=('medium', 'high'))))
+    ownership = top.get('ownership', 'unknown')
+    ms_content = cat in MS_MALWARE | MS_HIGH_PHISH | (MS_PHISH - {'SPOOF'})
 
     # ---- message type (what kind of attack / mail is this?)
-    if worst(attach_codes):
+    if worst(attach_codes - {'CRED_FORM'}):
         mtype = 'Malware / phishing attachment'
+    elif has('CRED_FORM'):
+        mtype = 'Credential phishing (password form and deceptive link)' if deceptive else 'Credential phishing (password form)'
     elif has('BEC_PAYMENT', 'GIFT_CARD') and worst(('BEC_PAYMENT', 'GIFT_CARD', 'SECRECY')):
         mtype = 'Business email compromise (payment / gift-card fraud)'
     elif has('CALLBACK') and worst(('CALLBACK',)):
         mtype = 'Callback phishing (phone scam)'
-    elif has('CRED_LURE', 'DOC_LURE', 'BRAND_LINK_MISMATCH', 'CRED_FORM', 'IMAGE_ONLY', 'QR_LURE') or url_high or worst(('LOOKALIKE_LINK',)):
-        mtype = 'Credential phishing (link)'
+    elif worst(('LOOKALIKE_LINK',)):
+        mtype = 'Credential phishing (lookalike link)'
+    elif worst(('BRAND_LINK_MISMATCH',)):
+        mtype = 'Credential phishing (brand-impersonating link)'
+    elif deceptive:
+        mtype = 'Credential phishing (deceptive link)'
+    elif url_high or (risk_urls and has('CRED_LURE', 'DOC_LURE')):
+        mtype = 'Credential phishing (risky link)'
+    elif auth_pattern:
+        mtype = {'external': 'Unauthenticated external sender', 'internal': 'Spoofed internal sender' if has('INTERNAL_SPOOF') else 'Unauthenticated internal sender',
+                 'unknown': 'Unauthenticated sender (organization ownership unknown)'}[ownership]
+        if doc_lure:
+            mtype += ' + document lure'
+    elif doc_lure or has('CRED_LURE', 'IMAGE_ONLY', 'QR_LURE'):
+        mtype = 'Document lure with a link' if doc_lure else 'Possible phishing lure'
     elif has('VIP_IMPERSONATION', 'DISPLAY_SPOOF', 'LOOKALIKE', 'HOMOGLYPH', 'BEC_OPENER', 'REPLYTO_FREEMAIL'):
         mtype = 'Impersonation / BEC attempt'
     elif sigs.get('bulk'):
@@ -2258,10 +2367,9 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     def q(qid, question, status, answer, codes):
         ev = [f'[{x["severity"].upper()}] {x["title"]}' for x in f if x['code'] in codes and x['severity'] != 'info'][:5]
         return {'id': qid, 'question': question, 'status': status, 'answer': answer, 'evidence': ev}
-    id_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL', 'DISPLAY_SPOOF', 'LOOKALIKE', 'HOMOGLYPH', 'VIP_IMPERSONATION',
+    id_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL', 'ORG_OWNERSHIP_UNKNOWN', 'DISPLAY_SPOOF', 'LOOKALIKE', 'HOMOGLYPH', 'VIP_IMPERSONATION',
                 'BRAND_DISPLAY', 'DOMAIN_CONTAINS', 'IDN_SENDER', 'INTERNAL_SPOOF', 'REPLYTO_MISMATCH', 'REPLYTO_FREEMAIL', 'FREEMAIL_ROLE'}
     id_bad = [x for x in f if x['code'] in id_codes and x['severity'] in ('high', 'medium')]
-    auth_codes = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'SPF_FAIL', 'DKIM_FAIL'}
     imperson_high = [x for x in id_bad if x['severity'] == 'high' and x['code'] not in auth_codes]
     auth_only = bool(id_bad) and all(x['code'] in auth_codes for x in id_bad)
     if not top:
@@ -2279,7 +2387,9 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     else:
         sender = q('sender', 'Is the sender who they claim to be?', 'amber', 'Not proven - no aligned SPF/DKIM pass in this copy.', id_codes)
 
-    att_bad = worst(attach_codes, ('high', 'medium'))
+    body_form = any(x['code'] == 'CRED_FORM' and x['where'] == top.get('where') for x in f)
+    att_bad = [x for x in worst(attach_codes, ('high', 'medium'))
+               if x['code'] != 'CRED_FORM' or x['where'] != top.get('where')]
     if any(x['severity'] == 'high' for x in att_bad):
         attq = q('files', 'Are the attachments dangerous?', 'red', 'Yes - dangerous file content found.', attach_codes)
     elif not result.get('complete', True):
@@ -2298,15 +2408,21 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'green', 'No links.', link_codes)
     elif url_high or worst(link_codes):
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'red', f'Yes - {len(url_high) or "some"} link(s) are deceptive or high-risk.', link_codes)
-    elif url_med or worst(link_codes, ('medium',)):
+    elif url_med or worst(link_codes - {'DOC_LURE'}, ('medium',)):
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'amber', f'{len(url_med)} link(s) look suspicious - see Links tab.', link_codes)
+    elif doc_lure:
+        linkq = q('links', 'Do the links lead somewhere dangerous?', 'green', 'No inspected link was rated risky.', link_codes - {'DOC_LURE'})
     else:
         linkq = q('links', 'Do the links lead somewhere dangerous?', 'green', f'No warning signs on {len(rep.urls)} link(s).', link_codes)
 
     trick_codes = {'BEC_PAYMENT', 'GIFT_CARD', 'SECRECY', 'BEC_OPENER', 'CALLBACK', 'CRED_LURE', 'DOC_LURE', 'QR_LURE', 'LURE_SUBJECT', 'URGENCY'}
     tb = worst(trick_codes, ('high', 'medium'))
-    if any(x['severity'] == 'high' for x in tb):
+    if body_form:
+        trickq = q('ask', 'Does it try to trick someone into acting?', 'red', 'The message contains a password form.', {'CRED_FORM'})
+    elif any(x['severity'] == 'high' for x in tb):
         trickq = q('ask', 'Does it try to trick someone into acting?', 'red', 'Yes - ' + mtype.lower() + ' pattern.', trick_codes)
+    elif doc_lure:
+        trickq = q('ask', 'Does it try to trick someone into acting?', 'amber', 'Document-sharing wording accompanies a body link.', trick_codes)
     elif tb:
         trickq = q('ask', 'Does it try to trick someone into acting?', 'amber', 'Possibly - pressure or payment wording found.', trick_codes)
     else:
@@ -2334,15 +2450,18 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     partner = bool(top) and registrable(top.get('from_domain', '')) in {registrable(d) for d in (cfg_partners or [])}
     if not result.get('complete', True):
         outcome, confidence, why = 'RERUN', 'n/a', 'The analysis did not finish, so there is nothing reliable to decide on yet.'
+    elif auth_pattern:
+        outcome, confidence = 'VERIFY', 'Medium'
+        why = 'Do not release until the sending system and this message are independently confirmed.'
     elif reds:
         outcome = 'DELETE'
-        agree = cat in MS_MALWARE | MS_HIGH_PHISH | MS_PHISH
+        agree = ms_content
         confidence = 'High' if (reds >= 2 or agree) else 'Medium'
         why = (f'{reds} of 4 independent checks are red' + (' and Microsoft agrees' if agree else '') + '.')
-    elif ambers >= 3 and (cat in MS_PHISH | MS_HIGH_PHISH or '9.25' in (top.get('sfty') or {})):
-        outcome, confidence = 'DELETE', 'High' if cat in MS_PHISH | MS_HIGH_PHISH else 'Medium'
+    elif ambers >= 3 and (cat in (MS_PHISH - {'SPOOF'}) | MS_HIGH_PHISH or '9.25' in (top.get('sfty') or {})):
+        outcome, confidence = 'DELETE', 'High' if ms_content else 'Medium'
         why = (f'{ambers} of 4 independent checks are amber at the same time' +
-               (', and Microsoft also classed it as phishing.' if cat in MS_PHISH | MS_HIGH_PHISH else ', from a first-time sender.') +
+               (', and Microsoft also classed it as phishing.' if ms_content else ', from a first-time sender.') +
                ' Several weak signals together are a strong one.')
     elif cat in MS_MALWARE:
         outcome, confidence = 'DELETE', 'High'
@@ -2383,7 +2502,10 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
             chk('wanted', 'The recipient actually wants this newsletter / marketing mail.')
         else:
             chk('expected', 'The recipient was expecting this message (ask them).')
-            chk('known', 'The sender is a known contact or an existing business relationship.')
+            if auth_pattern:
+                chk('system', 'The sending system and this specific message were confirmed through an independently known channel.')
+            else:
+                chk('known', 'The sender is a known contact or an existing business relationship.')
             if sender['status'] != 'green' or outcome == 'VERIFY' or sigs.get('payment') or has('BEC_PAYMENT', 'FREEMAIL_ROLE'):
                 chk('callback', 'You confirmed it with the sender using contact details you ALREADY had (not from this email).')
             if rep.urls:
@@ -2396,14 +2518,26 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     def wrapper(u):
         fl = ' '.join(u.get('flags', []))
         return 'trusted-site redirect' in fl or 'security link wrapper' in fl
-    bad_urls = [u for u in rep.urls.values() if u['severity'] in ('high', 'medium') and not wrapper(u)]
-    sdom = block_domain(top.get('from_domain', '')) if top else ''
-    iocs = {'sender': top.get('from_address', '') if top and outcome in ('DELETE', 'VERIFY') else '',
-            'sender_domain': sdom if outcome in ('DELETE', 'VERIFY') else '',
+    verify_auth = outcome == 'VERIFY' and (auth_pattern or auth_only)
+    bad_urls = [u for u in rep.urls.values() if (u['severity'] in ('high', 'medium') or u.get('block_evidence'))
+                and not wrapper(u) and not u['host'].endswith('...[truncated]')
+                and not u['defanged'].endswith('...[truncated]') and not organization_host(u['host'], org_domains)]
+    from_domain = top.get('from_domain', '')
+    protected_sender = (organization_host(from_domain, org_domains) or from_domain.endswith('...[truncated]')
+                        or top.get('from_address', '').endswith('...[truncated]'))
+    sdom = block_domain(from_domain, org_domains)
+    offer_sender = outcome in ('DELETE', 'VERIFY') and not verify_auth and not protected_sender
+    if verify_auth and from_domain and not protected_sender:
+        # Save only the permitted suffix length. The recorder derives targets from the
+        # reviewed mailbox only after an explicit Delete; zero permits the mailbox alone.
+        top['sender_block_labels'] = len(sdom.split('.')) if sdom else 0
+    iocs = {'sender': top.get('from_address', '') if offer_sender else '',
+            'sender_domain': sdom if offer_sender else '',
             'urls': [u['defanged'] for u in bad_urls][:15],
-            'domains': sorted({d for d in (block_domain(u.get('host', '')) for u in bad_urls) if d})[:15],
+            'domains': sorted({d for d in (block_domain(u['host'], org_domains) for u in bad_urls) if d})[:15],
             'sha256': [], 'origin_ip': top.get('origin_ip', '') if top else '',
-            'not_blocked': sorted({u.get('host', '') for u in rep.urls.values() if u['severity'] in ('high', 'medium') and u.get('host') and not block_domain(u['host'])})[:10]}
+            'not_blocked': sorted({u['host'] for u in rep.urls.values() if u['severity'] in ('high', 'medium') and u['host']
+                                   and not organization_host(u['host'], org_domains) and not block_domain(u['host'], org_domains)})[:10]}
     def walk(n):
         if n.get('hashes') and n.get('kind') not in ('message', 'dir') and any(x['where'] == n.get('where') and x['severity'] in ('high', 'medium') for x in f):
             iocs['sha256'].append(f'{n["hashes"]["sha256"]}  {n.get("name", "")}')
@@ -2416,29 +2550,57 @@ def build_decision(result: dict, rep: 'Report', cfg_partners: list | None = None
     ms_note = ''
     if cat:
         independent = 'red' if reds else ('amber' if ambers else 'green')
-        if cat in MS_MALWARE | MS_HIGH_PHISH | MS_PHISH and independent == 'green':
+        if cat == 'SPOOF':
+            ms_note = 'Microsoft flagged sender identity. This verdict supplies no independent content evidence.'
+        elif ms_content and independent == 'green':
             ms_note = 'Microsoft and this review DISAGREE (Microsoft: threat, review: clean). Verify carefully - see checks.'
         elif cat in MS_MALWARE | MS_HIGH_PHISH | MS_PHISH and independent == 'red':
             ms_note = 'Microsoft and this review AGREE: malicious.'
         elif cat in MS_SPAM | MS_BULK and independent == 'red':
             ms_note = 'This review found MORE than Microsoft did (Microsoft: spam/bulk, review: threat). Treat as malicious.'
-    eop = (top.get('eop') or {}) if top else {}
-    infra = ''
-    ptr = (eop.get('PTR') or '').strip().lower()
-    if ptr and ptr not in ('infonorecords', 'infodomainnonexistent', 'infonxdomain'):
-        infra = registrable(ptr)
-    elif re.fullmatch(r'\d+\.\d+\.\d+\.\d+', eop.get('CIP', '') or ''):
-        infra = '.'.join(eop['CIP'].split('.')[:3]) + '.0/24'
-    spoof_pair = f"{top.get('from_domain', '')}, {infra}" if (top and infra and auth_only and outcome == 'VERIFY') else ''
     o = OUTCOMES[outcome]
-    return {'outcome': outcome, 'auth_only': bool(auth_only and outcome == 'VERIFY'), 'spoof_pair': spoof_pair, 'title': o['title'], 'color': o['color'], 'summary': o['summary'], 'confidence': confidence,
+    extra = {}
+    summary = o['summary']
+    steps = DEFENDER_STEPS
+    if protected_sender:
+        steps = dict(steps, DELETE=[step for step in steps['DELETE'] if 'Block all emails from this sender/domain' not in step])
+    if verify_auth:
+        steps = {key: value for key, value in steps.items() if key != 'RELEASE_SPOOF'}
+        steps['RELEASE'] = ['Release this confirmed message only.']
+        extra['possible_cause'] = {
+            'external': 'The sender’s service may be missing valid SPF or DKIM alignment. Confirm this message with the sender using contact details you already have. Ask their mail administrator to fix authentication. Messages sent through the same misconfigured service can continue to be quarantined until it is fixed.',
+            'internal': 'A scanner, fax service, or CRM may be sending for your domain without correctly aligned SPF or DKIM. Contact its owner through your internal directory. Have them confirm this specific message and correct the service’s authentication.',
+            'unknown': 'Check the organization’s accepted sending domains. Then confirm this message with the sender or service owner through contact details you already have.',
+        }[ownership]
+    if auth_pattern:
+        ending = {'external': 'Do not release until the sending system and this message are confirmed through contact details you already have.',
+                  'internal': 'Do not release until the service owner confirms both the sending system and this message through a known internal channel.',
+                  'unknown': 'Do not release until the sending system and this message are independently confirmed.'}[ownership]
+        if doc_lure:
+            start = {'external': 'The external sender failed authentication and the message contains a document lure. No inspected link, form, or attachment supplied independent evidence of credential theft.',
+                     'internal': 'The From domain belongs to your organization and failed authentication. The message contains a document lure.',
+                     'unknown': 'The sender failed authentication and the message contains a document lure. Organization ownership could not be confirmed.'}[ownership]
+            summary = linkq['answer'] + ' ' + trickq['answer']
+        else:
+            start = 'Sender authentication failed. The inspected content supplied no independent attack evidence.'
+            summary = ending
+        why = start + ' ' + ending
+    elif outcome == 'DELETE':
+        if body_form and deceptive and au.get('dmarc') == 'pass':
+            why = 'The message contains a password form and a deceptive link. Sender authentication passed. Delete the message and investigate the destination.'
+        elif body_form and has('INTERNAL_SPOOF'):
+            why = 'The message contains a password form and failed authentication for an organization domain. Delete the message and investigate the form destination.'
+        elif doc_lure and worst(('LOOKALIKE_LINK',)) and has('INTERNAL_SPOOF'):
+            why = 'The document lure directs the recipient to a domain that imitates an organization domain. The claimed internal sender also failed authentication. Delete the message and investigate the lookalike destination.'
+    return {'outcome': outcome, 'auth_only': bool(verify_auth), 'spoof_pair': '', 'title': o['title'], 'color': o['color'], 'summary': summary, 'confidence': confidence, **extra,
             'why': why, 'message_type': mtype, 'microsoft_note': ms_note, 'scorecard': scorecard, 'checks': checks,
-            'if_all_yes': ('Release, submit as a false positive and allow only the spoofed-sender pair.' if (auth_only and outcome == 'VERIFY') else
+            'if_all_yes': ('Release this confirmed message only.' if verify_auth else
                            'Release - and submit to Microsoft as a false positive.') if outcome in ('VERIFY', 'RELEASE') else
                           ('Release to that user.' if outcome == 'BULK' else ''),
-            'if_any_no': 'Do not release. Delete and block (see steps).' if outcome in ('VERIFY', 'RELEASE') else
+            'if_any_no': 'Keep this message quarantined until verification is complete.' if verify_auth else
+                         'Do not release. Delete and block (see steps).' if outcome in ('VERIFY', 'RELEASE') else
                          ('Leave it in quarantine or delete it.' if outcome == 'BULK' else ''),
-            'steps': DEFENDER_STEPS, 'iocs': iocs,
+            'steps': steps, 'iocs': iocs,
             'disclaimer': 'Confidence reflects how strongly the offline evidence and Microsoft\'s verdict agree. No static review is 100% - your checks close the gap.'}
 
 
@@ -2575,7 +2737,10 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
     result['complete'] = rep.complete
     result['unlocked'] = ctx.get('unlocked', [])
     result['assessment'] = assess(rep)
-    result['decision'] = build_decision(result, rep, (config or {}).get('trusted_partner_domains', []))
+    result['decision'] = build_decision(result, rep, (config or {}).get('trusted_partner_domains', []), configured_domains(config or {}))
+    decision = result['decision']
+    if decision.get('auth_only') and decision['message_type'].startswith(('Unauthenticated', 'Spoofed internal')):
+        result['assessment'].update(level='SUSPICIOUS', headline=decision['summary'], advice=decision['why'])
     # Redaction reconstructs the legacy tree. Capture the corresponding nodes before it runs.
     original_nodes = list(attachment_explain.nodes(result))
     redact_report_passwords(result, ctx['report_passwords'])
@@ -2608,6 +2773,8 @@ def render_text(r: dict) -> str:
         w(f"  Confidence: {d.get('confidence', '')}  |  Type: {d.get('message_type', '')}")
         w(f"  {d.get('summary', '')}")
         w(f"  Why: {d.get('why', '')}")
+        if d.get('possible_cause'):
+            w(f"  Possible cause: {d['possible_cause']}")
         if d.get('microsoft_note'):
             w(f"  Microsoft: {d['microsoft_note']}")
         w('#' * 78)

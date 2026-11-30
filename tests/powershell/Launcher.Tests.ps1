@@ -42,6 +42,15 @@ AfterAll {
 }
 
 Describe 'Launcher: non-blocking readiness' {
+    It 'warns when domain ownership is unconfigured or only the template is present' {
+        Import-LauncherFunction 'New-Check', 'Get-OrgConfigCheck'
+        $ConfigFile = Join-Path $TestDrive 'domain-settings.json'
+        (Get-OrgConfigCheck).Status | Should -Be 'WARN'
+        '{"org_domains":["example.com"]}' | Set-Content -LiteralPath $ConfigFile
+        (Get-OrgConfigCheck).Name | Should -Be 'Organization domains not configured'
+        '{"org_domains":["office.example"]}' | Set-Content -LiteralPath $ConfigFile
+        (Get-OrgConfigCheck).Status | Should -Be 'OK'
+    }
     It 'readiness checks run in a runspace' {
         Import-LauncherFunction 'Get-ReadinessVariables'
         $fns = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess')
@@ -135,10 +144,10 @@ Describe 'Launcher: Python download in a runspace' {
 }
 
 Describe 'Launcher: display row and config watcher' {
-    It 'display row names the display mode' {
+    It 'shows a display diagnostic only when the basic renderer is active' {
         Import-LauncherFunction 'Get-DisplayCheck', 'New-Check'
         $on = Get-DisplayCheck $true ''
-        $on.Id | Should -Be 'display'; $on.Name | Should -Be 'Display: enhanced'; $on.Detail | Should -Be 'Enhanced (painted controls)'
+        $on | Should -BeNullOrEmpty
         $off = Get-DisplayCheck $false 'language mode ConstrainedLanguage'
         $off.Name | Should -Be 'Display: basic'; $off.Detail | Should -Be 'Basic (language mode ConstrainedLanguage)'
         $off.Status | Should -Be 'INFO'
@@ -662,6 +671,21 @@ Describe 'Launcher: several packages in Incoming' {
         It 'one record gives exactly the single block list' {
             Get-CombinedBlockListText @($script:RecA) | Should -BeExactly (Get-BlockListText $script:RecA)
         }
+        It 'filters protected destinations from single and combined legacy delete records' {
+            $ConfigFile = Join-Path $TestDrive 'protected.json'
+            '{"org_domains":["office.example"]}' | Set-Content -LiteralPath $ConfigFile
+            $protected = @{final_decision='Delete and block'; iocs=@{sender='user@sub.office.example';sender_domain='office.example';urls=@('hxxps://login[.]office[.]example/path');domains=@('sub.office.example')}}
+            Get-BlockListText $protected | Should -BeNullOrEmpty
+            $text = Get-CombinedBlockListText @($script:RecA,$protected)
+            $text | Should -Not -Match 'office'
+            $text | Should -Match 'b@y.example'
+        }
+        It 'disables copying and emits no list for a recorded Keep even with legacy sender IOCs' {
+            Import-LauncherFunction 'Test-DecisionHasIocs', 'Get-CopyBlockState'
+            $keep = @{final_decision='Keep quarantined (pending verification)'; iocs=@{sender='dispatch@vendor.invalid'}}
+            (Get-CopyBlockState (Test-DecisionHasIocs $keep) $true $true).Enabled | Should -BeFalse
+            Get-BlockListText $keep | Should -BeNullOrEmpty
+        }
         It 'is the union of both, each value once, sorted, whatever the record order' {
             $one = Get-CombinedBlockListText @($script:RecA, $script:RecB)
             $two = Get-CombinedBlockListText @($script:RecB, $script:RecA)
@@ -676,11 +700,11 @@ Describe 'Launcher: several packages in Incoming' {
             $lines | Should -Contain 'x.example'
             $lines | Should -Contain 'aaaa'
         }
-        It 'a release decision with a spoof pair contributes only that pair' {
+        It 'a legacy release decision contributes no allow pair or block targets' {
             $rel = [pscustomobject]@{ final_decision = 'Release'; recorded_local = '2026-11-25 11:10'; spoof_pair = 'spoofed@x.example, sender.example'; iocs = [pscustomobject]@{ sender = 'never@x.example' } }
             $text = Get-CombinedBlockListText @($script:RecA, $rel)
-            $text | Should -Match 'SPOOF ALLOW PAIR'
-            $text | Should -Match 'spoofed@x.example, sender.example'
+            $text | Should -Not -Match 'SPOOF ALLOW PAIR'
+            $text | Should -Not -Match 'spoofed@x.example, sender.example'
             $text | Should -Not -Match 'never@x.example'
             $text | Should -Match 'b@y.example'
         }
@@ -830,7 +854,7 @@ Describe 'Launcher: readiness start failure' {
             $rows = @($global:SeenChecks)
             ($rows | Where-Object { $_.Id -eq 'checks' }).Status | Should -Be 'WARN'
             ($rows | Where-Object { $_.Id -eq 'checks' }).Detail | Should -Match 'runspace boom'
-            ($rows | Where-Object { $_.Id -eq 'display' }) | Should -Not -BeNullOrEmpty
+            @($rows | Where-Object { $_.Id -eq 'display' }).Count | Should -Be @(Get-DisplayCheck).Count
         } finally {
             foreach ($fn in 'Get-ReadinessVariables', 'Set-RowButtons', 'Set-OverallBusy', 'Render-Checks', 'Set-Overall', 'Update-Stepper') { Remove-Item "function:global:$fn" -ErrorAction SilentlyContinue }
         }

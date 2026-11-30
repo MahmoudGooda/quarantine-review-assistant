@@ -16,7 +16,7 @@ ROOT = TESTS.parent
 ANALYZER = ROOT / 'src' / 'SecurityReview' / 'app' / 'inspect_eml.py'
 SAMPLES = TESTS / '.samples'
 EXPECTED = TESTS / 'expected'
-FROZEN_LEGACY = json.loads((TESTS / 'legacy_v2_3_1.json').read_text(encoding='utf-8'))
+FROZEN_LEGACY = json.loads((TESTS / 'legacy_v2_3_3.json').read_text(encoding='utf-8'))
 SEV = {'info': 0, 'low': 1, 'medium': 2, 'high': 3}
 
 sys.path.insert(0, str(TESTS))
@@ -51,7 +51,7 @@ CASES = sorted(p.stem for p in EXPECTED.glob('*.json'))
 
 def test_every_sample_has_an_expectation():
     assert set(CASES) == set(make_samples.CASES), 'tests/expected and make_samples.CASES are out of sync'
-    assert set(CASES) == set(FROZEN_LEGACY), 'the frozen v2.3.1 results are out of sync'
+    assert set(CASES) == set(FROZEN_LEGACY), 'the frozen v2.3.3 results are out of sync'
 
 
 @pytest.mark.parametrize('case', CASES)

@@ -5,6 +5,12 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+## [2.3.3]
+
+- Verify internal sender claims against explicitly configured domains. Report ambiguous recipient matches separately, with their header location and relationship.
+- Require a DMARC enforcement action in the DMARC result for a High DMARC finding. Distinguish sender verification, document lures, credential forms and deceptive destinations in recommendations and reports.
+- Keep authentication-only messages quarantined pending independent confirmation. Release guidance applies to the confirmed message only. The launcher flags missing organization domains.
+
 ## [2.3.2] - 2026-11-28
 
 ### Added
@@ -139,7 +145,8 @@ First release from the public repository.
 
 Used internally before the repository was published. It was never released publicly; it is listed only because the 2.2.0 fixes refer to it.
 
-[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.2...HEAD
+[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.3...HEAD
+[2.3.3]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.2.0...v2.3.0
