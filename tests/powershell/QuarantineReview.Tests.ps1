@@ -296,6 +296,11 @@ Describe 'Review window: decision publication' {
         [IO.File]::WriteAllText($script:LastText, 'Example report')
         [IO.File]::WriteAllText($script:LastJson, '{}')
         $decReviewer = @{ Text = '@example' }
+        $script:decRecorded = @{ Text = '' }
+        $script:tabs = @{ SelectedTab = 'Findings' }
+        $script:tDecision = 'Decision'
+        $script:decPanel = [pscustomobject]@{LastShown=$null}
+        $decPanel | Add-Member -MemberType ScriptMethod -Name ScrollControlIntoView -Value { param($control) $this.LastShown = $control }
         $decChoice = @{ SelectedItem = 'Keep quarantined (pending verification)' }
         $decNote = @{ Text = "-quoted, `"example`"`r`nsecond line" }
         $script:Result = @{
@@ -436,6 +441,10 @@ Describe 'Review window: decision publication' {
             Get-BlockListText $delete | Should -Match 'dispatch@vendor.invalid'
         } else {
             $delete.iocs | Should -BeNullOrEmpty
+            $delete.block_entries_reason | Should -BeExactly 'organization_domains_not_configured'
+            $tabs.SelectedTab | Should -Be $tDecision
+            $decPanel.LastShown | Should -Be $decRecorded
+            $decRecorded.Text | Should -BeExactly 'Decision recorded. No block entries: organization domains are not configured. Set org_domains on the host, then review this message again to get block entries.'
             (Get-CopyBlockState (Test-DecisionHasIocs $delete) $true $true).Enabled | Should -BeFalse
             Get-BlockListText $delete | Should -BeNullOrEmpty
         }

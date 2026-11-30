@@ -7,9 +7,8 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [2.3.5]
 
-Release pending; date will be added at release.
-
 ### Fixed
+- Decisions saved without usable organization domains now explain why no block entries were recorded and require a new review after configuration. The launcher shows the saved reason beside disabled copying; invalid configuration entries are identified by position.
 - Block targets now fail closed when organization settings are missing, unreadable, malformed, empty or contain only the shipped `example.com` placeholder. The placeholder means not configured; it is not a protected domain. The launcher explains how to configure block entries.
 - Every host block-list path requires the exact `Delete and block` decision. Legacy `Delete` records no longer enable copying or contribute targets to single or combined lists.
 - Organization-domain validation is shared between launcher readiness and target protection. Configured domains and all their subdomains remain protected, including synthetic `.example` domains. Analyzer findings and frozen baseline fields are unchanged.

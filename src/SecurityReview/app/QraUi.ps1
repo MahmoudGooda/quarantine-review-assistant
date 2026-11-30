@@ -1931,7 +1931,8 @@ function Stop-QraWork($work) {
     } catch { $null = $_ } # stop wait best-effort before disposing runspace
     Remove-QraWorkRunspace $work
 }
-function Get-QraConfiguredDomains([string]$ConfigPath) {
+function Get-QraConfiguredDomain([string]$ConfigPath, [ref]$Issue) {
+    if ($Issue) { $Issue.Value = '' }
     $domains = @()
     try {
         if (-not $ConfigPath) { return }
@@ -1940,20 +1941,25 @@ function Get-QraConfiguredDomains([string]$ConfigPath) {
         if (-not $json -or -not $json.TrimStart().StartsWith('{')) { return }
         $settings = $json | ConvertFrom-Json -ErrorAction Stop
         if ($settings -isnot [pscustomobject] -or $settings.org_domains -isnot [array]) { return }
+        $index = 0
         foreach ($item in $settings.org_domains) {
-            if ($item -isnot [string]) { return }
+            $index++
+            $invalid = "org_domains entry $index is not a valid domain; no block entries until it is fixed"
+            if ($item -isnot [string]) { if ($Issue) { $Issue.Value = $invalid }; return }
             $domain = $item.Trim().TrimEnd('.').ToLowerInvariant()
-            if ($domain.Length -gt 253 -or $domain -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') { return }
+            if ($domain.Length -gt 253 -or $domain -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') { if ($Issue) { $Issue.Value = $invalid }; return }
             if ($domain -ne 'example.com') { $domains += $domain }
         }
     } catch { return } # An unreadable protection list cannot authorize block targets.
     # Publish only after the entire configuration has passed validation.
     $domains | Select-Object -Unique
 }
-function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath) {
-    if (-not $Iocs) { return }
-    $domains = @(Get-QraConfiguredDomains $ConfigPath)
+function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
+    if ($Reason) { $Reason.Value = 'organization_domains_not_configured' }
+    $domains = @(Get-QraConfiguredDomain $ConfigPath)
     if (-not $domains.Count) { return }
+    if ($Reason) { $Reason.Value = 'no_blockable_values' }
+    if (-not $Iocs) { return }
     $permitted = {
         param([string]$DomainName, [bool]$WholeDomain)
         $name = $DomainName.Trim().TrimEnd('.').ToLowerInvariant()
@@ -1977,7 +1983,24 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath) {
     })
     $hashes = @($Iocs.sha256 | Where-Object { $_ })
     if ($senderAddress -or $senderDomain -or $linkDomains.Count -or $urls.Count -or $hashes.Count) {
+        if ($Reason) { $Reason.Value = '' }
         [pscustomobject]@{ sender=$senderAddress; sender_domain=$senderDomain; domains=$linkDomains; urls=$urls; sha256=$hashes
             origin_ip=$Iocs.origin_ip; not_blocked=@($Iocs.not_blocked | Where-Object { $_ -and (& $permitted $_ $false) }) }
     }
+}
+
+# An empty saved target set is never reconstructed from message evidence on the host.
+function Get-QraBlockReason($Record, [string]$ConfigPath) {
+    if (-not $Record -or $Record.final_decision -ne 'Delete and block') { return '' }
+    if (Get-QraBlockTargetSet $Record.iocs $ConfigPath) { return '' }
+    if ($Record.block_entries_reason -eq 'organization_domains_not_configured' -or -not @(Get-QraConfiguredDomain $ConfigPath).Count) {
+        return 'No block entries: organization domains not configured. Set org_domains on the host, then review this message again.'
+    }
+    return 'No blockable values (all protected or none found).'
+}
+function Get-QraRecordedMessage($Record) {
+    if ($Record.final_decision -eq 'Delete and block' -and $Record.block_entries_reason -eq 'organization_domains_not_configured') {
+        return 'Decision recorded. No block entries: organization domains are not configured. Set org_domains on the host, then review this message again to get block entries.'
+    }
+    return ('Recorded: ' + $Record.final_decision + '. Carry out this choice in Defender on the host.')
 }

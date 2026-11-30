@@ -2,7 +2,7 @@
 
 BeforeAll {
     $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-    $names = @('Get-QraConfiguredDomains', 'Get-QraBlockTargetSet', 'New-Check', 'Get-OrgConfigCheck', 'Test-DecisionHasIocs',
+    $names = @('Get-QraConfiguredDomain', 'Get-QraBlockTargetSet', 'Get-QraBlockReason', 'New-Check', 'Get-OrgConfigCheck', 'Test-DecisionHasIocs',
         'Get-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
         'Get-DecisionInputHash', 'Read-DecisionMap', 'Get-IncomingPackages',
         'Get-IncomingPackageKey', 'Get-IncomingFileKey')
@@ -17,8 +17,8 @@ BeforeAll {
 
 Describe 'Block protection: configuration must authorize targets' {
     BeforeEach {
-        $ConfigFile = Join-Path $TestDrive 'organization.json'
-        $iocs = [pscustomobject]@{
+        $script:ConfigFile = Join-Path $TestDrive 'organization.json'
+        $script:iocs = [pscustomobject]@{
             sender = 'sender@outside.example'; sender_domain = 'outside.example'
             domains = @('outside.example'); urls = @('hxxps://outside[.]example/path')
             sha256 = @('a' * 64); origin_ip = '192.0.2.1'; not_blocked = @()
@@ -76,7 +76,7 @@ Describe 'Block protection: configuration must authorize targets' {
         @{Name='placeholder config'; Json='{"org_domains":["example.com"]}'},
         @{Name='malformed config'; Json='{invalid'}
     ) {
-        $ConfigFile = Join-Path $TestDrive ([guid]::NewGuid().ToString('N') + '.json')
+        $script:ConfigFile = Join-Path $TestDrive ([guid]::NewGuid().ToString('N') + '.json')
         if ($null -ne $Json) { $Json | Set-Content -LiteralPath $ConfigFile }
         $check = Get-OrgConfigCheck
         $check.Status | Should -Be 'WARN'
@@ -86,10 +86,10 @@ Describe 'Block protection: configuration must authorize targets' {
 
 Describe 'Block protection: only the explicit block decision authorizes host output' {
     BeforeEach {
-        $ConfigFile = Join-Path $TestDrive 'host-organization.json'
+        $script:ConfigFile = Join-Path $TestDrive 'host-organization.json'
         '{"org_domains":["office.example"]}' | Set-Content -LiteralPath $ConfigFile
-        $legacy = [pscustomobject]@{final_decision='Delete'; recorded_local='2026-11-30 12:00'; iocs=@{sender='legacy@outside.example'}}
-        $current = [pscustomobject]@{final_decision='Delete and block'; recorded_local='2026-11-30 12:01'; iocs=@{sender='current@outside.example'}}
+        $script:legacy = [pscustomobject]@{final_decision='Delete'; recorded_local='2026-11-30 12:00'; iocs=@{sender='legacy@outside.example'}}
+        $script:current = [pscustomobject]@{final_decision='Delete and block'; recorded_local='2026-11-30 12:01'; iocs=@{sender='current@outside.example'}}
     }
     It 'does not enable copying for a legacy Delete record' {
         Test-DecisionHasIocs $legacy | Should -BeFalse
@@ -117,5 +117,25 @@ Describe 'Block protection: only the explicit block decision authorizes host out
         Get-VerifiedBlockList $inbox $reports $record | Should -Match 'legacy@outside.example'
         Remove-Item -LiteralPath $ConfigFile
         Get-VerifiedBlockList $inbox $reports $record | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Block feedback' {
+    It 'identifies the invalid entry by its one-based position' {
+        $script:ConfigFile = Join-Path $TestDrive 'invalid.json'
+        '{"org_domains":["office.example","not a domain"]}' | Set-Content $ConfigFile
+        (Get-OrgConfigCheck).Detail | Should -BeExactly 'org_domains entry 2 is not a valid domain; no block entries until it is fixed'
+    }
+    It 'retains the unconfigured reason after configuration is fixed without generating targets' {
+        $script:ConfigFile = Join-Path $TestDrive 'configured.json'
+        '{"org_domains":["office.example"]}' | Set-Content $ConfigFile
+        $record = @{final_decision='Delete and block';iocs=$null;block_entries_reason='organization_domains_not_configured'}
+        Get-QraBlockReason $record $ConfigFile | Should -BeExactly 'No block entries: organization domains not configured. Set org_domains on the host, then review this message again.'
+        Get-BlockListText $record | Should -BeNullOrEmpty
+    }
+    It 'explains a decision with no blockable values' {
+        $script:ConfigFile = Join-Path $TestDrive 'configured.json'
+        '{"org_domains":["office.example"]}' | Set-Content $ConfigFile
+        Get-QraBlockReason @{final_decision='Delete and block';iocs=$null} $ConfigFile | Should -BeExactly 'No blockable values (all protected or none found).'
     }
 }

@@ -31,7 +31,7 @@ BeforeAll {
     $global:PyExe = Join-Path $TestDrive 'none.exe'
     $global:PyVersion = '3.14.8'
     $global:ConfigFile = Join-Path $TestDrive 'org.json'
-    '{"org_domains":["office.example"]}' | Set-Content -LiteralPath $global:ConfigFile
+    '{"org_domains":["office.example"]}' | Set-Content -LiteralPath $ConfigFile
 }
 
 AfterAll {
@@ -56,7 +56,7 @@ Describe 'Launcher: non-blocking readiness' {
         Import-LauncherFunction 'Get-ReadinessVariables'
         $fns = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess')
         Import-LauncherFunction $fns
-        $fns += 'Get-QraConfiguredDomains'
+        $fns += 'Get-QraConfiguredDomain'
         $work = Start-QraWork { Get-ReadinessChecks } -Variables (Get-ReadinessVariables) -Functions $fns
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
         while (-not (Test-QraWork $work) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }

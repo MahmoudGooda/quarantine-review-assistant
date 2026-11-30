@@ -403,7 +403,7 @@ $PySha256     = 'a93abe456ab01bd96d7a085b3cdb6566b3063f4241360d114142fbdb07f0a31
 $QuarantineUrl = 'https://security.microsoft.com/quarantine'
 $SandboxFeature = 'Containers-DisposableClientVM'
 # Functions the background readiness runspace needs (Get-ReadinessChecks and everything it calls).
-$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomains', 'Get-SandboxProcess')
+$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess')
 
 # ---------------------------------------------------------------- layout (runs after scaling, so everything here uses S())
 $script:LayoutReady = $false
@@ -733,7 +733,9 @@ function Initialize-OrgConfig {
 }
 function Get-OrgConfigCheck {
     $missing = New-Check 'orgcfg' 'Organization domains not configured' 'WARN' 'Set org_domains to get block entries. In config\organization.json, replace example.com with your organization domains. Missing, unreadable, malformed or empty settings give no block entries; review can still run.' 'Edit'
-    $doms = @(Get-QraConfiguredDomains $ConfigFile)
+    $issue = ''
+    $doms = @(Get-QraConfiguredDomain $ConfigFile ([ref]$issue))
+    if ($issue) { return (New-Check 'orgcfg' 'Invalid organization domain' 'WARN' $issue 'Edit') }
     if (-not $doms.Count) { return $missing }
     try {
         $cfg = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -1068,10 +1070,11 @@ Set-ControlStyle $decArea 'Selectable' $true     # takes the focus on mouse-over
 $decArea.Add_MouseEnter({ if (-not $this.Focused) { [void]$this.Focus() } })
 Set-Shown $lastDec $true; Set-Shown $decHead $false; Set-Shown $decArea $false
 $bCopyBlock = New-QraButton 'Copy block list' 'Secondary' $QraGlyph.Copy
+$blockCopyReason = New-TextLabel '' $Fonts.Small $C.TextMuted
 $bLog = New-QraButton 'Decisions log' 'Secondary'
 $bReports = New-QraButton 'Reports folder' 'Secondary' $QraGlyph.Folder
 $bClean = New-QraButton 'Delete Incoming...' 'Danger' $QraGlyph.Delete
-$st5.Panel.Controls.AddRange(@($doneNote, $bNext, $decHead, $decArea, $lastDec, $bCopyBlock, $bLog, $bReports, $bClean))
+$st5.Panel.Controls.AddRange(@($doneNote, $bNext, $decHead, $decArea, $lastDec, $bCopyBlock, $blockCopyReason, $bLog, $bReports, $bClean))
 
 $body.Controls.Add($pane)
 $body.Controls.Add($railGap)
@@ -1304,7 +1307,17 @@ function Update-StepContent([int]$n) {
                 $y = $lastDec.Bottom + (S 16)
             }
             $bh = S 36; $bx = $pad
-            foreach ($btn in @($bCopyBlock, $bLog, $bReports)) { $bw = Get-ButtonWidth $btn; $btn.SetBounds($bx, $y, $bw, $bh); $bx += $bw + (S 8) }
+            if ($blockCopyReason.Text) {
+                $bw = Get-ButtonWidth $bCopyBlock
+                $bCopyBlock.SetBounds($bx, $y, $bw, $bh)
+                $reasonX = $bx + $bw + (S 12)
+                $reasonW = [Math]::Max((S 100), $rw - $bw - (S 12))
+                $reasonH = Measure-Wrapped $blockCopyReason.Text $blockCopyReason.Font $reasonW
+                $blockCopyReason.SetBounds($reasonX, $y, $reasonW, $reasonH)
+                $y += [Math]::Max($bh, $reasonH) + (S 12)
+                $buttons = @($bLog, $bReports)
+            } else { $blockCopyReason.SetBounds(0, 0, 0, 0); $buttons = @($bCopyBlock, $bLog, $bReports) }
+            foreach ($btn in $buttons) { $bw = Get-ButtonWidth $btn; $btn.SetBounds($bx, $y, $bw, $bh); $bx += $bw + (S 8) }
             $y += $bh + (S 16)
             $bClean.SetBounds($pad, $y, (Get-ButtonWidth $bClean), $bh)
         }
@@ -1973,6 +1986,12 @@ function Set-LastDecisionView {
     $several = (($reviewed.Count -gt 1) -or ($incNames.Count -gt 1))
     $wording = Get-Step5Wording $several
     $changed = $false
+    $reason = ''
+    if (-not $enabled) {
+        $records = if ($reviewed.Count) { @($reviewed | ForEach-Object { $_.Decision }) } else { @($d) }
+        $reason = (@($records | ForEach-Object { Get-QraBlockReason $_ $ConfigFile } | Where-Object { $_ } | Select-Object -Unique) -join ' ')
+    }
+    if ($blockCopyReason.Text -ne $reason) { $blockCopyReason.Text = $reason; $changed = $true }
     if ($st5.Lead.Text -ne $wording.Lead) { $st5.Lead.Text = $wording.Lead; $changed = $true }
     $delSub = $st5.Subs[2]
     if ($delSub.Plain.Text -ne $wording.Delete) { $delSub.Plain.Text = $wording.Delete; $delSub.Text = $wording.Delete; $changed = $true }
@@ -2559,7 +2578,12 @@ if ($Screenshot) {
         subject = 'Re: Fwd: Updated remittance advice for purchase order 77120-B, please confirm the new bank details before Friday'; tool_recommendation = 'Likely safe'; confidence = 'Medium'; microsoft_verdict = 'No threat found'
         iocs = [pscustomobject]@{ sender = ''; sender_domain = ''; domains = @(); urls = @(); sha256 = @() }
     }
+    $shotUnconfigured = $shotDecision.PSObject.Copy()
+    $shotUnconfigured.iocs = $null
+    $shotUnconfigured | Add-Member -NotePropertyName block_entries_reason -NotePropertyValue 'organization_domains_not_configured'
     $ScreenshotStates = [ordered]@{
+        'block-unconfigured' = @{ Checks = $shotOk; Files = @($shotFile); Decision = $shotUnconfigured
+            Facts = $withFile + @{ DecisionCurrent = $true; DecisionText = 'Delete and block' }; Select = 5 }
         'checks-running'     = @{ Checks = @(); Facts = @{ ChecksRunning = $true }; Select = 1 }
         'not-ready'          = @{ Checks = $shotNotReady; Facts = @{ BlockingCount = 2 }; Select = 1 }
         'ready'              = @{ Checks = $shotOk; Facts = @{}; Select = 2 }

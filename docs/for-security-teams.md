@@ -16,7 +16,10 @@ or execution of message content, and never submits a form.
 Version 2.3.5 requires a readable, valid `org_domains` array with at least one configured domain before producing any block targets, including file hashes.
 Missing, unreadable, malformed or empty settings, or settings containing only the shipped `example.com` placeholder, return no targets.
 The placeholder means not configured and is not itself a protected domain. All other configured domains and their subdomains are protected,
-including `.example` domains used in synthetic tests. Invalid items cause the entire list to fail closed. The launcher says "Set org_domains to get block entries".
+including `.example` domains used in synthetic tests. Invalid items cause the entire list to fail closed. Invalid entries are identified by their one-based position. The launcher says "Set org_domains to get block entries".
+A new decision saved while configuration is unusable records no IOCs and a `block_entries_reason` of `organization_domains_not_configured`.
+This reason is feedback only: configuring domains later never regenerates that decision's targets. Review the message again.
+For a valid configuration with only protected values or no values, the reason is `no_blockable_values`. Older records are not rewritten; when they lack this metadata, the host can only use the current configuration and saved targets to explain disabled copying.
 Only records labeled `Delete and block` authorize host block output; legacy `Delete` records do not. There are no new cmdlets, roles, endpoints or tenant writes.
 The analyzer reads the file structure in memory. A reviewer can consider Submissions in the Microsoft Defender portal when the explanation identifies an inspection gap.
 
