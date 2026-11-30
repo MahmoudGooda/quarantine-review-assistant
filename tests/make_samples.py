@@ -204,6 +204,28 @@ def case_deceptive_link() -> bytes:
                      html=html, index=6)
 
 
+def newsletter_html(extra: str = '') -> str:
+    return ('<html><body><h1>Monthly newsletter</h1><p>Hi Bob,</p><p>Here is what changed this month.</p>'
+            '<ul><li><a href="https://www.sender.example/news/office">Office updates</a></li>'
+            '<li><a href="https://www.sender.example/news/events">Upcoming events</a></li></ul>'
+            f'{extra}<p><a href="https://www.sender.example/preferences">Manage your preferences</a></p></body></html>')
+
+
+NEWSLETTER_TEXT = 'Hi Bob,\n\nHere is what changed this month: office updates and upcoming events.\n\nAlice\n'
+
+
+def case_benign_html() -> bytes:
+    return build_eml('Monthly newsletter', NEWSLETTER_TEXT, html=newsletter_html(), index=8)
+
+
+def case_benign_html_form() -> bytes:
+    """A search box with no password field; its second button sends to another host."""
+    search = ('<form action="https://www.sender.example/search"><input type="text" name="q">'
+              '<button>Search the site</button>'
+              '<button formaction="https://archive.newsletter.invalid/search">Search the archive</button></form>')
+    return build_eml('Monthly newsletter', NEWSLETTER_TEXT, html=newsletter_html(search), index=9)
+
+
 INNER_PASSWORD = 'Spring2026'
 
 
@@ -230,6 +252,8 @@ def zipcrypto_free_zip(entries: list[tuple[str, bytes]]) -> bytes:
 CASES: dict[str, tuple] = {
     'benign_plain':          (case_benign,             'zipcrypto', OUTER_PASSWORD),
     'benign_plain_aes':      (case_benign,             'aes',       OUTER_PASSWORD),
+    'benign_html':           (case_benign_html,        'zipcrypto', OUTER_PASSWORD),
+    'benign_html_form':      (case_benign_html_form,   'zipcrypto', OUTER_PASSWORD),
     'exe_in_zip':            (case_exe_in_zip,         'zipcrypto', OUTER_PASSWORD),
     'exe_in_zip_aes':        (case_exe_in_zip,         'aes',       OUTER_PASSWORD),
     'html_smuggling':        (case_html_smuggling,     'zipcrypto', OUTER_PASSWORD),
