@@ -5,7 +5,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
-## [2.3.5]
+## [2.3.5] - 2026-11-30
 
 ### Fixed
 - Decisions saved without usable organization domains now explain why no block entries were recorded and require a new review after configuration. The launcher shows the saved reason beside disabled copying; invalid configuration entries are identified by position.
