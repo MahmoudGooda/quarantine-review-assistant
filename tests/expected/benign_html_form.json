@@ -1,0 +1,24 @@
+{
+  "explain": {"schema": 1, "nodes": 0},
+  "description": "The HTML newsletter with a search form without a password; one button sends to another host.",
+  "exit_code": 0,
+  "assessment_level": "NO STRONG INDICATORS",
+  "decision": {
+    "outcome": "RELEASE"
+  },
+  "container": {
+    "password_status": "ok",
+    "messages": 1
+  },
+  "max_severity": "info",
+  "attachment_count": 0,
+  "link_count": 5,
+  "absent_codes": ["CRED_FORM", "FORM_ACTION_OVERRIDE", "DOC_LURE", "CRED_LURE"],
+  "iocs_domains": [],
+  "scorecard": {
+    "sender": "green",
+    "files": "green",
+    "links": "green",
+    "ask": "green"
+  }
+}

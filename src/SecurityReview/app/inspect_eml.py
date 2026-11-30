@@ -37,9 +37,9 @@ from email.parser import BytesParser
 from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
-VERSION = '2.3.3'
+VERSION = '2.3.4'
 
 # Isolated mode excludes the script directory from the import search path.
 _explain_spec = importlib.util.spec_from_file_location('attachment_explain', Path(__file__).with_name('attachment_explain.py'))
@@ -708,11 +708,11 @@ class _LinkParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.links = []           # (url, tag, attr, anchor_text)
-        self.forms = []           # action urls
-        self.form_actions = {}
-        self.password_form_ids = set()
-        self.password_actions = set()
-        self.current_action = ''
+        self.forms = []           # {'id', 'action'}, in document order
+        self.open_form = None     # index of the form that encloses the current tag
+        self.submit_controls = [] # (tag, owner, formaction or None, disabled)
+        self.password_owners = []
+        self.base_href = None
         self.password_inputs = 0
         self.meta_refresh = []
         self.scripts = 0
@@ -724,25 +724,27 @@ class _LinkParser(HTMLParser):
         self.data_imgs = 0
 
     def handle_starttag(self, tag, attrs):
-        a = {k.lower(): (v or '') for k, v in attrs}
+        a = {}
+        for k, v in attrs:        # a browser keeps the first of a repeated attribute
+            a.setdefault(k.lower(), v or '')
+        kind = a.get('type', '').lower()
+        owner = ('id', a['form']) if 'form' in a else ('index', self.open_form)
+        if (tag == 'button' and kind not in ('button', 'reset')) or (tag == 'input' and kind in ('submit', 'image')):
+            self.submit_controls.append((tag, owner, a.get('formaction'), 'disabled' in a))
         if tag == 'a':
             href = a.get('href', '')
             self._a_stack.append([href, []])
         elif tag in ('area', 'link') and a.get('href'):
             self.links.append((a['href'], tag, 'href', ''))
         elif tag == 'form':
-            self.current_action = a.get('action', '')
-            self.forms.append(self.current_action)
-            if a.get('id'):
-                self.form_actions.setdefault(a['id'], self.current_action)
-            if a.get('action'):
-                self.links.append((a['action'], 'form', 'action', ''))
-        elif tag == 'input' and a.get('type', '').lower() == 'password':
+            if self.open_form is None:      # a browser ignores a form nested in a form
+                self.open_form = len(self.forms)
+                self.forms.append({'id': a.get('id', ''), 'action': a.get('action', '')})
+        elif tag == 'input' and kind == 'password':
             self.password_inputs += 1
-            if 'form' in a:
-                self.password_form_ids.add(a['form'])
-            elif self.current_action:
-                self.password_actions.add(self.current_action)
+            self.password_owners.append(owner)
+        elif tag == 'base' and 'href' in a and self.base_href is None:
+            self.base_href = a['href']
         elif tag == 'meta' and a.get('http-equiv', '').lower() == 'refresh':
             content = a.get('content', '')
             m = re.search(r'url\s*=\s*[\'"]?([^\'";]+)', content, re.I)
@@ -768,9 +770,14 @@ class _LinkParser(HTMLParser):
         if 'display:none' in style or 'font-size:0' in style or 'visibility:hidden' in style:
             self.hidden_text += 1
 
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag != 'form':   # a browser ignores the slash in <form />, so the form stays open
+            self.handle_endtag(tag)
+
     def handle_endtag(self, tag):
         if tag == 'form':
-            self.current_action = ''
+            self.open_form = None
         if tag == 'a' and self._a_stack:
             href, txt = self._a_stack.pop()
             if href:
@@ -800,6 +807,76 @@ def _norm_url(u: str) -> str:
     if u.lower().startswith('www.'):
         u = 'http://' + u
     return u.rstrip('.,;:!?)]}>\'"')
+
+
+FORM_SOURCES = ('(form action)', '(form action, overridden)', '(button formaction)', '(input formaction)')
+
+
+def _web_host(url: str) -> str:
+    try:
+        parts = urlsplit(_norm_url(url))
+        return (parts.hostname or '').rstrip('.') if parts.scheme.lower() in ('http', 'https', 'ftp') else ''
+    except ValueError:
+        return ''
+
+
+def form_destinations(p: _LinkParser) -> tuple[list, set, bool, bool]:
+    """Where the forms send, following browser submission rules.
+
+    Returns (links as (url, source label), password destinations, host override seen, unresolved password destination).
+    """
+    base = (p.base_href or '').strip().replace('\\', '/')
+    if not (base.lower().startswith(('http:', 'https:')) and _web_host(base)):
+        base = ''
+
+    def resolve(value: str) -> str:
+        value = value.strip().replace('\\', '/')
+        if not value or value.startswith('//') or re.match(r'[a-zA-Z][a-zA-Z0-9+.-]*:', value):
+            return value
+        if base:
+            try:
+                return urljoin(base, value)
+            except ValueError:
+                return ''
+        return value if value.lower().startswith('www.') else ''
+
+    by_id = {}
+    for index, form in enumerate(p.forms):
+        if form['id']:
+            by_id.setdefault(form['id'], index)
+
+    def index_of(owner):
+        return by_id.get(owner[1]) if owner[0] == 'id' else owner[1]
+
+    links, evidence, override, unresolved = [], set(), False, False
+    # Grouped once: rescanning the controls for every form would let a crafted page stall the review.
+    # A disabled control cannot submit.
+    submitters_of = {}
+    for control in p.submit_controls:
+        if not control[3]:
+            submitters_of.setdefault(index_of(control[1]), []).append(control)
+    password_forms = {index_of(owner) for owner in p.password_owners}
+    for tag, _, formaction, _ in p.submit_controls:
+        if formaction is not None and resolve(formaction):
+            links.append((resolve(formaction), f'{tag} formaction'))
+    for index, form in enumerate(p.forms):
+        action = form['action']
+        # Without any submit control the form can still be submitted implicitly.
+        submitters = submitters_of.get(index, [])
+        overrides = [c[2] for c in submitters if c[2] is not None]
+        action_used = not submitters or len(overrides) < len(submitters)
+        if action and resolve(action):
+            links.append((resolve(action), 'form action' if action_used else 'form action, overridden'))
+        if index not in password_forms:
+            continue
+        for value in ([action] if action and action_used else []) + overrides:
+            if resolve(value):
+                evidence.add(resolve(value))
+            else:
+                unresolved = True
+        host = _web_host(resolve(action)) if action else ''
+        override = override or (bool(host) and any(_web_host(resolve(v)) not in ('', host) for v in overrides))
+    return links, evidence, override, unresolved
 
 
 def add_url(rep: Report, raw: str, source: str, anchor: str = '', ctx: dict | None = None):
@@ -939,8 +1016,11 @@ def analyze_html(rep: Report, node: dict, data: bytes, where: str, ctx: dict, is
     src = 'attachment: ' + node['name'] if is_attachment else ('message body' if ' > ' not in where else f'body of {where}')
     for url, tag, attr, anchor in p.links:
         add_url(rep, url, src + ('' if tag == 'a' else f' ({tag} {attr})'), anchor, ctx)
-    for action in p.password_actions | {p.form_actions.get(i, '') for i in p.password_form_ids}:
-        entry = rep.urls.get(_norm_url(action))
+    form_links, password_destinations, form_override, unresolved = form_destinations(p)
+    for url, label in form_links:
+        add_url(rep, url, f'{src} ({label})', '', ctx)
+    for destination in password_destinations:
+        entry = rep.urls.get(_norm_url(destination))
         if entry and entry['host']:
             entry['block_evidence'] = 'CRED_FORM'
     extract_urls_from_text(rep, '\n'.join(p.text), src, ctx)
@@ -965,9 +1045,13 @@ def analyze_html(rep: Report, node: dict, data: bytes, where: str, ctx: dict, is
                 f'Script builds a file in the browser ({", ".join(smuggling)}). Used to deliver malware past email filters.', where)
         node['tags'].append('HTML smuggling')
     if p.password_inputs and (is_attachment or p.forms):
+        note = ' A password destination could not be resolved to a host.' if unresolved else ''
         rep.add('high', 'CRED_FORM', 'Password input form',
-                f'{p.password_inputs} password field(s) inside {"the attachment" if is_attachment else "the message"}: typical credential-harvesting page.', where)
+                f'{p.password_inputs} password field(s) inside {"the attachment" if is_attachment else "the message"}: typical credential-harvesting page.{note}', where)
         node['tags'].append('password form')
+        if form_override:
+            rep.add('medium', 'FORM_ACTION_OVERRIDE', 'Submit button sends to a different host than the form',
+                    "A submit control's formaction names a different host than the form action in a password form.", where)
     if p.meta_refresh or re.search(r'(window|document|top|self)\.location(\.href)?\s*=|location\.(replace|assign)\s*\(', low):
         sev = 'medium' if is_attachment else 'low'
         rep.add(sev, 'REDIRECT', 'Automatic redirect',
@@ -1950,7 +2034,7 @@ ATTACK = {
     'RISKY_EXT': 'T1566.001', 'EXECUTABLE': 'T1566.001', 'MACROS': 'T1566.001', 'REMOTE_TEMPLATE': 'T1221',
     'HTML_SMUGGLING': 'T1027.006', 'LNK': 'T1566.001', 'DISK_IMAGE': 'T1553.005', 'ONENOTE': 'T1566.001',
     'ENCRYPTED_ARCHIVE': 'T1027.013', 'DOUBLE_EXT': 'T1036.007', 'RLO_NAME': 'T1036.002', 'TYPE_MISMATCH': 'T1036.008',
-    'CRED_FORM': 'T1598.003', 'CRED_LURE': 'T1598.003', 'DOC_LURE': 'T1566.002', 'BRAND_LINK_MISMATCH': 'T1566.002',
+    'CRED_FORM': 'T1598.003', 'FORM_ACTION_OVERRIDE': 'T1598.003', 'CRED_LURE': 'T1598.003', 'DOC_LURE': 'T1566.002', 'BRAND_LINK_MISMATCH': 'T1566.002',
     'CALLBACK': 'T1566.004', 'BEC_PAYMENT': 'T1657', 'GIFT_CARD': 'T1657', 'DISPLAY_SPOOF': 'T1566',
     'LOOKALIKE': 'T1583.001', 'LOOKALIKE_LINK': 'T1583.001', 'HOMOGLYPH': 'T1583.001', 'VIP_IMPERSONATION': 'T1566', 'REDIRECT_ABUSE': 'T1566.002',
     'QR_LURE': 'T1566.002', 'IMAGE_ONLY': 'T1566.002', 'PDF_AUTO_JS': 'T1566.001', 'DDE': 'T1559.002',
@@ -2080,7 +2164,11 @@ def analyze_message_signals(rep: 'Report', node: dict, msg, where: str, ctx: dic
         if mixed:
             rep.add('high' if label == 'sender domain' else 'medium', 'HOMOGLYPH', f'Look-alike characters in the {label}',
                     f'Mixed Latin/Cyrillic/Greek letters: {", ".join(safe(m, 40) for m in mixed)}', where)
-    for u in body_urls:
+    # Form destinations get the domain checks too. They stay out of body_urls, which feeds the lure indicators.
+    own_body = ('message body', f'body of {where}')
+    form_urls = [u for u in rep.urls.values() if u not in body_urls and any(
+        s.endswith(FORM_SOURCES) and (s.startswith('attachment') or s.rsplit(' (', 1)[0] in own_body) for s in u['sources'])]
+    for u in body_urls + form_urls:
         host = u['host']
         if mixed_script_words(host):
             rep.add('high', 'HOMOGLYPH', 'Look-alike characters in a link domain', u['defanged'], where)

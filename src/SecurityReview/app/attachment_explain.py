@@ -115,6 +115,7 @@ LEGACY_SENTENCES = {
     'EQUATION': 'The attachment contains an Equation Editor reference.',
     'EXECUTABLE': 'The file begins with a signature associated with executable files.',
     'EXTERNAL_LINKS': 'The workbook has parts for links to external data.',
+    'FORM_ACTION_OVERRIDE': 'A button in the password form sends to a different host than the form itself names.',
     'HTML_ATTACHMENT': 'The attachment contains browser markup that can display forms or run scripts.',
     'HTML_SMUGGLING': 'The markup contains code patterns that can assemble a file in a browser.',
     'IFRAME': 'The markup includes a frame or embedded element that can display other content.',

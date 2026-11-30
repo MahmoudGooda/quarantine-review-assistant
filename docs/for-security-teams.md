@@ -11,6 +11,8 @@ network. It then gives a recommendation (delete, keep, release after checks). Th
 
 Version 2.3.2 adds static attachment explanations with no new dependencies, network calls or execution of sample content.
 Version 2.3.3 reads `org_domains` offline from the existing configuration and adds no dependencies, network calls or execution of message content.
+Version 2.3.4 reads more of the form markup already in the message to find where a password form sends. It adds no dependencies, network calls
+or execution of message content, and never submits a form.
 The analyzer reads the file structure in memory. A reviewer can consider Submissions in the Microsoft Defender portal when the explanation identifies an inspection gap.
 
 It never:

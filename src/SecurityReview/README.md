@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.3
+# Quarantine Review Assistant v2.3.4
 
 Offline review of emails held in **Microsoft Defender / EOP quarantine**, done inside a disposable,
 network-less **Windows Sandbox**. It inventories the message, its attachments and anything nested in them
@@ -67,13 +67,16 @@ After **Analyze**, the review opens on **Decision**:
    than Microsoft did.
 3. **Confirm before releasing:** Yes/No checks that only a person can answer, such as "the recipient expected it" or
    "confirmed by phone using contact details you already had". The recommendation updates as you answer: all Yes
-   means release; any No means delete.
+   means release; any No means delete. When only sender authentication
+   failed, any No keeps the message quarantined instead.
 4. **What to do in Defender:** numbered steps for the outcome, following Microsoft guidance:
    * False positives go through admin Submissions, which can add a temporary allow.
    * Do not allow-list senders in anti-spam policies, and do not add mail-flow rules that bypass filtering.
    * After a real attack, find other copies of the message and secure any account that was exposed.
 5. **Block list:** sender, domain, URLs and file hashes, ready for the Tenant Allow/Block List. Shared services such as
-   google.com, web.app and sharepoint.com are never proposed for blocking; only the exact site is listed.
+   google.com, web.app and sharepoint.com are never proposed for blocking; only the exact site is listed. Your configured organization domains and
+   their subdomains are never proposed, and no targets are offered if `organization.json` cannot be read. Targets are saved only with a
+   **Delete and block** decision. When only sender authentication failed, the Sandbox window does not list the sender; recording that decision adds the sender to the saved block list.
 6. **Record decision** (bottom of the left column, in view on every tab): saves the decision, your answers, a note and the full report, and adds a line to
    `Reports\decisions-log.csv` as an audit trail. **Copy block list** on the host requires a completed decision matching the SHA-256 of the single incoming package.
    **Open decisions log** opens the CSV in Notepad. Older rows may contain spreadsheet formulas. Use the text view for logs carried over from earlier versions.

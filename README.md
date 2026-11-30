@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.3
+# Quarantine Review Assistant v2.3.4
 
 [![License: MIT](https://img.shields.io/github/license/MahmoudGooda/quarantine-review-assistant)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/MahmoudGooda/quarantine-review-assistant?display_name=tag)](https://github.com/MahmoudGooda/quarantine-review-assistant/releases)
@@ -44,7 +44,8 @@ can still give you a second, offline opinion, for example on a message you do no
 - **Explain this attachment.** Select a file in Findings to see its detected format, evidence, and what QRA could examine. Ctrl+S saves
   the explanation with the report. The Decision tab remains the source of the recommendation. [Attachment explanation guide](docs/explain-attachment.md)
 - **Block list.** Sender, domain, URLs and file hashes for the Tenant Allow/Block List. Shared services such as
-  `google.com` or `sharepoint.com` are never proposed for blocking.
+  `google.com` or `sharepoint.com` are never proposed for blocking, and neither are your configured organization domains. The launcher offers the
+  list only after a **Delete and block** decision.
 - **Audit log.** The CSV records the reviewer, final decision, tool recommendation, Microsoft's verdict and input SHA-256. The companion decision JSON also preserves the reviewer's answers. Enable host report export to keep these files after the Sandbox closes.
 - **MITRE ATT&CK tags** on findings (T1566.001/.002/.004, T1598.003, T1657, T1027.006 and others).
 - **Accessible and high-DPI.** Keyboard shortcuts (`Ctrl+1` ... `Ctrl+7`, `Ctrl+S`), named controls for screen readers, WCAG AA
@@ -222,6 +223,7 @@ The review tool covers one step. The plan is a small kit for the whole life of a
 | v2.3 | **Release-request intake.** List pending release requests using read-only Exchange Online PowerShell and export password-protected messages to `Incoming`. | Released |
 | v2.3.2 | Explain this attachment: plain-language, evidence-backed explanation per attachment (static, standard library only) | Released |
 | v2.3.3 | Verify sender ownership against configured domains, distinguish authentication failures from credential evidence, and release only independently confirmed messages. | Released |
+| v2.3.4 | Follow where a password form really sends: button `formaction`, `<base>` and form ownership, as a browser applies them. | Released |
 | v2.4 | **Response pack.** Save the Defender steps checklist with the decision, export the block list as a `New-TenantAllowBlockListItems` script or CSV, find other copies with message trace or Content search, and provide a user-notification template. | Planned |
 | v2.5 | **Batch mode.** Analyze a folder of user-reported messages in one summary, remember the reviewer's name and improve `.msg` handling. | Planned |
 | v2.6 | **Decisions dashboard.** Summarize monthly review volume, malicious messages, false positives and common message types from `decisions-log.csv`. | Planned |

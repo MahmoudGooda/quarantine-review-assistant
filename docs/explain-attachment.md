@@ -142,6 +142,7 @@ Each row describes the evidence needed to emit the indicator. A severity range m
 | `HTML_ATTACHMENT` | Medium | The attachment has browser markup. Requires HTML or SVG detection or the existing declared-type check. |
 | `HTML_SMUGGLING` | High | The markup combines file construction and download or decoding patterns. Requires the matched browser primitives. |
 | `CRED_FORM` | High | The markup contains a password input. Requires a password field. |
+| `FORM_ACTION_OVERRIDE` | Medium | A submit button in a password form names a different host than the form. Requires a host in both `action` and `formaction`. |
 | `REDIRECT` | Medium or Low | The markup contains an automatic redirect pattern. Requires a refresh directive or location setter. |
 | `IFRAME` | Medium | The markup includes a frame or embed element. Requires the parsed tag. |
 | `SCRIPT_IN_ATTACHMENT` | Medium | The markup contains a script block. Requires the script tag. |
@@ -160,3 +161,19 @@ Each row describes the evidence needed to emit the indicator. A severity range m
 | `ATTACHMENT_URL` | Info | The inspected text contains a URL. Requires the URL pattern. |
 | `ATTACHMENT_DOMAIN` | Info | The inspected text contains a domain-like name. Requires the domain pattern. |
 | `ATTACHMENT_IP` | Info | The inspected text contains an IPv4 or IPv6 address. Requires a valid address literal. |
+
+## Where a password form sends
+
+QRA reads a form's `action`, the `formaction` of its submit buttons and `<base href>`, and applies the rules a browser follows to decide which
+address would receive the password. Only that address becomes a block candidate because of the form. An address can still be proposed for another
+reason, for example when it is also an ordinary link or looks like your domain.
+
+Known limitations:
+
+- **Scripts.** A script can set or change the destination when the form is sent. QRA does not run scripts, so it cannot see that address.
+- **Redirects and link wrappers.** When the destination is a redirect or a security link wrapper, the address behind it is listed in **URLS** but
+  does not become a block candidate because of the form.
+- **Forms without a button.** QRA treats the form's `action` as a destination even where a browser would need a script to send the form. This
+  errs toward listing an address.
+- **Mismatch warning.** `FORM_ACTION_OVERRIDE` compares two host names. It does not appear when the form has no `action` or either address has no
+  readable host.

@@ -23,7 +23,7 @@ trap {
     break
 }
 
-$AppVersion = '2.3.3'
+$AppVersion = '2.3.4'
 $ReviewRoot = 'C:\Review'
 $AppDir     = $PSScriptRoot
 $Incoming   = Join-Path $ReviewRoot 'Incoming'
@@ -1222,6 +1222,8 @@ function Save-DecisionRecord {
     if ($d.auth_only -and [string]$decChoice.SelectedItem -like 'Release*') {
         if (-not $d.checks -or @($d.checks | Where-Object { $answers[$_.id] -ne 'yes' }).Count) {
             $decCheckResult.Text = 'Confirm every verification check before recording release.'
+            $tabs.SelectedTab = $tDecision
+            $decPanel.ScrollControlIntoView($decCheckResult)
             return
         }
     }

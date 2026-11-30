@@ -5,11 +5,39 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
-## [2.3.3]
+## [2.3.4] - 2026-11-30
 
+### Added
+- `FORM_ACTION_OVERRIDE` (Medium): a submit button in a password form sends to a different host than the form's `action`.
+
+### Changed
+- A form `action` that every submit button overrides is still listed, marked as overridden, and the form no longer makes it a block candidate.
+- Form destinations are now checked for look-alike domains and look-alike characters.
+
+### Fixed
+- Read the destination a button sets with `formaction`, including buttons outside the form linked by `form="id"`. Before, it was missing from
+  the URL list and the block list, and a decoy `action` could be listed in its place.
+- Resolve relative form destinations against `<base href>`, keep the first of a repeated attribute, ignore a nested `<form>` and keep a self-closed `<form />` open, as a browser
+  does. A destination that cannot be resolved is mentioned in the `CRED_FORM` detail.
+- Recording a release that still has unanswered verification checks now switches to the Decision tab and shows why nothing was recorded.
+  Before, the message was written there even when another tab was open.
+
+## [2.3.3] - 2026-11-30
+
+### Changed
 - Verify internal sender claims against explicitly configured domains. Report ambiguous recipient matches separately, with their header location and relationship.
-- Require a DMARC enforcement action in the DMARC result for a High DMARC finding. Distinguish sender verification, document lures, credential forms and deceptive destinations in recommendations and reports.
-- Keep authentication-only messages quarantined pending independent confirmation. Release guidance applies to the confirmed message only. The launcher flags missing organization domains.
+- Require a DMARC enforcement action in the DMARC result for a High DMARC finding. `compauth reason=000` no longer counts as enforcement.
+- Distinguish sender verification, document lures, credential forms and deceptive destinations in recommendations and reports.
+- Keep authentication-only messages quarantined pending independent confirmation. Release guidance applies to the confirmed message only, and
+  recording a release requires every verification check to be confirmed.
+- Record block targets only for a **Delete and block** decision. **Copy block list** is no longer offered for **Delete (unwanted, no block)**,
+  release or keep-quarantined decisions.
+- Never propose a configured organization domain or its subdomains as a block target. Offer no targets when the organization settings file cannot be read.
+- List credential-form destinations and look-alike links as block candidates.
+- Flag missing organization domains in the launcher. The readiness list shows a display line only when the basic display is in use.
+
+### Removed
+- The spoof allow pair, in the review window and in the block list. The report's `spoof_pair` field is kept and is always empty.
 
 ## [2.3.2] - 2026-11-28
 
@@ -145,7 +173,8 @@ First release from the public repository.
 
 Used internally before the repository was published. It was never released publicly; it is listed only because the 2.2.0 fixes refer to it.
 
-[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.3...HEAD
+[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.4...HEAD
+[2.3.4]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.0...v2.3.1
