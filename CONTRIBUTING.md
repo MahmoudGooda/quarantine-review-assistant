@@ -46,9 +46,9 @@ gitleaks detect --source . --no-git                             # or: gitleaks d
 - **Line endings and encoding:** `.cmd` and `.ps1` are CRLF, and the `.ps1` files under `src/SecurityReview/app` keep their UTF-8 BOM (Windows PowerShell
   5.1 reads a BOM-less file as ANSI). `.py` and `.md` are LF. `.gitattributes` and `.editorconfig` enforce this and a Pester test checks it.
 - **Do not rename runtime files or move folders** under `src/SecurityReview`: the launcher, the Sandbox profile and the `C:\Review\...` paths depend on them.
-- **Every release** updates the “Toward a triage kit” roadmap table in the root README, the top release entry in
+- **Every release** updates the “Toward a triage kit” roadmap table in the root README, the undated top release entry in
   `CHANGELOG.md` and the version number in the same commit. Set `$AppVersion` in `Launcher.ps1` and
-  `QuarantineReview.ps1`, `VERSION` in `inspect_eml.py` and the titles of both READMEs. Pester checks the version numbers.
+  `QuarantineReview.ps1`, `VERSION` in `inspect_eml.py` and the titles of both READMEs. Pester checks the version numbers. Add the changelog date as the **last commit on the release branch, before merging**; keep the heading undated during development.
 - **Analysis changes** need a sample in `tests/make_samples.py` and an expectation in `tests/expected/`. Say in the pull request why the new
   recommendation is right.
 - **GUI changes:** keep contrast at 4.5:1 or better, give every control an `AccessibleName`, keep the severity word in every row (never colour alone),

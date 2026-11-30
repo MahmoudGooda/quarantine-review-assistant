@@ -1,0 +1,75 @@
+# QRA reviewer-operated BLOCK script. QRA writes this file but never runs it.
+# Decision ID: @@ID@@
+# Record digest (SHA256): @@RECORD@@
+# Manifest digest (SHA256): @@MANIFEST@@
+# Creates only the entries listed below for 30 days. Preview is the default: no tenant calls.
+# Reviewer role: Tenant AllowBlockList Manager (Security Operator assigned directly in
+# Exchange admin center > Roles > Admin Roles), or another documented TABL write role.
+# This write role is separate from the read-only QRA intake/lookup permissions.
+# Sign in to the intended Exchange Online tenant yourself before choosing Create.
+# Warning: a sender or domain block also rejects outbound mail to it;
+# the whole message fails for all recipients, even if only one recipient is blocked.
+# Results JSON is written next to this script after each entry. Preserve every run's file.
+# Undo: use only CreatedId values from rows marked Created in that results JSON.
+# Check the exact row and note, then use Remove-TenantAllowBlockListItems with ListType
+# and Ids containing only those created IDs. Never remove Existing rows. No automatic undo.
+# If a creation returns no ID, verify it in the portal before any manual removal.
+# https://learn.microsoft.com/en-us/defender-office-365/tenant-allow-block-list-about
+param([ValidateSet('Preview','Create')][string]$Mode='Preview')
+$note=@@NOTE@@
+$expires=[DateTime]::UtcNow.AddDays(30)
+$entries=@(
+@@ENTRIES@@
+)
+function Test-SameEntry([string]$Type,[string]$Left,[string]$Right) {
+    if($Type -ne 'Url'){return [string]::Equals($Left,$Right,[StringComparison]::OrdinalIgnoreCase)}
+    $leftParts=($Left -replace '^https?://','') -split '/',2
+    $rightParts=($Right -replace '^https?://','') -split '/',2
+    if(-not [string]::Equals($leftParts[0],$rightParts[0],[StringComparison]::OrdinalIgnoreCase)){return $false}
+    # Stored path is compared literally, including case and escaping.
+    return ($leftParts.Count -eq $rightParts.Count -and [string]::Equals([string]$leftParts[1],[string]$rightParts[1],[StringComparison]::Ordinal))
+}
+function Write-ResultJournal([string]$Path,$Rows) {
+    $temporary=$Path+'.tmp'
+    # A staging/write/replace failure leaves the previous complete journal intact.
+    [IO.File]::WriteAllText($temporary,(ConvertTo-Json -InputObject @($Rows) -Depth 6),(New-Object Text.UTF8Encoding($false)))
+    [IO.File]::Replace($temporary,$Path,($Path+'.bak'))
+}
+$results=New-Object System.Collections.Generic.List[object]
+$resultPath=$null
+if($Mode -eq 'Create') {
+    try {
+        foreach($name in 'Get-ConnectionInformation','Get-TenantAllowBlockListItems','New-TenantAllowBlockListItems','Remove-TenantAllowBlockListItems') {
+            if(-not (Get-Command $name -ErrorAction SilentlyContinue)){throw 'Missing cmdlet'}
+        }
+        $connections=@(Get-ConnectionInformation -ErrorAction Stop | Where-Object State -eq 'Connected')
+        if($connections.Count -ne 1){throw 'No single active connection'}
+    } catch {throw 'Create stopped: not connected to one Exchange Online tenant with the required TABL cmdlets. Sign in with the reviewer write role, then retry.'}
+    Write-Information ("Connected tenant: {0}; account: {1}" -f $connections[0].TenantID,$connections[0].UserPrincipalName) -InformationAction Continue
+    $resultPath=Join-Path $PSScriptRoot ('block.results-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N')+'.json')
+    [IO.File]::WriteAllText($resultPath,'[]',(New-Object Text.UTF8Encoding($false)))
+}
+foreach($entry in $entries) {
+    $status='Preview';$createdId='';$detail='Would create Block for 30 days; existing entries are not checked in Preview.'
+    if($Mode -eq 'Create') {
+        try {
+            $existing=@(Get-TenantAllowBlockListItems -ListType $entry.Type -Block -Entry $entry.Value -ErrorAction Stop | Where-Object {Test-SameEntry $entry.Type ([string]$_.Value) $entry.Value})
+            if($existing.Count){$status='Existing';$detail='Skipped; unchanged. Never remove this entry using this run.'}
+            else {
+                $created=@(& $entry.Create)
+                $ids=@($created|ForEach-Object {if($_.Identity){[string]$_.Identity}elseif($_.Id){[string]$_.Id}})
+                if($ids.Count -eq 1){$createdId=$ids[0];$status='Created';$detail='Use this created ID only for reviewed undo.'}
+                else{$status='CreatedNoId';$detail='Creation returned no unambiguous ID. Inspect the exact row in the portal; no automatic undo.'}
+            }
+        } catch {$status='Failed';$detail=$_.Exception.Message}
+    }
+    $row=[pscustomobject]@{ListType=$entry.Type;Value=$entry.Value;Status=$status;CreatedId=$createdId;Utc=[DateTime]::UtcNow.ToString('o');Detail=$detail}
+    $results.Add($row)
+    if($resultPath){
+        try{Write-ResultJournal $resultPath @($results.ToArray())}
+        catch{throw "Results could not be saved; stopped before the next entry. Previous journal preserved. Unsaved current result: $($row|ConvertTo-Json -Compress). $_"}
+    }
+    $row
+}
+$summary=(@($results|Group-Object Status|ForEach-Object {"$($_.Name): $($_.Count)"}) -join '; ')
+Write-Information ("Summary: $summary" + $(if($resultPath){". Results: $resultPath"})) -InformationAction Continue

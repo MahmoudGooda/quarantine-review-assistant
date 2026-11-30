@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.5
+# Quarantine Review Assistant v2.4.0
 
 [![License: MIT](https://img.shields.io/github/license/MahmoudGooda/quarantine-review-assistant)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/MahmoudGooda/quarantine-review-assistant?display_name=tag)](https://github.com/MahmoudGooda/quarantine-review-assistant/releases)
@@ -225,7 +225,7 @@ The review tool covers one step. The plan is a small kit for the whole life of a
 | v2.3.3 | Verify sender ownership against configured domains, distinguish authentication failures from credential evidence, and release only independently confirmed messages. | Released |
 | v2.3.4 | Follow where a password form really sends: button `formaction`, `<base>` and form ownership, as a browser applies them. | Released |
 | v2.3.5 | Block protection: require usable organization domains, protect their subdomains, and reject legacy `Delete` records as block sources. | Released |
-| v2.4 | **Response pack.** Save the Defender steps checklist with the decision, export the block list as a `New-TenantAllowBlockListItems` script or CSV, find other copies with message trace or Content search, and provide a user-notification template. | Planned |
+| v2.4 | Response pack: saved checklists, user notices, reviewer-run block scripts and matching portal steps, plus bounded read-only copy lookup. | In progress |
 | v2.5 | **Batch mode.** Analyze a folder of user-reported messages in one summary, remember the reviewer's name and improve `.msg` handling. | Planned |
 | v2.6 | **Decisions dashboard.** Summarize monthly review volume, malicious messages, false positives and common message types from `decisions-log.csv`. | Planned |
 | v2.7 | **Quarantine posture check.** Review quarantine policies for malware and high-confidence phishing, release-request alerts and reviewer roles. For general mail-protection settings, see [ORCA](https://github.com/cammurray/orca). | Planned |
@@ -249,3 +249,7 @@ Built by Mahmoud.
 
 *Disclaimer: this project is not affiliated with or endorsed by Microsoft. Microsoft, Microsoft 365, Defender and Windows are
 trademarks of Microsoft Corporation.*
+
+## Response pack
+
+After recording a decision, open **Response pack** in launcher step 5. Choose the record, track the checklist, and copy a user notice on the host. For **Delete and block**, review the outbound warning, select optional domain blocks explicitly, then save the script and matching portal steps. QRA opens the output folder; the reviewer runs the script separately. It defaults to preview. **Find other copies** is read-only and keeps recipient details on the host. See [security-team documentation](docs/for-security-teams.md) for roles and limits.

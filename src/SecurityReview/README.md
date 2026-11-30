@@ -1,4 +1,4 @@
-# Quarantine Review Assistant v2.3.5
+# Quarantine Review Assistant v2.4.0
 
 Offline review of emails held in **Microsoft Defender / EOP quarantine**, done inside a disposable,
 network-less **Windows Sandbox**. It inventories the message, its attachments and anything nested in them
@@ -208,3 +208,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |
 | `Reports\`, `Profiles\`, `Tools\Python\` | Created by the launcher |
+
+## Response pack
+
+After recording a decision, open **Response pack** in launcher step 5. Choose the record, track the checklist, and copy a user notice on the host. For **Delete and block**, review the outbound warning, select optional domain blocks explicitly, then save the script and matching portal steps. QRA opens the output folder; the reviewer runs the script separately. It defaults to preview. **Find other copies** is read-only and keeps recipient details on the host. See [security-team documentation](https://github.com/MahmoudGooda/quarantine-review-assistant/blob/main/docs/for-security-teams.md) for roles and limits.

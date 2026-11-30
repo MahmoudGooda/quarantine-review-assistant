@@ -10,7 +10,7 @@ Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (TextRenderer, crisp ClearType) instead of the .NET Framework default GDI+,
 # which looked thin and grey next to the kit's own painted text. Only allowed before the first control exists, so it runs first.
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ } # too late if a control already exists: keep the default
-$AppVersion   = '2.3.5'   # read by the start-up splash, so it is set before anything else
+$AppVersion   = '2.4.0'   # read by the start-up splash, so it is set before anything else
 
 # ---------------------------------------------------------------- start-up: single instance, then a splash while the window is built
 # Only for a real GUI run (not -Screenshot, -NoGui or inside the Sandbox). Plain WinForms and .NET only: nothing here needs Add-Type or the UI kit,
@@ -373,6 +373,9 @@ if ($Screenshot) { $env:QRA_DPI_MODE = 'system' }   # the review pictures emulat
 . (Join-Path $PSScriptRoot 'QraUi.ps1')
 # Optional release-request intake (Exchange Online). Dot-sourced WITHOUT arguments: its parameters are aliased so this script's $Incoming and $Screenshot stay untouched.
 . (Join-Path $PSScriptRoot 'ReleaseRequests.ps1')
+. (Join-Path $PSScriptRoot 'ResponsePack.ps1')
+. (Join-Path $PSScriptRoot 'ResponsePackUi.ps1')
+. (Join-Path $PSScriptRoot 'ResponseLookup.ps1')
 Set-LauncherSplashStatus 'Building the window...'
 if ($script:Splash) { [System.Windows.Forms.Application]::DoEvents() }
 # -ScreenshotDpi: emulate another display scale. Must run before any window exists.
@@ -1070,11 +1073,13 @@ Set-ControlStyle $decArea 'Selectable' $true     # takes the focus on mouse-over
 $decArea.Add_MouseEnter({ if (-not $this.Focused) { [void]$this.Focus() } })
 Set-Shown $lastDec $true; Set-Shown $decHead $false; Set-Shown $decArea $false
 $bCopyBlock = New-QraButton 'Copy block list' 'Secondary' $QraGlyph.Copy
-$blockCopyReason = New-TextLabel '' $Fonts.Small $C.TextMuted
+$blockCopyReason = New-TextLabel '' $Fonts.Small $C.Warning
+$bResponse = New-QraButton 'Response pack' 'Primary'
+Set-Access $bResponse 'Open response pack for a recorded decision'
 $bLog = New-QraButton 'Decisions log' 'Secondary'
 $bReports = New-QraButton 'Reports folder' 'Secondary' $QraGlyph.Folder
 $bClean = New-QraButton 'Delete Incoming...' 'Danger' $QraGlyph.Delete
-$st5.Panel.Controls.AddRange(@($doneNote, $bNext, $decHead, $decArea, $lastDec, $bCopyBlock, $blockCopyReason, $bLog, $bReports, $bClean))
+$st5.Panel.Controls.AddRange(@($doneNote, $bNext, $decHead, $decArea, $lastDec, $bCopyBlock, $blockCopyReason, $bResponse, $bLog, $bReports, $bClean))
 
 $body.Controls.Add($pane)
 $body.Controls.Add($railGap)
@@ -1315,9 +1320,9 @@ function Update-StepContent([int]$n) {
                 $reasonH = Measure-Wrapped $blockCopyReason.Text $blockCopyReason.Font $reasonW
                 $blockCopyReason.SetBounds($reasonX, $y, $reasonW, $reasonH)
                 $y += [Math]::Max($bh, $reasonH) + (S 12)
-                $buttons = @($bLog, $bReports)
-            } else { $blockCopyReason.SetBounds(0, 0, 0, 0); $buttons = @($bCopyBlock, $bLog, $bReports) }
-            foreach ($btn in $buttons) { $bw = Get-ButtonWidth $btn; $btn.SetBounds($bx, $y, $bw, $bh); $bx += $bw + (S 8) }
+                $buttons = @($bResponse, $bLog, $bReports)
+            } else { $blockCopyReason.SetBounds(0, 0, 0, 0); $buttons = @($bResponse, $bCopyBlock, $bLog, $bReports) }
+            foreach ($btn in $buttons) { $bw = Get-ButtonWidth $btn; if ($bx + $bw -gt $pad + $rw) { $bx = $pad; $y += $bh + (S 8) }; $btn.SetBounds($bx, $y, $bw, $bh); $bx += $bw + (S 8) }
             $y += $bh + (S 16)
             $bClean.SetBounds($pad, $y, (Get-ButtonWidth $bClean), $bh)
         }
@@ -1983,6 +1988,7 @@ function Set-LastDecisionView {
         $cards = @(Get-DecisionCards @() @() $d $st.Stale); $enabled = $st.Enabled
     }
     $bCopyBlock.Enabled = $enabled
+    if ($bResponse) { $bResponse.Enabled = [bool]$optReports.Checked -and [bool]($reviewed.Count -or $d) }
     $several = (($reviewed.Count -gt 1) -or ($incNames.Count -gt 1))
     $wording = Get-Step5Wording $several
     $changed = $false
@@ -2008,7 +2014,7 @@ function Set-LastDecisionView {
 }
 # The block list for the displayed decisions (one record, or one per reviewed package). Nothing unless every one of them still
 # matches a package in Incoming (checked on its bytes, which stay locked against writes meanwhile) and its record on disk.
-function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $displayed) {
+function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $displayed, [switch]$AsRecord) {
     $shown = @($displayed | Where-Object { $_ })
     if (-not $shown.Count) { return }
     foreach ($d in $shown) { if (-not (Get-DecisionInputHash $d)) { return } }
@@ -2034,6 +2040,27 @@ function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $display
             $current[$h.ToLowerInvariant()] = $map[$h]
         }
         if ($key -ne (Get-IncomingPackageKey @(Get-IncomingPackages $directory))) { return }
+        if ($AsRecord) {
+            $verified = @()
+            foreach ($r in $current.Values) {
+                $name = ([string]$r.qra_source -split '\|')[0]
+                if ([IO.Path]::GetFileName($name) -cne $name) { return }
+                $path = Join-Path $reportsDir $name
+                $recordStream = [IO.File]::OpenRead($path)
+                $streams.Add($recordStream)
+                $reader = New-Object IO.StreamReader($recordStream, [Text.Encoding]::UTF8, $true, 1024, $true)
+                try { $raw = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                $fresh = $raw | ConvertFrom-Json -ErrorAction Stop
+                # The map read and locked read must describe the same complete decision.
+                $mapped = $r | Select-Object * -ExcludeProperty qra_source
+                if (($fresh | ConvertTo-Json -Depth 20 -Compress) -cne ($mapped | ConvertTo-Json -Depth 20 -Compress)) { return }
+                $recordStream.Position = 0
+                $digest = (Get-FileHash -InputStream $recordStream -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                $targets = if ($fresh.final_decision -eq 'Delete and block') { Get-QraBlockTargetSet $fresh.iocs $ConfigFile }
+                $verified += [pscustomobject]@{Record=$fresh;RecordPath=$path;RecordDigest=$digest;Targets=$targets}
+            }
+            return $verified
+        }
         return (Get-CombinedBlockListText @($current.Values))
     } catch { $null = $_ } finally { foreach ($s in $streams) { $s.Dispose() } } # hash/read failure falls back to no block list
 }
@@ -2454,6 +2481,21 @@ function Open-DecisionLog([string]$directory) {
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\notepad.exe') -ArgumentList ('"' + $csv + '"')
     } else { [System.Windows.Forms.MessageBox]::Show('No decisions recorded yet.', 'Decisions log', 'OK', 'Information') | Out-Null }
 }
+$bResponse.Add_Click({
+    try {
+        $map = Read-DecisionMap $Reports
+        $records = @(foreach ($r in $map.Values) {
+            $name = ([string]$r.qra_source -split '\|')[0]
+            if ([IO.Path]::GetFileName($name) -cne $name) { continue }
+            $path = Join-Path $Reports $name
+            [pscustomobject]@{Record=$r;RecordPath=$path;RecordDigest=(Get-RpDigest $path);Targets=$null}
+        })
+        if (-not $records.Count) { throw 'No completed decision records are available in Reports.' }
+        $verify = { param($context) Get-VerifiedBlockList $Incoming $Reports @($context.Record) -AsRecord }
+        $dialog = New-RpDialog ($records | Sort-Object RecordPath -Descending) -Verify $verify -ConfigPath $ConfigFile
+        try { [void]$dialog.Form.ShowDialog($form) } finally { $dialog.Form.Dispose() }
+    } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Response pack', 'OK', 'Warning') }
+})
 $bLog.Add_Click({ Open-DecisionLog $Reports })
 $bReports.Add_Click({
     New-Item -ItemType Directory -Force -Path $Reports | Out-Null
@@ -2657,6 +2699,23 @@ if ($Screenshot) {
         Stop-RrDialog $rrDlg
         $rrDlg.Form.Dispose()
     }
+    $demoRecord = [pscustomobject]@{final_decision='Delete and block';sender='sender@outside.example';subject='Synthetic response';
+        iocs=@{sender='sender@outside.example';sender_domain='outside.example';domains=@('tenant.hosting.example');urls=@('hxxps://outside[.]example/signin','hxxps://tenant.hosting[.]example/exact');sha256=@('a'*64)}}
+    $demoContext = [pscustomobject]@{Record=$demoRecord;RecordPath='D:\SecurityReview\Reports\Decision-demo.json';RecordDigest=('b'*64);Targets=$demoRecord.iocs}
+    $rpDialog = New-RpDialog @($demoContext) -NoAutoStart
+    try {
+        $rpDialog.Form.ShowInTaskbar=$false; $rpDialog.Form.Opacity=0; $rpDialog.Form.StartPosition='Manual'
+        $rpDialog.Form.Location=New-Object Drawing.Point(-32000,-32000)
+        $rpDialog.Form.Show()
+        foreach ($state in 'response','portal-steps') {
+            if ($state -eq 'portal-steps') { $rpDialog.Tabs.SelectedTab=$rpDialog.Portal }
+            [Windows.Forms.Application]::DoEvents()
+            $bmp=New-Object Drawing.Bitmap($rpDialog.Form.Width,$rpDialog.Form.Height)
+            $rpDialog.Form.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$bmp.Width,$bmp.Height)))
+            $bmp.Save((Join-Path $Screenshot ("launcher-"+$state+".png")),[Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+        }
+    } finally { $rpDialog.Form.Dispose() }
     exit 0
 }
 

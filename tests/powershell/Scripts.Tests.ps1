@@ -1,4 +1,4 @@
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Pester 5. Run from the repo root:  Invoke-Pester tests/powershell
 
 BeforeDiscovery {
@@ -89,7 +89,11 @@ Describe 'build-release.ps1' {
         $expected = @('SecurityReview/Start-Here.cmd', 'SecurityReview/Start-Review.cmd', 'SecurityReview/README.md',
             'SecurityReview/LICENSE', 'SecurityReview/THIRD_PARTY_NOTICES.md',
             'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1',
-            'SecurityReview/app/inspect_eml.py', 'SecurityReview/app/attachment_explain.py', 'SecurityReview/app/assets/splash.jpg', 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt') | Sort-Object
+            'SecurityReview/app/ResponsePack.ps1', 'SecurityReview/app/ResponsePackUi.ps1', 'SecurityReview/app/ResponseLookup.ps1',
+            'SecurityReview/app/BlockScript.template.txt',
+            'SecurityReview/app/inspect_eml.py', 'SecurityReview/app/attachment_explain.py', 'SecurityReview/app/assets/splash.jpg', 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt')
+        $expected += @(Get-ChildItem (Join-Path $script:Src 'app/locales') -Filter '*.json' -File | ForEach-Object { 'SecurityReview/app/locales/' + $_.Name })
+        $expected = $expected | Sort-Object
         $names | Should -Be $expected
     }
     It 'ships the repository license and third-party notices verbatim' {

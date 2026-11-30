@@ -1,4 +1,4 @@
-# Builds dist\QuarantineReviewAssistant-<version>.zip from src\SecurityReview and writes its SHA256.
+﻿# Builds dist\QuarantineReviewAssistant-<version>.zip from src\SecurityReview and writes its SHA256.
 # The ZIP contains the runtime files and distribution notices under a top-level "SecurityReview" folder.
 # Works in Windows PowerShell 5.1 and PowerShell 7. Entry names always use "/" and timestamps are fixed,
 # so the same sources give the same ZIP when built with the same PowerShell version.
@@ -17,9 +17,11 @@ $src = Join-Path $repo 'src\SecurityReview'
 $runtimeFiles = @(
     'Start-Here.cmd', 'Start-Review.cmd', 'README.md',
     'app\Launcher.ps1', 'app\QuarantineReview.ps1', 'app\Enable-Sandbox.ps1', 'app\QraUi.ps1', 'app\ReleaseRequests.ps1',
+    'app\ResponsePack.ps1', 'app\ResponsePackUi.ps1', 'app\ResponseLookup.ps1', 'app\BlockScript.template.txt',
     'app\inspect_eml.py', 'app\attachment_explain.py', 'app\assets\splash.jpg',
     'Incoming\PLACE_ZIP_HERE.txt'
 )
+$runtimeFiles += @(Get-ChildItem (Join-Path $src 'app/locales') -Filter '*.json' -File | ForEach-Object { 'app\locales\' + $_.Name })
 $releaseFiles = [ordered]@{}
 foreach ($rel in $runtimeFiles) { $releaseFiles[$rel] = Join-Path $src $rel }
 foreach ($rel in 'LICENSE', 'THIRD_PARTY_NOTICES.md') { $releaseFiles[$rel] = Join-Path $repo $rel }

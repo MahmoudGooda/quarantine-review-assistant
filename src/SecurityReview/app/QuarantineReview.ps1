@@ -23,7 +23,7 @@ trap {
     break
 }
 
-$AppVersion = '2.3.5'
+$AppVersion = '2.4.0'
 $ReviewRoot = 'C:\Review'
 $AppDir     = $PSScriptRoot
 $Incoming   = Join-Path $ReviewRoot 'Incoming'
@@ -314,7 +314,7 @@ $decPanel.Padding = New-Object System.Windows.Forms.Padding(6, 6, 6, 20); $decPa
 $tDecision.Controls.Add($decPanel)
 $decRecorded = New-Object System.Windows.Forms.Label
 $decRecorded.AutoSize = $true; $decRecorded.Font = New-Font 10.5 'Bold'; $decRecorded.Tag = 'wrap'
-$decRecorded.ForeColor = $C.TextMuted; $decRecorded.Margin = (SPad 0 8 0 4)
+$decRecorded.ForeColor = $C.Warning; $decRecorded.Margin = (SPad 0 8 0 4)
 $decCheckResult = New-Object System.Windows.Forms.Label
 $decCheckResult.AutoSize = $true; $decCheckResult.Font = New-Font 10.5 'Bold'; $decCheckResult.Tag = 'wrap'
 $decCheckResult.Margin = (SPad 0 8 0 4)
@@ -1285,6 +1285,7 @@ function Save-DecisionRecord {
     if (Show-SaveOutcome $res 'Decision recorded' "Decision recorded: $($record.final_decision)" 'Now carry it out in the Defender portal on the host.') {
         $script:RecordedDecision = [string]$record.final_decision
         $decRecorded.Text = Get-QraRecordedMessage $record
+        $decRecorded.ForeColor = if ($record.block_entries_reason) { $C.Warning } else { $C.TextMuted }
         if ($record.block_entries_reason -eq 'organization_domains_not_configured') {
             $tabs.SelectedTab = $tDecision
             $decPanel.ScrollControlIntoView($decRecorded)

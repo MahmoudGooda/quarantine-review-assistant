@@ -5,6 +5,20 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+## [2.4.0]
+
+### Added
+- Host response pack for all five decision labels: linked checklist progress saved separately from the decision and localizable user notice templates, including bulk / marketing release. Legacy `Delete` uses the unwanted-message checklist without blocking.
+- Reviewer-run block scripts and matching portal steps from the existing verified target path. Exact sender, URL and hash entries default to 30 days; domain blocks require explicit selection. Outbound warnings appear before saving and in both outputs.
+- Preview-only default, tenant/account preflight, existing-entry skips, safely quoted values, per-entry JSON results and created-ID-only undo guidance. Saved scripts carry record and manifest digests and become stale when the record changes.
+- Host-only read-only copy lookup with the documented module matrix, paging/continuation, cancellation and 10,000-row / five-minute limits. URL-content searches remain manual.
+
+### Fixed
+- No-block-entry feedback uses warning colors. Records with saved targets ask only to configure the host when its configuration becomes unusable.
+
+### Documentation
+- Added a demo-tenant validation gate and documented response cmdlets, roles, encoding and limitations. Every release dates its changelog entry in the last release-branch commit before merging.
+
 ## [2.3.5] - 2026-11-30
 
 ### Fixed
@@ -184,7 +198,7 @@ First release from the public repository.
 
 Used internally before the repository was published. It was never released publicly; it is listed only because the 2.2.0 fixes refer to it.
 
-[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.5...HEAD
+[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.4.0...HEAD
 [2.3.5]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.4...v2.3.5
 [2.3.4]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.2...v2.3.3
@@ -192,3 +206,4 @@ Used internally before the repository was published. It was never released publi
 [2.3.1]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/MahmoudGooda/quarantine-review-assistant/releases/tag/v2.2.0
+[2.4.0]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.5...v2.4.0

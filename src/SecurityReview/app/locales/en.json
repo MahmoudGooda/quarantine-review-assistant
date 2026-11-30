@@ -1,0 +1,135 @@
+{
+  "locale": "en",
+  "decisions": {
+    "Delete and block": {
+      "Notice": "To: {recipient}\nSubject: Update on your message release request\n\nHello {recipient},\n\nWe reviewed the message you asked us to release. It appears harmful and will remain unavailable. We are arranging its removal and blocking the confirmed values.\n\nMessage reference: {message_reference}\n\nIf you already clicked or replied, contact {security_contact} now and tell us what happened. If you entered a password or shared information, mention that too. Please do not forward the message or interact with it again while we check. You did the right thing by asking us to review it.\n\n{reviewer}\n{contact_details}",
+      "Steps": [
+        {
+          "Id": "quarantine",
+          "Title": "Delete the message from quarantine",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        },
+        {
+          "Id": "submit",
+          "Title": "Submit the missed threat to Microsoft",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/submissions-admin"
+        },
+        {
+          "Id": "block",
+          "Title": "Review the block script or follow the portal steps",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/tenant-allow-block-list-about"
+        },
+        {
+          "Id": "copies",
+          "Title": "Find other copies; review delivered matches before following the manual removal procedure",
+          "Url": "https://learn.microsoft.com/en-us/purview/edisc-search-mailbox-data"
+        },
+        {
+          "Id": "notify",
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+        },
+        {
+          "Id": "record",
+          "Title": "Confirm the actions are complete and save this checklist",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        }
+      ]
+    },
+    "Release (false positive, submitted to Microsoft)": {
+      "Notice": "To: {recipient}\nSubject: Update on your message release request\n\nHello {recipient},\n\nWe reviewed the message you asked us to release and confirmed this message is legitimate. We will release this message and report the filtering mistake to Microsoft. This does not approve future messages from the sender.\n\nMessage reference: {message_reference}\n\nIf you already clicked or replied, contact {security_contact} now and tell us what happened. If you entered a password or shared information, mention that too. Please do not forward the message or interact with it again while we check. You did the right thing by asking us to review it.\n\n{reviewer}\n{contact_details}",
+      "Steps": [
+        {
+          "Id": "quarantine",
+          "Title": "Release only this confirmed message",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        },
+        {
+          "Id": "submit",
+          "Title": "Submit the false positive to Microsoft without adding an allow entry",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/submissions-admin"
+        },
+        {
+          "Id": "notify",
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+        },
+        {
+          "Id": "record",
+          "Title": "Confirm the actions are complete and save this checklist",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        }
+      ]
+    },
+    "Release to user (bulk / marketing)": {
+      "Notice": "To: {recipient}\nSubject: Update on your message release request\n\nHello {recipient},\n\nWe reviewed the message you asked us to release. It is bulk or marketing mail. We will release this message for you; future messages will still be checked.\n\nMessage reference: {message_reference}\n\nIf you already clicked or replied, contact {security_contact} now and tell us what happened. If you entered a password or shared information, mention that too. Please do not forward the message or interact with it again while we check. You did the right thing by asking us to review it.\n\n{reviewer}\n{contact_details}",
+      "Steps": [
+        {
+          "Id": "quarantine",
+          "Title": "Release this message to the requesting user",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        },
+        {
+          "Id": "notify",
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+        },
+        {
+          "Id": "record",
+          "Title": "Confirm the actions are complete and save this checklist",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        }
+      ]
+    },
+    "Delete (unwanted, no block)": {
+      "Notice": "To: {recipient}\nSubject: Update on your message release request\n\nHello {recipient},\n\nWe reviewed the message you asked us to release. It is unwanted, so we will remove it from quarantine without adding a block entry.\n\nMessage reference: {message_reference}\n\nIf you already clicked or replied, contact {security_contact} now and tell us what happened. If you entered a password or shared information, mention that too. Please do not forward the message or interact with it again while we check. You did the right thing by asking us to review it.\n\n{reviewer}\n{contact_details}",
+      "Steps": [
+        {
+          "Id": "quarantine",
+          "Title": "Delete the unwanted message from quarantine",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        },
+        {
+          "Id": "copies",
+          "Title": "Find other copies; review delivered matches before following the manual removal procedure",
+          "Url": "https://learn.microsoft.com/en-us/purview/edisc-search-mailbox-data"
+        },
+        {
+          "Id": "notify",
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+        },
+        {
+          "Id": "record",
+          "Title": "Confirm the actions are complete and save this checklist",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        }
+      ]
+    },
+    "Keep quarantined (pending verification)": {
+      "Notice": "To: {recipient}\nSubject: Update on your message release request\n\nHello {recipient},\n\nWe are checking the message you asked us to release. It will stay in quarantine while we verify it. We will contact you when the review is complete.\n\nMessage reference: {message_reference}\n\nIf you already clicked or replied, contact {security_contact} now and tell us what happened. If you entered a password or shared information, mention that too. Please do not forward the message or interact with it again while we check. You did the right thing by asking us to review it.\n\n{reviewer}\n{contact_details}",
+      "Steps": [
+        {
+          "Id": "quarantine",
+          "Title": "Keep the message quarantined and verify through a trusted contact",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        },
+        {
+          "Id": "copies",
+          "Title": "Check related messages and verify the sender before deciding",
+          "Url": "https://learn.microsoft.com/en-us/purview/edisc-search-mailbox-data"
+        },
+        {
+          "Id": "notify",
+          "Title": "Copy the notice, fill its placeholders on the host and send it yourself",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/responding-to-a-compromised-email-account"
+        },
+        {
+          "Id": "record",
+          "Title": "Confirm the actions are complete and save this checklist",
+          "Url": "https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files"
+        }
+      ]
+    }
+  }
+}

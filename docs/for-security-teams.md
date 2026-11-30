@@ -20,7 +20,7 @@ including `.example` domains used in synthetic tests. Invalid items cause the en
 A new decision saved while configuration is unusable records no IOCs and a `block_entries_reason` of `organization_domains_not_configured`.
 This reason is feedback only: configuring domains later never regenerates that decision's targets. Review the message again.
 For a valid configuration with only protected values or no values, the reason is `no_blockable_values`. Older records are not rewritten; when they lack this metadata, the host can only use the current configuration and saved targets to explain disabled copying.
-Only records labeled `Delete and block` authorize host block output; legacy `Delete` records do not. There are no new cmdlets, roles, endpoints or tenant writes.
+Only records labeled `Delete and block` authorize host block output; legacy `Delete` records do not. Version 2.3.5 introduced no new cmdlets, roles, endpoints or tenant writes; v2.4 additions are documented below.
 The analyzer reads the file structure in memory. A reviewer can consider Submissions in the Microsoft Defender portal when the explanation identifies an inspection gap.
 
 It never:
@@ -77,7 +77,7 @@ This is the complete list. A test fails the build if a runtime file contains a U
 Calls the tool makes:
 
 - `https://www.python.org/ftp/python/3.14.8/python-3.14.8-embed-amd64.zip`: the official Python embeddable package, downloaded **once** by the launcher on the host when the reviewer clicks **Download**. The file is checked against a pinned SHA-256 in `Launcher.ps1` and nothing is installed if it does not match.
-- Optional intake (v2.3) only, and only when the reviewer opens the dialog: `login.microsoftonline.com` (the standard Microsoft sign-in) and `outlook.office365.com` (Exchange Online: message list metadata and the encrypted ZIP bytes of the messages the reviewer selects). The module chooses the exact endpoints for your cloud.
+- Optional intake (v2.3) and response lookup (v2.4), only after the reviewer signs in: `login.microsoftonline.com` (the standard Microsoft sign-in) and `outlook.office365.com` (Exchange Online: quarantine/trace metadata, plus encrypted ZIP bytes only for intake selections). The module chooses the exact endpoints for your cloud.
 - Optional intake only, and only if the reviewer clicks the install button: `www.powershellgallery.com` (PowerShell Gallery, to install the `ExchangeOnlineManagement` module for the current user).
 
 Nothing else. The Sandbox has no network at all.
@@ -138,3 +138,57 @@ Please do not weaken a policy globally to run this tool.
 - **Constrained Language Mode: not supported.** The launcher loads WinForms and compiles its painted controls with `Add-Type`. In Constrained Language Mode `Add-Type` is refused and the WinForms types cannot be found, so the launcher does not open a window. We tested a PowerShell session set to Constrained Language Mode: the launcher stopped with "Unable to find type [System.Windows.Forms.MessageBox]" (its error dialog cannot load either) and showed no window. The tool does not detect this case or show a friendlier message. Allow the tool folder so it runs in Full Language Mode. The intake also needs the `ExchangeOnlineManagement` module, which we have not verified under Constrained Language Mode, so treat it as unsupported there.
 - It is **not an antivirus**. It reads metadata and structure. It cannot see zero-day exploits, text inside images or QR codes, or links that turn malicious later.
 - **"No strong indicators" is not a safe verdict.** The tool never says a message is safe. It tells the reviewer what to verify before releasing.
+
+## v2.4 response pack: authority and local data
+
+QRA never writes to a tenant, runs its generated block script, purges messages, or sends notices. Saving a response opens its folder. The reviewer chooses whether to run the script outside QRA, or follow the matching portal steps. The generated script needs a write role that the read-only intake does not need or request.
+
+Only `Delete and block` enters the existing `Get-VerifiedBlockList` path, extended to return a locked record digest and the `Get-QraBlockTargetSet` result. No target is reconstructed from report content. Sender maps to an exact **Sender** entry; URLs map to **Url** host/path entries without adding wildcards or tilde syntax; SHA256 maps to **FileHash**. Sender-domain and link-domain entries are unchecked, explicit per-decision choices from the same protected set. `origin_ip` and `not_blocked` are never exported. Organization domains/subdomains, redacted evidence and shared-host widening remain excluded.
+
+The script and portal guidance use one manifest. Notes contain only decision ID and decision label. A documented maximum note length was **not found**; record accepted length in the demo check. Scripts are UTF-8 with BOM; all new response JSON/text, including result journals, are BOM-free on both engines. `decisions-log.csv` intentionally retains its Excel BOM as the one data exception.
+
+Response files live under `Reports/Responses/Decision-<id>/`: `progress.json` stores checkbox state and UTC update time separately from the immutable decision. Each save creates a new block folder with `manifest.json`, `block.ps1` and `portal-steps.txt`. `latest-block.json` identifies the latest save. Both digests appear in the script header. Changed decisions invalidate saved progress/scripts; the dialog disables saving until reopened. Missing host configuration does not require another review if the record already contains targets. Records saved without targets still require a fresh review after configuration.
+
+Notices are resources in `app/locales/<locale>.json`. Add a locale resource (and `direction: rtl` where needed) to offer another language without code changes. The five dropdown labels have separate notices and checklists; historical `Delete` maps only to unwanted/no-block, and the existing confirmed-message-only release label maps to the confirmed-release workflow. Filled notice text and lookup recipient addresses stay on the host and are never saved in response reports.
+
+## v2.4 cmdlets, roles and endpoints
+
+| Operation | Cmdlets | Required permission and execution boundary |
+|---|---|---|
+| Sign in/out and connection display | `Connect-ExchangeOnline`, `Disconnect-ExchangeOnline`, `Get-ConnectionInformation` | Interactive reviewer identity, read-only commands imported into a dedicated host lookup session. Same authentication and Exchange endpoints listed above; no Graph or new service endpoint. |
+| Delivered-copy metadata | `Get-MessageTraceV2` | Least-privilege Exchange **Message Tracking** role, scoped by the tenant administrator. Validate effective cmdlet access in the demo tenant using Microsoft's permissions procedure; QRA does not assign roles or fall back to an administrator role. |
+| Quarantined-copy metadata | `Get-QuarantineMessage` | Reuses intake **Security Reader** (Global Reader or Security Operator also documented). No release/delete permission requested. |
+| Existing block entries | `Get-TenantAllowBlockListItems` | Runs only in the reviewer-operated generated script, never in QRA. TABL read access is included with the writer role below. |
+| Create block entries | `New-TenantAllowBlockListItems` | Runs only in the reviewer-operated script. Least-privilege **Tenant AllowBlockList Manager**, via **Security Operator assigned directly in EAC > Roles > Admin Roles**. Organization Management or Security Administrator also have broader write access. |
+| Undo guidance only | `Remove-TenantAllowBlockListItems` | Same TABL write role; the reviewer supplies only IDs recorded as Created. QRA and the generated script never invoke removal. |
+| Manual delivered-message removal only | `Connect-IPPSSession`, `New-ComplianceSearch`, `Start-ComplianceSearch`, `Get-ComplianceSearch`, `New-ComplianceSearchAction` | Checklist only: **Compliance Search** for searching and **Search And Purge** for removal. Separate Security & Compliance PowerShell connection with `EnableSearchOnlySession`, module 3.9.0+. Never imported or invoked by QRA. |
+
+Sources: [Exchange roles](https://learn.microsoft.com/en-us/exchange/permissions-exo/permissions-exo), [effective cmdlet permissions](https://learn.microsoft.com/en-us/powershell/exchange/find-exchange-cmdlet-permissions), [quarantine permissions](https://learn.microsoft.com/en-us/defender-office-365/quarantine-admin-manage-messages-files), [TABL permissions and sender effects](https://learn.microsoft.com/en-us/defender-office-365/tenant-allow-block-list-email-spoof-configure), [manual search/purge connection and roles](https://learn.microsoft.com/en-us/purview/edisc-search-mailbox-data).
+
+### Module matrix and lookup limits
+
+| Host engine | ExchangeOnlineManagement accepted for lookup |
+|---|---|
+| Windows PowerShell 5.1 | Any 3.7.0+ |
+| PowerShell 7.4 / 7.5 | 3.7.0 through 3.9.2 |
+| PowerShell 7.6+ | 3.7.0+ (3.10+ requires 7.6+) |
+
+The dialog detects installed/loaded versions, explains incompatibility and never installs or upgrades. See [module compatibility](https://learn.microsoft.com/en-us/powershell/exchange/exchange-online-powershell-v2) and [trace module minimum](https://learn.microsoft.com/en-us/exchange/monitoring/trace-an-email-message/message-trace-modern-eac). Legacy trace cmdlets are not used; Microsoft announced deprecation beginning September 1, 2025 ([Exchange announcement](https://techcommunity.microsoft.com/blog/Exchange/announcing-general-availability-ga-of-the-new-message-trace-in-exchange-online/4420243)).
+
+The host defaults to seven days and permits 1–90 days. Sender, sender domain and subject come from the recorded decision, with an editable host-side search value. Exact sender filters are sent to both services. Subject uses the quarantine subject filter and exact local comparison; trace subject/domain searches use bounded local filtering to support the minimum module version. Link domains and URL contents require the manual Content Search procedure; trace does not supply message bodies. No automated URL matching occurs.
+
+[Message trace](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/get-messagetracev2) supports 90-day history, ten days per query, 1000 default/5000 maximum rows, and 100 requests per rolling five minutes. QRA uses 1000-row batches, ten-day windows and the documented last-recipient/received-time continuation. It spaces requests at least 3.1 seconds apart and stops on a repeated cursor or a service/throttling error. [Quarantine](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/get-quarantinemessage) uses Page/PageSize, SenderAddress or Subject, StartReceivedDate/EndReceivedDate and optional Type. Retention can be shorter than the requested period.
+
+Both sources share a hard **10,000 scanned-row / five-minute cap**. Cancel interrupts the worker; partial matches stay visible. Counts are per returned row, not a distinct-person total. Addresses exist only in host memory/UI. Older mail, expired/deleted quarantine items, unindexed/new trace data, permission-scoped recipients and results beyond caps are not visible. Sender identity in trace may differ from the message's visible From field. Messages with very large recipient lists can require a manual MessageTraceId-specific investigation. A zero-result search never establishes that no other copies exist.
+
+### TABL behavior and portal procedure
+
+Use Defender > Email & collaboration > Policies & rules > Threat policies > Rules > Tenant Allow/Block Lists. Each tab uses Add, then Block: **Domains & addresses**, **URLs**, **Files**. Paste one exact value, select 30 days, add the short decision note, then confirm Action Block. The generated panels provide numbered actions and one Copy button per value. QRA adds no wildcard or tilde forms; the service's syntax and matching rules still apply. Sender/domain blocks also reject outbound messages to those addresses, and one blocked recipient causes the whole message to fail for all recipients.
+
+The approved 30-day expiration matches Microsoft's default. Learn documents 1, 7 and 30 days, never expire and a specific date up to 90 days for these block forms. Values and roles: [sender entries](https://learn.microsoft.com/en-us/defender-office-365/tenant-allow-block-list-email-spoof-configure), [URL entries](https://learn.microsoft.com/en-us/defender-office-365/tenant-allow-block-list-urls-configure), [file hashes](https://learn.microsoft.com/en-us/defender-office-365/tenant-allow-block-list-files-configure). Review license-specific capacity on those pages before bulk use; capacity failures are reported per entry, without raising limits or deleting existing entries.
+
+The generated script defaults to Preview (no tenant calls). Create checks the required cmdlets and a single connected tenant/account once, then compares existing values: Sender/FileHash case-insensitively, URL host case-insensitively and path literally. A failed existence lookup prevents that entry's creation. Each successful creation is journaled with its returned ID and UTC time; Existing rows are never undo candidates. Separate result files preserve earlier runs. Demo validation must confirm the actual returned fields and URL representation.
+
+For [Submissions](https://learn.microsoft.com/en-us/defender-office-365/submissions-admin), use Actions & submissions > Submissions, choose the appropriate email/URL/attachment tab and submit the item as a confirmed threat or false positive. Submissions can also create block entries, but QRA's response manifest is the reviewed source for its paired outputs. Do not add allow entries or spoof allow pairs. A false-positive submission is a reporting action, not permission for QRA to allow a sender.
+
+Demo validation and the December 8 cut decision are tracked in [the release gate](v24-demo-tenant-check.md). The automated lookup is the cut item; checklist/notices and generated blocking remain independent. The PR stays draft until the demo check passes.

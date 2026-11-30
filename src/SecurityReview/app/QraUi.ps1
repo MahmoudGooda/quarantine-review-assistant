@@ -1994,6 +1994,9 @@ function Get-QraBlockReason($Record, [string]$ConfigPath) {
     if (-not $Record -or $Record.final_decision -ne 'Delete and block') { return '' }
     if (Get-QraBlockTargetSet $Record.iocs $ConfigPath) { return '' }
     if ($Record.block_entries_reason -eq 'organization_domains_not_configured' -or -not @(Get-QraConfiguredDomain $ConfigPath).Count) {
+        if ($Record.iocs -and $Record.block_entries_reason -ne 'organization_domains_not_configured') {
+            return 'No block entries: organization domains not configured. Set org_domains on the host.'
+        }
         return 'No block entries: organization domains not configured. Set org_domains on the host, then review this message again.'
     }
     return 'No blockable values (all protected or none found).'
