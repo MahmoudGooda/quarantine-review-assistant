@@ -5,11 +5,26 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
-## [2.3.3]
+### Fixed
+- Recording a release that still has unanswered verification checks now switches to the Decision tab and shows why nothing was recorded.
+  Before, the message was written there even when another tab was open.
 
+## [2.3.3] - 2026-11-30
+
+### Changed
 - Verify internal sender claims against explicitly configured domains. Report ambiguous recipient matches separately, with their header location and relationship.
-- Require a DMARC enforcement action in the DMARC result for a High DMARC finding. Distinguish sender verification, document lures, credential forms and deceptive destinations in recommendations and reports.
-- Keep authentication-only messages quarantined pending independent confirmation. Release guidance applies to the confirmed message only. The launcher flags missing organization domains.
+- Require a DMARC enforcement action in the DMARC result for a High DMARC finding. `compauth reason=000` no longer counts as enforcement.
+- Distinguish sender verification, document lures, credential forms and deceptive destinations in recommendations and reports.
+- Keep authentication-only messages quarantined pending independent confirmation. Release guidance applies to the confirmed message only, and
+  recording a release requires every verification check to be confirmed.
+- Record block targets only for a **Delete and block** decision. **Copy block list** is no longer offered for **Delete (unwanted, no block)**,
+  release or keep-quarantined decisions.
+- Never propose a configured organization domain or its subdomains as a block target. Offer no targets when the organization settings file cannot be read.
+- List credential-form destinations and look-alike links as block candidates.
+- Flag missing organization domains in the launcher. The readiness list shows a display line only when the basic display is in use.
+
+### Removed
+- The spoof allow pair, in the review window and in the block list. The report's `spoof_pair` field is kept and is always empty.
 
 ## [2.3.2] - 2026-11-28
 

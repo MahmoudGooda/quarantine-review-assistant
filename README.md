@@ -44,7 +44,8 @@ can still give you a second, offline opinion, for example on a message you do no
 - **Explain this attachment.** Select a file in Findings to see its detected format, evidence, and what QRA could examine. Ctrl+S saves
   the explanation with the report. The Decision tab remains the source of the recommendation. [Attachment explanation guide](docs/explain-attachment.md)
 - **Block list.** Sender, domain, URLs and file hashes for the Tenant Allow/Block List. Shared services such as
-  `google.com` or `sharepoint.com` are never proposed for blocking.
+  `google.com` or `sharepoint.com` are never proposed for blocking, and neither are your configured organization domains. The launcher offers the
+  list only after a **Delete and block** decision.
 - **Audit log.** The CSV records the reviewer, final decision, tool recommendation, Microsoft's verdict and input SHA-256. The companion decision JSON also preserves the reviewer's answers. Enable host report export to keep these files after the Sandbox closes.
 - **MITRE ATT&CK tags** on findings (T1566.001/.002/.004, T1598.003, T1657, T1027.006 and others).
 - **Accessible and high-DPI.** Keyboard shortcuts (`Ctrl+1` ... `Ctrl+7`, `Ctrl+S`), named controls for screen readers, WCAG AA

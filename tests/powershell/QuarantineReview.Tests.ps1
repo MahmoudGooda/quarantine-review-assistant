@@ -440,8 +440,15 @@ Describe 'Review window: decision publication' {
         $script:Result.decision.checks = @(@{ id = 'system' })
         $decChoice.SelectedItem = 'Release this confirmed message only'
         $decCheckResult = @{}
+        # The record button is visible on every tab, so a refusal has to bring its reason into view.
+        $tDecision = 'Decision'
+        $tabs = @{ SelectedTab = 'Findings' }
+        $shown = [System.Collections.Generic.List[object]]::new()
+        $decPanel = [pscustomobject]@{} | Add-Member -MemberType ScriptMethod -Name ScrollControlIntoView -Value { param($c) $shown.Add($c) } -PassThru
         Save-DecisionRecord
         $decCheckResult.Text | Should -Match 'Confirm every verification check'
+        $tabs.SelectedTab | Should -Be $tDecision
+        $shown.Count | Should -Be 1
         @(Get-Records $Work).Count | Should -Be 0
         $script:CheckRows = @(@{ Id = 'system'; Yes = @{ Checked = $true }; No = @{ Checked = $false } })
         Save-DecisionRecord

@@ -78,7 +78,7 @@ everything nested in it in memory, and builds a report. Limits on size, depth an
 | `findings[]` | `severity` (`high`, `medium`, `low`, `info`), `code`, `title`, `detail`, `where`, `attack` |
 | `urls[]` | `url`, `defanged`, `host`, `flags[]`, `severity`, `sources[]`, `anchor` |
 | `assessment` | `level` (`HIGH RISK`, `SUSPICIOUS`, `NO STRONG INDICATORS`, `INCOMPLETE`), `headline`, `advice`, `counts`, `suspicious_links` |
-| `decision` | `outcome` (`DELETE`, `VERIFY`, `RELEASE`, `BULK`, `RERUN`), `title`, `confidence`, `message_type`, `why`, `scorecard[]`, `checks[]`, `steps`, `iocs`, `spoof_pair` |
+| `decision` | `outcome` (`DELETE`, `VERIFY`, `RELEASE`, `BULK`, `RERUN`), `title`, `confidence`, `message_type`, `why`, `scorecard[]`, `checks[]`, `steps`, `iocs`, `auth_only`, `possible_cause` (authentication-only results), `spoof_pair` (always empty since 2.3.3) |
 | `errors[]`, `complete`, `unlocked[]` | Inspection problems, completion status, and the location and password source of unlocked archives (`operator` or `message_body`) |
 
 `where` is a path such as `Message 1 > Invoice.zip > Invoice.exe`.
