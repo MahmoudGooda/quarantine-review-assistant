@@ -5,7 +5,20 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+## [2.3.4]
+
+### Added
+- `FORM_ACTION_OVERRIDE` (Medium): a submit button in a password form sends to a different host than the form's `action`.
+
+### Changed
+- A form `action` that every submit button overrides is still listed, marked as overridden, and the form no longer makes it a block candidate.
+- Form destinations are now checked for look-alike domains and look-alike characters.
+
 ### Fixed
+- Read the destination a button sets with `formaction`, including buttons outside the form linked by `form="id"`. Before, it was missing from
+  the URL list and the block list, and a decoy `action` could be listed in its place.
+- Resolve relative form destinations against `<base href>`, keep the first of a repeated attribute and ignore a nested `<form>`, as a browser
+  does. A destination that cannot be resolved is mentioned in the `CRED_FORM` detail.
 - Recording a release that still has unanswered verification checks now switches to the Decision tab and shows why nothing was recorded.
   Before, the message was written there even when another tab was open.
 
@@ -160,7 +173,8 @@ First release from the public repository.
 
 Used internally before the repository was published. It was never released publicly; it is listed only because the 2.2.0 fixes refer to it.
 
-[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.3...HEAD
+[Unreleased]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.4...HEAD
+[2.3.4]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/MahmoudGooda/quarantine-review-assistant/compare/v2.3.0...v2.3.1

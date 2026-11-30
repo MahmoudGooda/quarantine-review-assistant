@@ -10,7 +10,7 @@ Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (TextRenderer, crisp ClearType) instead of the .NET Framework default GDI+,
 # which looked thin and grey next to the kit's own painted text. Only allowed before the first control exists, so it runs first.
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ } # too late if a control already exists: keep the default
-$AppVersion   = '2.3.3'   # read by the start-up splash, so it is set before anything else
+$AppVersion   = '2.3.4'   # read by the start-up splash, so it is set before anything else
 
 # ---------------------------------------------------------------- start-up: single instance, then a splash while the window is built
 # Only for a real GUI run (not -Screenshot, -NoGui or inside the Sandbox). Plain WinForms and .NET only: nothing here needs Add-Type or the UI kit,

@@ -23,7 +23,7 @@ trap {
     break
 }
 
-$AppVersion = '2.3.3'
+$AppVersion = '2.3.4'
 $ReviewRoot = 'C:\Review'
 $AppDir     = $PSScriptRoot
 $Incoming   = Join-Path $ReviewRoot 'Incoming'
