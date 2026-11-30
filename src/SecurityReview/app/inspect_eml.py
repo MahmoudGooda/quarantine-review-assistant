@@ -770,6 +770,11 @@ class _LinkParser(HTMLParser):
         if 'display:none' in style or 'font-size:0' in style or 'visibility:hidden' in style:
             self.hidden_text += 1
 
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag != 'form':   # a browser ignores the slash in <form />, so the form stays open
+            self.handle_endtag(tag)
+
     def handle_endtag(self, tag):
         if tag == 'form':
             self.open_form = None

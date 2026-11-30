@@ -17,7 +17,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ### Fixed
 - Read the destination a button sets with `formaction`, including buttons outside the form linked by `form="id"`. Before, it was missing from
   the URL list and the block list, and a decoy `action` could be listed in its place.
-- Resolve relative form destinations against `<base href>`, keep the first of a repeated attribute and ignore a nested `<form>`, as a browser
+- Resolve relative form destinations against `<base href>`, keep the first of a repeated attribute, ignore a nested `<form>` and keep a self-closed `<form />` open, as a browser
   does. A destination that cannot be resolved is mentioned in the `CRED_FORM` detail.
 - Recording a release that still has unanswered verification checks now switches to the Decision tab and shows why nothing was recorded.
   Before, the message was written there even when another tab was open.

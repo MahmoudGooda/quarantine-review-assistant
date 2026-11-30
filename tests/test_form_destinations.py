@@ -82,7 +82,8 @@ CASES = {
     'repeated action keeps the first': (f'<form action="{A}" action="{B}">{PASSWORD}</form>', [A], [A], False),
     'repeated formaction keeps the first': (form(PASSWORD + f'<button formaction="{B}" formaction="{A}">Go</button>'),
                                             [B], [B], False),
-    'nested form is ignored': (f'<form action="{A}"><form action="{B}">{PASSWORD}</form>', [A], [A], False),
+    'self-closing form stays open': (f'<form action="{A}" />{PASSWORD}', [A], [A], False),
+    'nested form is ignored':(f'<form action="{A}"><form action="{B}">{PASSWORD}</form>', [A], [A], False),
     'disabled button is listed but does not submit': (form(PASSWORD + button(B, ' disabled'), A), [A, B], [A], False),
     'disabled button does not keep the action effective': (
         form(PASSWORD + button(attrs=' disabled') + button(B), A), [A, B], [B], True),
