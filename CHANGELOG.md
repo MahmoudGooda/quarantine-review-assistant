@@ -5,7 +5,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
-## [2.3.4]
+## [2.3.4] - 2026-11-30
 
 ### Added
 - `FORM_ACTION_OVERRIDE` (Medium): a submit button in a password form sends to a different host than the form's `action`.
