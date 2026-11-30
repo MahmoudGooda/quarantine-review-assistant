@@ -447,7 +447,7 @@ Describe 'Response dialog choices and exclusions' {
             $warnings.Count | Should -Be 1
             $d.Domains.GetRow($warnings[0]) | Should -Be ($d.Domains.GetRow($d.DomainChecks[0])+1)
             $warnings[0].ForeColor | Should -Be $C.Warning
-            $d.Warning.Text | Should -BeExactly (Get-RpOutboundWarning) -Because 'the default sender address is a Sender entry'
+            $d.Outbound.Text | Should -BeExactly (Get-RpOutboundWarning) -Because 'the default sender address is a Sender entry'
             $d.DomainChecks[1].Checked=$true
             (@($d.Manifest.Entries|Where-Object Type -eq 'Url').Value) | Should -Be 'tenant.hosting.example'
             @($d.Manifest.Entries|Where-Object {$_.Value -ceq 'outside.example'}).Count | Should -Be 0
@@ -460,17 +460,18 @@ Describe 'Response dialog choices and exclusions' {
         $d=Get-RpChoiceDialog ([pscustomobject]@{sender=$Address;sender_domain=$Domain;domains=@();urls=@();sha256=@('a'*64)})
         try {
             if($Tick){
-                $d.Warning.Text | Should -BeNullOrEmpty -Because 'no Sender entry yet'
+                $d.Outbound.Text | Should -BeNullOrEmpty -Because 'no Sender entry yet'
                 $d.DomainChecks[0].Checked=$true
             }
-            $d.Warning.Text | Should -BeExactly (Get-RpOutboundWarning)
-            $d.Warning.ForeColor | Should -Be $C.Warning
-            $d.Panel.RowStyles[2].Height | Should -BeGreaterThan 0
-            if($Tick){$d.DomainChecks[0].Checked=$false;$d.Warning.Text | Should -BeNullOrEmpty}
+            $d.Outbound.Text | Should -BeExactly (Get-RpOutboundWarning)
+            $d.Outbound.ForeColor | Should -Be $C.Warning
+            $d.Outbound.Parent | Should -Be $d.Tabs.TabPages[0] -Because 'outside the scrolling panel'
+            $d.Warning.Text | Should -BeNullOrEmpty -Because 'the warning is not repeated inside the scroll area'
+            if($Tick){$d.DomainChecks[0].Checked=$false;$d.Outbound.Text | Should -BeNullOrEmpty}
         } finally {$d.Form.Dispose()}
     }
     # Emulated, so the result does not depend on the DPI of the machine that runs the test.
-    It 'keeps the buttons visible and wrapped text unclipped at minimum size and <Dpi> DPI' -ForEach @(@{Dpi=96},@{Dpi=120},@{Dpi=144}) {
+    It 'keeps the warning and buttons visible and wrapped text unclipped at minimum size and <Dpi> DPI' -ForEach @(@{Dpi=96},@{Dpi=120},@{Dpi=144}) {
         Set-QraEmulatedDpi $Dpi
         $d=Get-RpChoiceDialog ([pscustomobject]@{sender='s@outside.example';sender_domain='outside.example';domains=@('tenant.hosting.example');urls=@('https://outside.example:8443/signin');sha256=@('a'*64)})
         try {
@@ -478,22 +479,27 @@ Describe 'Response dialog choices and exclusions' {
             $d.Form.ShowInTaskbar=$false;$d.Form.Opacity=0;$d.Form.StartPosition='Manual';$d.Form.Location=New-Object Drawing.Point(-32000,-32000)
             $d.Form.Show();[Windows.Forms.Application]::DoEvents()
             $page=$d.Tabs.TabPages[0]
-            foreach($button in $d.SaveBlock,$d.PortalButton,$d.OpenPack){
-                $button.Parent.Parent | Should -Be $page -Because 'outside the scrolling panel'
-                $shown=$page.RectangleToClient($button.RectangleToScreen($button.ClientRectangle))
-                $page.ClientRectangle.Contains($shown) | Should -BeTrue -Because "$($button.Text) must stay on screen"
+            # Nothing here scrolls: the warning sits between the scrolling panel and the buttons.
+            $d.Outbound.Text | Should -BeExactly (Get-RpOutboundWarning)
+            $d.Outbound.Parent | Should -Be $page
+            $d.Actions.Parent | Should -Be $page
+            $d.Panel.Bottom | Should -BeLessOrEqual $d.Outbound.Top
+            $d.Outbound.Bottom | Should -Be $d.Actions.Top -Because 'directly above the buttons'
+            foreach($control in $d.Outbound,$d.SaveBlock,$d.PortalButton,$d.OpenPack){
+                $control.Visible | Should -BeTrue -Because $control.Text
+                $shown=$page.RectangleToClient($control.RectangleToScreen($control.ClientRectangle))
+                $page.ClientRectangle.Contains($shown) | Should -BeTrue -Because "$($control.Text) must be on screen"
             }
-            $d.Panel.Bottom | Should -BeLessOrEqual $d.SaveBlock.Parent.Top -Because 'the scroll area ends above the buttons'
             $d.DomainChecks[0].Checked=$true
             [Windows.Forms.Application]::DoEvents()
             # CheckBox.GetPreferredSize ignores wrapping: measure the text in the width it has (less the box of a CheckBox).
-            $wrapped=$d.Checks.ToArray()+$d.DomainChecks.ToArray()+@($d.Warning)+@($d.Domains.Controls|Where-Object {$_ -is [Windows.Forms.Label]})
+            $wrapped=$d.Checks.ToArray()+$d.DomainChecks.ToArray()+@($d.Outbound)+@($d.Domains.Controls|Where-Object {$_ -is [Windows.Forms.Label]})
             $wrapped.Count | Should -Be 10
             foreach($control in $wrapped){
                 $box=if($control -is [Windows.Forms.CheckBox]){S 18}else{0}
-                $room=New-Object Drawing.Size(($control.Width-$box),0)
+                $room=New-Object Drawing.Size(($control.Width-$box-$control.Padding.Horizontal),0)
                 $needed=[Windows.Forms.TextRenderer]::MeasureText($control.Text,$control.Font,$room,[Windows.Forms.TextFormatFlags]::WordBreak).Height
-                $control.Height | Should -BeGreaterOrEqual $needed -Because $control.Text
+                ($control.Height-$control.Padding.Vertical) | Should -BeGreaterOrEqual $needed -Because $control.Text
             }
         } finally {$d.Form.Close();$d.Form.Dispose();Set-QraEmulatedDpi ([int]$script:DeviceDpi)}
     }
@@ -503,6 +509,7 @@ Describe 'Response dialog choices and exclusions' {
             $d.Context.Record.final_decision='Delete';Set-RpContext $d
             $d.Actions.Height | Should -BeGreaterThan 0
             $d.Actions.Controls.Count | Should -Be 3
+            $d.Outbound.Text | Should -BeNullOrEmpty
             $d.Warning.Text | Should -BeNullOrEmpty
         } finally {$d.Form.Dispose()}
     }
@@ -510,7 +517,7 @@ Describe 'Response dialog choices and exclusions' {
         $d=Get-RpChoiceDialog ([pscustomobject]@{sender='';sender_domain='';domains=@('tenant.hosting.example');urls=@();sha256=@('a'*64)})
         try {
             $d.DomainChecks.Count | Should -Be 1
-            $d.Warning.Text | Should -BeNullOrEmpty
+            $d.Outbound.Text | Should -BeNullOrEmpty
             @($d.Domains.Controls|Where-Object {$_.Text -match 'warning'}).Count | Should -Be 0
         } finally {$d.Form.Dispose()}
     }
