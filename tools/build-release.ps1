@@ -17,7 +17,7 @@ $src = Join-Path $repo 'src\SecurityReview'
 $runtimeFiles = @(
     'Start-Here.cmd', 'Start-Review.cmd', 'README.md',
     'app\Launcher.ps1', 'app\QuarantineReview.ps1', 'app\Enable-Sandbox.ps1', 'app\QraUi.ps1', 'app\ReleaseRequests.ps1',
-    'app\ResponsePack.ps1', 'app\ResponsePackUi.ps1', 'app\ResponseLookup.ps1', 'app\BlockScript.template.txt',
+    'app\ResponsePack.ps1', 'app\ResponsePackUi.ps1', 'app\ResponseLookup.ps1',
     'app\inspect_eml.py', 'app\attachment_explain.py', 'app\assets\splash.jpg',
     'Incoming\PLACE_ZIP_HERE.txt'
 )

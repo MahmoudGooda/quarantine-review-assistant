@@ -52,8 +52,6 @@ function Save-RpState([string]$RecordPath, $State) {
     [IO.File]::WriteAllText($path, ($State | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding($false)))
     $path
 }
-# PowerShell also ends a single-quoted string at U+2018, U+2019, U+201A and U+201B, so use its own escaper.
-function ConvertTo-RpLiteral([string]$Value) { "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Value) + "'" }
 function Get-RpTextDigest([string]$Text) {
     $sha=[Security.Cryptography.SHA256]::Create()
     try { ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
@@ -167,10 +165,11 @@ function Get-RpPortalSection($Manifest, [ValidateSet('Sender','Url','FileHash')]
     $lines+=@('1. Open Microsoft Defender on the host at security.microsoft.com.',
         '2. Open Email & collaboration.', '3. Open Policies & rules.', '4. Open Threat policies.',
         '5. Under Rules, open Tenant Allow/Block Lists.', "6. Select $tab.",
-        '7. Select Add.', '8. Select Block.',
-        "9. Paste one value below into $field (repeat these steps for each value).",
-        '10. Set Remove block entry after to 30 days.', "11. Paste this into Optional note: $($Manifest.Notes)",
-        '12. Select Add.', '13. Confirm the exact value appears with Action Block and the expected removal date.',
+        '7. Look for the value in the list first. If the value is already listed, leave that row as it is.',
+        '8. Select Add.', '9. Select Block.',
+        "10. Paste one value below into $field (repeat these steps for each value).",
+        '11. Set Remove block entry after to 30 days.', "12. Paste this into Optional note: $($Manifest.Notes)",
+        '13. Select Add.', '14. Confirm the exact value appears with Action Block and the expected removal date.',
         'To undo: select only the row you created, check its value and note, and select Delete. Do not remove a pre-existing row.',
         "Learn: $url",'', 'Values:')
     $values=@($Manifest.Entries | Where-Object Type -eq $Type | ForEach-Object {$_.Value})
@@ -185,23 +184,16 @@ function Get-RpPortalSection($Manifest, [ValidateSet('Sender','Url','FileHash')]
 function Save-RpPack($Verified, $Manifest) {
     if ((Get-RpDigest $Verified.RecordPath) -cne $Verified.RecordDigest -or $Manifest.RecordDigest -cne $Verified.RecordDigest) { throw 'The decision changed. Reopen the response step.' }
     if (-not @($Manifest.Entries).Count) { throw 'No block entries to save.' }
-    # A fresh directory preserves earlier execution journals and never overwrites a reviewed script.
+    # A fresh directory per save: a pack the reviewer has already read is never overwritten.
     $folder=Join-Path (Get-RpFolder $Verified.RecordPath) ('block-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
     [void][IO.Directory]::CreateDirectory($folder)
-    $scriptPath=Join-Path $folder 'block.ps1';$portalPath=Join-Path $folder 'portal-steps.txt';$manifestPath=Join-Path $folder 'manifest.json'
-    $calls=@(foreach($e in $Manifest.Entries){
-        $value=ConvertTo-RpLiteral $e.Value
-        "    @{ Type='$($e.Type)'; Value=$value; Create={ New-TenantAllowBlockListItems -ListType $($e.Type) -Block -Entries $value -ExpirationDate `$expires -Notes `$note -ErrorAction Stop } }"
-    }) -join ",`r`n"
-    $template=[IO.File]::ReadAllText((Join-Path $script:RpRoot 'BlockScript.template.txt'))
-    $text=$template.Replace('@@ID@@',$Manifest.DecisionId).Replace('@@RECORD@@',$Manifest.RecordDigest).Replace('@@MANIFEST@@',$Manifest.ManifestDigest).Replace('@@NOTE@@',(ConvertTo-RpLiteral $Manifest.Notes)).Replace('@@ENTRIES@@',$calls)
-    [IO.File]::WriteAllText($scriptPath,($text -replace '\r?\n',"`r`n"),(New-Object Text.UTF8Encoding($true)))
+    $portalPath=Join-Path $folder 'portal-steps.txt';$manifestPath=Join-Path $folder 'manifest.json'
     $portal=(@('Sender','Url','FileHash')|ForEach-Object {Get-RpPortalSection $Manifest $_}) -join "`r`n`r`n"
     [IO.File]::WriteAllText($portalPath,$portal,(New-Object Text.UTF8Encoding($false)))
     [IO.File]::WriteAllText($manifestPath,($Manifest|ConvertTo-Json -Depth 8),(New-Object Text.UTF8Encoding($false)))
     # Fixed pointer is data only; the UI recomputes validity from the current record.
-    [IO.File]::WriteAllText((Join-Path (Get-RpFolder $Verified.RecordPath) 'latest-block.json'),(@{RecordDigest=$Manifest.RecordDigest;Folder=$folder;ManifestDigest=$Manifest.ManifestDigest;ScriptDigest=(Get-RpDigest $scriptPath);PortalDigest=(Get-RpDigest $portalPath)}|ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
-    [pscustomobject]@{Script=$scriptPath;Portal=$portalPath;Manifest=$manifestPath;Folder=$folder}
+    [IO.File]::WriteAllText((Join-Path (Get-RpFolder $Verified.RecordPath) 'latest-block.json'),(@{RecordDigest=$Manifest.RecordDigest;Folder=$folder;ManifestDigest=$Manifest.ManifestDigest;PortalDigest=(Get-RpDigest $portalPath)}|ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
+    [pscustomobject]@{Portal=$portalPath;Manifest=$manifestPath;Folder=$folder}
 }
 function Test-RpPackStale([string]$RecordPath, $Verified=$null) {
     $folder=Get-RpFolder $RecordPath
@@ -217,7 +209,7 @@ function Test-RpPackStale([string]$RecordPath, $Verified=$null) {
         $manifest=[IO.File]::ReadAllText((Join-Path $pack 'manifest.json'))|ConvertFrom-Json -ErrorAction Stop
         $digest=Get-RpTextDigest (($manifest|Select-Object * -ExcludeProperty ManifestDigest)|ConvertTo-Json -Depth 8 -Compress)
         $stale=($saved.RecordDigest -cne (Get-RpDigest $RecordPath) -or $digest -cne $saved.ManifestDigest -or $manifest.ManifestDigest -cne $digest -or
-            $saved.ScriptDigest -cne (Get-RpDigest (Join-Path $pack 'block.ps1')) -or $saved.PortalDigest -cne (Get-RpDigest (Join-Path $pack 'portal-steps.txt')))
+            $saved.PortalDigest -cne (Get-RpDigest (Join-Path $pack 'portal-steps.txt')))
         if($Verified){$current=New-RpManifest $Verified @($manifest.DomainChoices);$stale=$stale -or $current.ManifestDigest -cne $digest}
     } catch { $stale=$true }
     [pscustomobject]@{Exists=$true;Stale=$stale;Folder=$packFolder}

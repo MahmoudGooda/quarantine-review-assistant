@@ -88,3 +88,37 @@ Describe 'Security-team documentation' {
         (Get-NetworkSection ([System.IO.File]::ReadAllText($script:Doc))).Contains($m.Groups[1].Value) | Should -BeTrue
     }
 }
+
+Describe 'QRA is read-only toward the tenant' {
+    BeforeAll {
+        # Every Exchange Online cmdlet the runtime may name. All read, or open and close the reviewer's own session.
+        $script:ReadOnlyCmdlets = 'Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Export-QuarantineMessage',
+            'Get-ConnectionInformation', 'Get-MessageTraceV2', 'Get-QuarantineMessage'
+        $script:CmdletPattern = '\b[A-Z][A-Za-z]+-(?:Quarantine\w*|MessageTrace\w*|TenantAllowBlockList\w*|ExchangeOnline\w*|IPPSSession|Compliance\w+|ConnectionInformation|Mailbox\w*|TransportRule\w*|InboxRule\w*|HostedContentFilter\w*|HostedOutboundSpam\w*|AntiPhish\w*|SafeLinks\w*|SafeAttachment\w*|EXO\w+)\b'
+        $script:RuntimeText = @(Get-ChildItem -LiteralPath $script:Src -Recurse -File |
+            Where-Object { $_.Extension -notin '.jpg', '.png', '.ico', '.zip', '.pyc' -and $_.FullName -notmatch '[\\/](__pycache__|Reports|Responses|Tools|Profiles|config|Incoming)[\\/]' } |
+            ForEach-Object { [pscustomobject]@{ Name = $_.Name; Text = [IO.File]::ReadAllText($_.FullName) } })
+    }
+    It 'has no call that creates, changes or removes a Tenant Allow/Block List entry' {
+        $script:RuntimeText.Count | Should -BeGreaterThan 10
+        $found = @($script:RuntimeText | Where-Object { $_.Text -match '(?i)\b(New|Set|Remove)-TenantAllowBlockList(Items)?\b' } | ForEach-Object Name)
+        $found | Should -BeNullOrEmpty
+    }
+    It 'names only the documented read-only Exchange Online cmdlets, plus connect and disconnect' {
+        $used = @($script:RuntimeText | ForEach-Object { [regex]::Matches($_.Text, $script:CmdletPattern) | ForEach-Object Value } | Sort-Object -Unique)
+        ($used -join ', ') | Should -BeExactly (@($script:ReadOnlyCmdlets | Sort-Object) -join ', ')
+        $doc = [IO.File]::ReadAllText($script:Doc)
+        foreach ($name in $script:ReadOnlyCmdlets) { $doc | Should -Match ([regex]::Escape($name)) }
+        $named = @([regex]::Matches($doc, $script:CmdletPattern) | ForEach-Object Value | Sort-Object -Unique)
+        @($named | Where-Object { $_ -notin $script:ReadOnlyCmdlets }) | Should -BeNullOrEmpty
+    }
+    It 'documents no write role and no generated script' {
+        foreach ($name in 'docs\for-security-teams.md', 'src\SecurityReview\README.md', 'README.md', 'CHANGELOG.md', 'docs\v24-demo-tenant-check.md') {
+            $text = [IO.File]::ReadAllText((Join-Path $script:Repo $name))
+            $text | Should -Not -Match '(?i)Tenant AllowBlockList Manager|block\.ps1|block scripts?\b|generated script|writer role' -Because $name
+        }
+        $doc = [IO.File]::ReadAllText($script:Doc)
+        $doc | Should -Match 'QRA never writes to the tenant and never generates scripts or files that change it'
+        $doc | Should -Match 'by hand in the Defender portal with their own portal access'
+    }
+}

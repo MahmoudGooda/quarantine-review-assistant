@@ -1,4 +1,4 @@
-﻿# Host-only response dialog. No tenant writes and no generated-script execution.
+﻿# Host-only response dialog. No tenant writes: the reviewer adds block entries by hand in the Defender portal.
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions','',Scope='Function',Target='New-RpLabel|Set-RpRow|Set-RpDomainList|Set-RpPortal|Update-RpManifest|Set-RpContext|Update-RpOpenCount|New-RpDialog',Justification='Updates local WinForms controls and in-memory models only.')]
 param()
 function New-RpLabel([string]$Text, [bool]$Bold=$false) {
@@ -66,6 +66,10 @@ function Update-RpManifest($d) {
     $outbound=if(@($d.Manifest.Entries|Where-Object Type -eq 'Sender').Count){Get-RpOutboundWarning}else{''}
     $d.Outbound.Text=[string]$outbound
     $d.Outbound.Visible=[bool]$outbound
+    $d.PortalOutbound.Text=[string]$outbound
+    $d.PortalOutbound.Visible=[bool]$outbound
+    $d.NoteValue.Text=[string]$d.Manifest.Notes
+    $d.NoteCopy.Tag=[string]$d.Manifest.Notes
     $excluded=Get-RpExcludedText $d.Manifest
     $d.Excluded.Text=if($excluded){"Excluded values - not blocked by this pack:`r`n$excluded"}else{''}
     Set-RpRow $d 5 $d.Excluded $(if($excluded){104}else{0})
@@ -124,7 +128,7 @@ function Set-RpContext($d) {
         $link.AutoSize=$false;$link.Dock='Fill';$link.TextAlign='MiddleLeft';$link.Tag=$step.Url
         if($qraOnly){$link.Text='QRA action';$link.ForeColor=$C.Text}
         elseif($step.Id -eq 'block'){
-            $link.Text='Script + portal steps'
+            $link.Text='Portal steps'
             $link.Add_LinkClicked({$dialog=$this.FindForm().Tag;$dialog.Tabs.SelectedTab=$dialog.Portal})
         }else{$link.Text='Microsoft steps';$link.Add_LinkClicked({Start-Process ([string]$this.Tag)})}
         Set-Access $link ($link.Text+': '+$step.Title)
@@ -138,7 +142,7 @@ function Set-RpContext($d) {
     $d.Status.Text=if($d.State.Stale){'Saved checklist is stale. The decision changed; review the steps again.'}else{'Progress is saved separately from the decision. QRA does not carry out these actions.'}
     if(-not $d.NoAutoStart){
         $saved=Test-RpPackStale $d.Context.RecordPath $d.Context
-        if($saved.Stale){$d.Status.Text='Saved block script is stale: the decision changed. Save a new response pack.'}
+        if($saved.Stale){$d.Status.Text='Saved portal steps are stale: the decision changed. Save them again.'}
     }
     $d.ConfigDigest=if($d.ConfigPath -and (Test-Path -LiteralPath $d.ConfigPath -PathType Leaf)){Get-RpDigest $d.ConfigPath}else{''}
     Update-RpManifest $d
@@ -186,7 +190,7 @@ function New-RpDialog {
     $outbound=New-RpLabel '' $true;$outbound.AutoSize=$false;$outbound.Dock='Bottom';$outbound.Height=48;$outbound.ForeColor=$C.Warning
     $outbound.Padding=New-Object Windows.Forms.Padding(6,0,6,0);$outbound.TextAlign='MiddleLeft'
     $actions=New-Object Windows.Forms.FlowLayoutPanel;$actions.Dock='Bottom';$actions.Height=52
-    $save=New-QraButton 'Save script + portal steps' 'Primary';$save.AutoSize=$true
+    $save=New-QraButton 'Save portal steps' 'Primary';$save.AutoSize=$true
     $portalButton=New-QraButton 'View portal steps' 'Secondary';$portalButton.AutoSize=$true
     $openPack=New-QraButton 'Open saved pack folder' 'Secondary';$openPack.AutoSize=$true
     $actions.Controls.AddRange(@($save,$portalButton,$openPack))
@@ -195,7 +199,23 @@ function New-RpDialog {
     # WinForms docks the last control added first: buttons at the bottom, the warning directly above them.
     $response.Controls.Add($panel);$response.Controls.Add($outbound);$response.Controls.Add($actions)
     $portal=New-Object Windows.Forms.TabPage;$portal.Text='Portal steps'
-    $portalTabs=New-Object Windows.Forms.TabControl;$portalTabs.Dock='Fill';Set-Access $portalTabs 'Block list types';$portal.Controls.Add($portalTabs)
+    $portalTabs=New-Object Windows.Forms.TabControl;$portalTabs.Dock='Fill';Set-Access $portalTabs 'Block list types'
+    # The warning and the note stay put whichever list is selected.
+    $portalOutbound=New-RpLabel '' $true;$portalOutbound.AutoSize=$false;$portalOutbound.Dock='Top';$portalOutbound.Height=48;$portalOutbound.ForeColor=$C.Warning
+    $portalOutbound.Padding=New-Object Windows.Forms.Padding(6,0,6,0);$portalOutbound.TextAlign='MiddleLeft'
+    $noteRow=New-Object Windows.Forms.TableLayoutPanel;$noteRow.Dock='Bottom';$noteRow.Height=44;$noteRow.ColumnCount=3;$noteRow.RowCount=1
+    [void]$noteRow.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',120)))
+    [void]$noteRow.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
+    [void]$noteRow.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',130)))
+    [void]$noteRow.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
+    $noteTitle=New-RpLabel 'Optional note';$noteTitle.Dock='Fill';$noteTitle.AutoSize=$false;$noteTitle.TextAlign='MiddleLeft'
+    $noteValue=New-Object Windows.Forms.TextBox;$noteValue.ReadOnly=$true;$noteValue.Anchor='Left,Right';$noteValue.Font=New-Font 10
+    Set-Access $noteValue 'Note to paste into the block entry'
+    $noteCopy=New-QraButton 'Copy note' 'Secondary';$noteCopy.Dock='Fill'
+    Set-Access $noteCopy 'Copy the note'
+    $noteCopy.Add_Click({[Windows.Forms.Clipboard]::SetText([string]$this.Tag);Show-QraCopied $this})
+    $noteRow.Controls.Add($noteTitle,0,0);$noteRow.Controls.Add($noteValue,1,0);$noteRow.Controls.Add($noteCopy,2,0)
+    $portal.Controls.Add($portalTabs);$portal.Controls.Add($noteRow);$portal.Controls.Add($portalOutbound)
     $noticePage=New-Object Windows.Forms.TabPage;$noticePage.Text='User notice'
     $notice=New-Object Windows.Forms.TextBox;$notice.Multiline=$true;$notice.ScrollBars='Vertical';$notice.Dock='Fill';$notice.Font=New-Font 11
     Set-Access $notice 'Notice template - fill placeholders only on this host'
@@ -214,14 +234,14 @@ function New-RpDialog {
     $root.Controls.Add($selector,0,0);$root.Controls.Add($status,0,1);$root.Controls.Add($tabs,0,2);$root.Controls.Add($bottom,0,3);$f.Controls.Add($root)
     $d=[pscustomobject]@{Form=$f;Records=$Records;Verify=$Verify;ConfigPath=$ConfigPath;Locale=$Locale;NoAutoStart=[bool]$NoAutoStart;Selector=$selector;Status=$status;
         Tabs=$tabs;Portal=$portal;PortalTabs=$portalTabs;PortalCopies=(New-Object Collections.Generic.List[object]);Checklist=$checklist;Checks=(New-Object Collections.Generic.List[object]);
-        OpenCount=$openCount;DomainTitle=$domainTitle;PortalButton=$portalButton;OpenPack=$openPack;Warning=$warning;Outbound=$outbound;Domains=$domains;DomainChecks=(New-Object Collections.Generic.List[object]);Excluded=$excluded;Panel=$panel;Actions=$actions;SaveBlock=$save;Notice=$notice;Find=$find;Context=$null;State=$null;Manifest=$null;Timer=$null;ConfigDigest='' }
+        OpenCount=$openCount;DomainTitle=$domainTitle;PortalButton=$portalButton;OpenPack=$openPack;Warning=$warning;Outbound=$outbound;PortalOutbound=$portalOutbound;NoteValue=$noteValue;NoteCopy=$noteCopy;Domains=$domains;DomainChecks=(New-Object Collections.Generic.List[object]);Excluded=$excluded;Panel=$panel;Actions=$actions;SaveBlock=$save;Notice=$notice;Find=$find;Context=$null;State=$null;Manifest=$null;Timer=$null;ConfigDigest='' }
     $f.Tag=$d
     $selector.Add_SelectedIndexChanged({Set-RpContext $this.FindForm().Tag})
     $openPack.Add_Click({
         $dialog=$this.FindForm().Tag
         $saved=Test-RpPackStale $dialog.Context.RecordPath $dialog.Context
         if($saved.Exists -and $saved.Folder){Start-Process explorer.exe -ArgumentList ('"'+$saved.Folder+'"')}
-        else{$dialog.Status.Text='No saved block pack. Review entries and select Save script + portal steps.'}
+        else{$dialog.Status.Text='No saved portal steps. Review the entries and select Save portal steps.'}
     })
     $portalButton.Add_Click({$dialog=$this.FindForm().Tag;$dialog.Tabs.SelectedTab=$dialog.Portal})
     $copyNotice.Add_Click({$dialog=$this.FindForm().Tag;[Windows.Forms.Clipboard]::SetText($dialog.Notice.Text);Show-QraCopied $this})
@@ -239,7 +259,7 @@ function New-RpDialog {
             $manifest=New-RpManifest $fresh[0] @(Get-RpDomainChoice $dialog)
             if($manifest.ManifestDigest -cne $dialog.Manifest.ManifestDigest){throw 'Block entries changed. Reopen and review them before saving.'}
             $saved=Save-RpPack $fresh[0] $manifest
-            $dialog.Status.Text='Saved script and portal steps. Review them; QRA never runs the script.'
+            $dialog.Status.Text='Saved portal steps. Add the entries by hand in the Defender portal; QRA changes nothing in the tenant.'
             Start-Process explorer.exe -ArgumentList ('"'+$saved.Folder+'"')
         }catch{$dialog.Status.Text=$_.Exception.Message}
     })
@@ -254,7 +274,7 @@ function New-RpDialog {
                 if((Get-RpDigest $dialog.Context.RecordPath) -cne $dialog.Context.RecordDigest){throw 'Decision changed.'}
                 $configDigest=if($dialog.ConfigPath -and (Test-Path -LiteralPath $dialog.ConfigPath -PathType Leaf)){Get-RpDigest $dialog.ConfigPath}else{''}
                 if($configDigest -cne $dialog.ConfigDigest){throw 'Organization settings changed.'}
-                if((Test-RpPackStale $dialog.Context.RecordPath $dialog.Context).Stale){$dialog.Status.Text='Saved block pack is stale or modified. Review and save a new pack.'}
+                if((Test-RpPackStale $dialog.Context.RecordPath $dialog.Context).Stale){$dialog.Status.Text='Saved portal steps are stale or modified. Review and save them again.'}
             }catch{$dialog.Status.Text='Saved response is stale: '+$_.Exception.Message+' Reopen this response.';$dialog.SaveBlock.Enabled=$false}
         })
         $timer.Start();$f.Add_FormClosed({$dialog=$this.Tag;if($dialog.Timer){$dialog.Timer.Stop();$dialog.Timer.Dispose()}})

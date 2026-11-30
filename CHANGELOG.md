@@ -9,15 +9,15 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ### Added
 - Host response pack for all five decision labels: linked checklist progress saved separately from the decision and localizable user notice templates, including bulk / marketing release. Legacy `Delete` uses the unwanted-message checklist without blocking.
-- Reviewer-run block scripts and matching portal steps from the existing verified target path. Exact sender, URL and hash entries default to 30 days; domain blocks require explicit selection and are labelled by type. Outbound warnings are pinned above the Response tab buttons whenever the pack has a Sender entry, appear beside sender-domain choices, and in both outputs. Values that Tenant Allow/Block List syntax does not accept are listed with a reason, never broadened. Packs are saved in `Responses\`, which the Sandbox cannot write to.
-- Preview-only default, tenant/account preflight, existing-entry skips, safely quoted values, per-entry JSON results and created-ID-only undo guidance. Saved scripts carry record and manifest digests and become stale when the record changes.
+- Portal block steps from the existing verified target path, with one Copy per value and one for the note. Exact sender, URL and hash entries default to 30 days; domain blocks require explicit selection and are labelled by type. The outbound warning is pinned on the Response and Portal steps tabs whenever the pack has a Sender entry. Values that Tenant Allow/Block List syntax does not accept are listed with a reason, never broadened. QRA never writes to the tenant and generates nothing that changes it.
+- Saved packs (`portal-steps.txt`, `manifest.json`, checklist progress) live in `Responses\`, which the Sandbox cannot write to, carry record and manifest digests and become stale when the record changes.
 - Host-only read-only copy lookup with the documented module matrix, paging/continuation, cancellation and 10,000-row / five-minute limits. URL-content searches remain manual. Message trace narrows subject searches at the service, and the quarantine query is limited to 30 days.
 
 ### Fixed
 - No-block-entry feedback uses warning colors. Records with saved targets ask only to configure the host when its configuration becomes unusable.
 
 ### Documentation
-- Added a demo-tenant validation gate and documented response cmdlets, roles, encoding and limitations. Every release dates its changelog entry in the last release-branch commit before merging.
+- Added a demo-tenant validation gate and documented response cmdlets, read roles, encoding and limitations. Every release dates its changelog entry in the last release-branch commit before merging.
 
 ## [2.3.5] - 2026-11-30
 

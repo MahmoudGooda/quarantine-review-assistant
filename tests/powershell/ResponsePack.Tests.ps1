@@ -1,7 +1,4 @@
 ﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
-[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter','',Scope='Function',Target='Get-TenantAllowBlockListItems|New-TenantAllowBlockListItems|Remove-TenantAllowBlockListItems',Justification='Mock cmdlet signature must match the service API; no tenant calls are made.')]
-[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns','',Scope='Function',Target='Get-TenantAllowBlockListItems|New-TenantAllowBlockListItems|Remove-TenantAllowBlockListItems',Justification='Mock cmdlet signature must match the service API; no tenant calls are made.')]
-[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions','',Scope='Function',Target='Get-TenantAllowBlockListItems|New-TenantAllowBlockListItems|Remove-TenantAllowBlockListItems',Justification='Mock cmdlet signature must match the service API; no tenant calls are made.')]
 param()
 BeforeAll {
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -73,7 +70,7 @@ Describe 'Response decisions and state' {
         $v = [pscustomobject]@{Record=[pscustomobject]@{final_decision='Delete and block'};RecordPath=$path;RecordDigest=(Get-RpDigest $path);Targets=[pscustomobject]@{sha256=@('a'*64)}}
         (Save-RpPack $v (New-RpManifest $v)).Folder | Should -BeLike (Join-Path $TestDrive 'Responses\Decision-nested\block-*')
         (Save-RpState $path (New-RpState $path)) | Should -BeExactly (Join-Path $TestDrive 'Responses\Decision-nested\progress.json')
-        @(Get-ChildItem (Join-Path $TestDrive 'Reports') -Recurse -Include 'block.ps1','progress.json','latest-block.json').Count | Should -Be 0
+        @(Get-ChildItem (Join-Path $TestDrive 'Reports') -Recurse -Include 'portal-steps.txt','manifest.json','progress.json','latest-block.json').Count | Should -Be 0
     }
     It 'refuses a response folder inside Reports, or no configured Reports folder' {
         $real = $script:RpReportsDir
@@ -106,7 +103,7 @@ Describe 'Response decisions and state' {
         (Read-RpState $path).Stale | Should -BeTrue
     }
 }
-Describe 'Response manifest and generated script' {
+Describe 'Response manifest and saved pack' {
     BeforeEach {
         $script:RpConfig = Join-Path $TestDrive 'org.json'
         '{"org_domains":["office.example"]}' | Set-Content $RpConfig
@@ -156,25 +153,30 @@ Describe 'Response manifest and generated script' {
         $check.Stale | Should -BeFalse
         $check.Folder | Should -BeExactly $saved.Folder
     }
-    It 'writes matching portal and script entries with digests and safe literal quoting' {
+    It 'saves portal steps and a manifest, and no script' {
         $m=New-RpManifest $RpVerified
         $saved=Save-RpPack $RpVerified $m
-        $scriptText=[IO.File]::ReadAllText($saved.Script)
-        $scriptText | Should -Match ([regex]::Escape($m.RecordDigest))
-        $scriptText | Should -Match ([regex]::Escape($m.ManifestDigest))
-        $scriptText | Should -Match 'whole message fails for all recipients'
-        ([IO.File]::ReadAllBytes($saved.Script)[0..2] -join ',') | Should -Be '239,187,191'
+        (@(Get-ChildItem -LiteralPath $saved.Folder -File | ForEach-Object Name | Sort-Object) -join ',') | Should -BeExactly 'manifest.json,portal-steps.txt'
+        @($saved.PSObject.Properties.Name) | Should -Not -Contain 'Script'
+        $pointer=[IO.File]::ReadAllText((Join-Path $TestDrive 'Responses\Decision-demo\latest-block.json'))|ConvertFrom-Json
+        (@($pointer.PSObject.Properties.Name | Sort-Object) -join ',') | Should -BeExactly 'Folder,ManifestDigest,PortalDigest,RecordDigest'
         foreach($path in $saved.Portal,$saved.Manifest) {([IO.File]::ReadAllBytes($path)[0..2] -join ',') | Should -Not -Be '239,187,191'}
-        $preview=@(& $saved.Script -Mode Preview)
-        @($preview).Count | Should -Be 4
-        $preview.Value | Should -Contain "o'cash`$``;@outside.example"
-        $preview.Value | Should -Contain "outside.example/Cash`$``;"
         foreach($e in $m.Entries) {[IO.File]::ReadAllText($saved.Portal) | Should -Match ([regex]::Escape($e.Value))}
         (Test-RpPackStale $RpRecordPath).Stale | Should -BeFalse
         [IO.File]::AppendAllText($RpRecordPath,' ')
         (Test-RpPackStale $RpRecordPath).Stale | Should -BeTrue
     }
-    It 'marks modified manifest, missing script and changed protected targets stale' {
+    It 'gives portal steps for <Type> that leave listed rows alone and undo only the row created' -ForEach @(@{Type='Sender'},@{Type='Url'},@{Type='FileHash'}) {
+        $m=New-RpManifest $RpVerified
+        $text=Get-RpPortalSection $m $Type
+        $text | Should -Match 'If the value is already listed, leave that row as it is\.'
+        $text | Should -Match 'To undo: select only the row you created'
+        $text | Should -Match ([regex]::Escape($m.Notes))
+        $text | Should -Match '30 days'
+        $text | Should -Not -Match 'script|PowerShell'
+        if($Type -eq 'Sender'){$text | Should -Match 'whole message fails for all recipients'}
+    }
+    It 'marks modified manifest, missing portal steps and changed protected targets stale' {
         $m=New-RpManifest $RpVerified
         $saved=Save-RpPack $RpVerified $m
         $changed=[IO.File]::ReadAllText($saved.Manifest)|ConvertFrom-Json
@@ -182,85 +184,26 @@ Describe 'Response manifest and generated script' {
         [IO.File]::WriteAllText($saved.Manifest,($changed|ConvertTo-Json -Depth 8))
         (Test-RpPackStale $RpRecordPath $RpVerified).Stale | Should -BeTrue
         $saved=Save-RpPack $RpVerified $m
-        Remove-Item -LiteralPath $saved.Script
+        Remove-Item -LiteralPath $saved.Portal
         (Test-RpPackStale $RpRecordPath $RpVerified).Stale | Should -BeTrue
         $saved=Save-RpPack $RpVerified $m
         $RpVerified.Targets=$null
         (Test-RpPackStale $RpRecordPath $RpVerified).Stale | Should -BeTrue
     }
+    It 'writes no file that names an Exchange Online or Tenant Allow/Block List cmdlet' {
+        $null=Save-RpState $RpRecordPath (New-RpState $RpRecordPath)
+        $null=Save-RpPack $RpVerified (New-RpManifest $RpVerified @('Sender:outside.example','Url:tenant.hosting.example'))
+        $files=@(Get-ChildItem -LiteralPath (Join-Path $TestDrive 'Responses') -Recurse -File)
+        @($files | Where-Object Name -in 'portal-steps.txt','manifest.json','progress.json','latest-block.json' | ForEach-Object Name | Sort-Object -Unique).Count | Should -Be 4
+        $cmdlet='\b[A-Z][A-Za-z]+-(Quarantine\w*|MessageTrace\w*|TenantAllowBlockList\w*|ExchangeOnline\w*|IPPSSession|Compliance\w+|ConnectionInformation|Mailbox\w*|TransportRule\w*)\b'
+        $found=@($files | ForEach-Object { $file=$_.Name; [regex]::Matches([IO.File]::ReadAllText($_.FullName),$cmdlet) | ForEach-Object { "$file`: $($_.Value)" } })
+        $found | Should -BeNullOrEmpty
+        @($files | Where-Object Extension -in '.ps1','.psm1','.bat','.cmd','.csv') | Should -BeNullOrEmpty
+    }
     It 'does not save if the record changes after verification' {
         $m=New-RpManifest $RpVerified
         [IO.File]::AppendAllText($RpRecordPath,' ')
         {Save-RpPack $RpVerified $m} | Should -Throw
-    }
-}
-Describe 'Reviewer-operated create script (mock tenant only)' {
-    BeforeAll {
-        function Get-ConnectionInformation { }
-        function Get-TenantAllowBlockListItems { param($ListType,$Entry,[switch]$Block) }
-        function New-TenantAllowBlockListItems { param($ListType,$Entries,$ExpirationDate,$Notes,[switch]$Block) }
-        function Remove-TenantAllowBlockListItems { param($ListType,$Ids) }
-    }
-    BeforeEach {
-        $script:CreateRecordPath=Join-Path $TestDrive 'Reports\Decision-create.json'
-        New-Item -ItemType Directory -Force (Split-Path $CreateRecordPath) | Out-Null
-        $record=@{final_decision='Delete and block';iocs=@{sender='user@outside.example';urls=@('https://HOST.example/Path');sha256=@('a'*64)}}
-        [IO.File]::WriteAllText($CreateRecordPath,($record|ConvertTo-Json -Depth 8))
-        $v=[pscustomobject]@{Record=$record;RecordPath=$CreateRecordPath;RecordDigest=(Get-RpDigest $CreateRecordPath);Targets=$record.iocs}
-        $script:CreatePack=Save-RpPack $v (New-RpManifest $v)
-        Mock Get-ConnectionInformation { [pscustomobject]@{State='Connected';UserPrincipalName='reviewer@office.example';TenantID='demo-tenant'} }
-        Mock Get-TenantAllowBlockListItems { @() }
-        Mock New-TenantAllowBlockListItems { [pscustomobject]@{Identity='created-demo-id'} }
-        Mock Remove-TenantAllowBlockListItems { throw 'Never run undo automatically' }
-    }
-    It 'preserves earlier created IDs if staging the next journal fails' {
-        $tokens=$null;$errors=$null
-        $ast=[Management.Automation.Language.Parser]::ParseFile($CreatePack.Script,[ref]$tokens,[ref]$errors)
-        $fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-ResultJournal'},$true)
-        $fn | Should -Not -BeNullOrEmpty
-        . ([scriptblock]::Create($fn.Extent.Text))
-        $journal=Join-Path $TestDrive 'durable.json'
-        [IO.File]::WriteAllText($journal,'[{"Status":"Created","CreatedId":"earlier"}]')
-        $lock=[IO.File]::Open(($journal+'.tmp'),'CreateNew','Write','None')
-        try {{Write-ResultJournal $journal @(@{Status='Created';CreatedId='later'})} | Should -Throw}
-        finally {$lock.Dispose()}
-        [IO.File]::ReadAllText($journal) | Should -Match 'earlier'
-        Write-ResultJournal $journal @(@{Status='Created';CreatedId='earlier'},@{Status='Created';CreatedId='later'})
-        ([IO.File]::ReadAllText($journal)|ConvertFrom-Json).Count | Should -Be 2
-    }
-    It 'preview never touches the connection or TABL' {
-        & $CreatePack.Script -Mode Preview | Out-Null
-        Should -Invoke Get-ConnectionInformation -Times 0
-        Should -Invoke New-TenantAllowBlockListItems -Times 0
-    }
-    It 'stops before any entry when disconnected' {
-        Mock Get-ConnectionInformation { @() }
-        { & $CreatePack.Script -Mode Create } | Should -Throw '*not connected*'
-        Should -Invoke New-TenantAllowBlockListItems -Times 0
-    }
-    It 'skips case-insensitive sender/hash/host matches without removing existing entries' {
-        Mock Get-TenantAllowBlockListItems {
-            switch($ListType){ Sender {[pscustomobject]@{Value='USER@OUTSIDE.EXAMPLE'}} Url {[pscustomobject]@{Value='host.example/Path'}} FileHash {[pscustomobject]@{Value=('A'*64)}} }
-        }
-        $rows=@(& $CreatePack.Script -Mode Create)
-        @($rows|Where-Object Status -ne 'Existing').Count | Should -Be 0
-        Should -Invoke Get-ConnectionInformation -Times 1 -Exactly
-        Should -Invoke New-TenantAllowBlockListItems -Times 0
-        Should -Invoke Remove-TenantAllowBlockListItems -Times 0
-    }
-    It 'preserves URL path case, continues per-entry failures, and journals only created IDs for undo' {
-        Mock Get-TenantAllowBlockListItems { if($ListType -eq 'Url'){[pscustomobject]@{Value='HOST.example/path'}} }
-        Mock New-TenantAllowBlockListItems { if($ListType -eq 'Sender'){throw 'synthetic rejection'};[pscustomobject]@{Identity=('id-'+$ListType)} }
-        $rows=@(& $CreatePack.Script -Mode Create)
-        @($rows|Where-Object Status -eq 'Failed').Count | Should -Be 1
-        @($rows|Where-Object Status -eq 'Created').Count | Should -Be 2
-        $result=Get-ChildItem (Split-Path $CreatePack.Script) -Filter '*.results-*.json' | Select-Object -Last 1
-        $result | Should -Not -BeNullOrEmpty
-        ([IO.File]::ReadAllBytes($result.FullName)[0..2] -join ',') | Should -Not -Be '239,187,191'
-        $journal=[IO.File]::ReadAllText($result.FullName)|ConvertFrom-Json
-        @($journal|Where-Object CreatedId).Count | Should -Be 2
-        foreach($row in $journal){([datetime]$row.Utc).ToUniversalTime().ToString('o') | Should -Match 'Z$'}
-        Should -Invoke Remove-TenantAllowBlockListItems -Times 0
     }
 }
 Describe 'Response verified-record boundary' {
@@ -293,7 +236,7 @@ Describe 'Response dialog' {
         $ui=Join-Path $script:Repo 'src/SecurityReview/app/ResponsePackUi.ps1'
         if(Test-Path $ui){. $ui}
     }
-    It 'aligns checklist columns, shows warning before save and offers one Copy per value' {
+    It 'aligns checklist columns and offers one Copy per value and one for the note' {
         $path=Join-Path $TestDrive 'Reports\Decision-ui.json'
         New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
         $record=@{final_decision='Delete and block';sender='sender@outside.example';subject='Synthetic review';iocs=@{sender='sender@outside.example';urls=@('https://outside.example/path');sha256=@('a'*64)}}
@@ -303,7 +246,16 @@ Describe 'Response dialog' {
         try {
             $d.Checklist.ColumnCount | Should -Be 2
             $d.PortalCopies.Count | Should -Be 3
+            $d.NoteCopy.Tag | Should -BeExactly $d.Manifest.Notes
+            $d.NoteValue.Text | Should -BeExactly $d.Manifest.Notes
+            $d.NoteCopy.Parent.Parent | Should -Be $d.Portal -Because 'outside the sub-tabs, so it is there for every list'
+            $d.PortalOutbound.Text | Should -BeExactly (Get-RpOutboundWarning)
+            $d.PortalOutbound.Parent | Should -Be $d.Portal
             $d.SaveBlock.Enabled | Should -BeTrue
+            $d.SaveBlock.Text | Should -BeExactly 'Save portal steps'
+            $block=@($d.Checks|Where-Object Tag -eq 'block')[0]
+            $block.Text | Should -Not -Match 'script'
+            $d.Checklist.GetControlFromPosition(1,$d.Checklist.GetRow($block)).Text | Should -BeExactly 'Portal steps'
             $d.Notice.Text | Should -Match '\{recipient\}'
             $d.Form.Text | Should -Match 'Response'
             $v.Record.final_decision='Delete'
@@ -312,13 +264,8 @@ Describe 'Response dialog' {
         } finally {$d.Form.Dispose()}
     }
 }
-Describe 'Response generated-script quoting' {
+Describe 'Response entry values stay literal' {
     BeforeAll {
-        function Get-RpParsed([string]$Text) {
-            $tokens=$null;$errors=$null
-            $ast=[Management.Automation.Language.Parser]::ParseInput($Text,[ref]$tokens,[ref]$errors)
-            [pscustomobject]@{Ast=$ast;Errors=@($errors);Commands=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst]},$true))}
-        }
         function Get-RpHostileValue([int]$Code) { 'a'+[char]$Code+';Remove-Item x;#@outside.example' }
         function Get-RpHostileContext([string]$Address) {
             $path=Join-Path $TestDrive 'Reports\Decision-quote.json'
@@ -328,16 +275,7 @@ Describe 'Response generated-script quoting' {
                 Targets=[pscustomobject]@{sender=$Address;urls=@();sha256=@('a'*64)}}
         }
     }
-    It 'keeps U+<Hex> inside one single-quoted literal' -ForEach @(@{Hex='0027'},@{Hex='2018'},@{Hex='2019'},@{Hex='201A'},@{Hex='201B'},@{Hex='0024'},@{Hex='0060'},@{Hex='003B'},@{Hex='000A'}) {
-        $value=Get-RpHostileValue ([Convert]::ToInt32($Hex,16))
-        $parsed=Get-RpParsed ('$x='+(ConvertTo-RpLiteral $value))
-        $parsed.Errors.Count | Should -Be 0
-        $parsed.Commands.Count | Should -Be 0
-        $strings=@($parsed.Ast.FindAll({param($n)$n -is [Management.Automation.Language.StringConstantExpressionAst]},$true))
-        $strings.Count | Should -Be 1
-        $strings[0].Value | Should -BeExactly $value
-    }
-    It 'quotes or excludes a sender containing U+<Hex>, with one command per entry and no others' -ForEach @(
+    It 'keeps or excludes a sender containing U+<Hex> in the manifest and portal steps' -ForEach @(
         @{Hex='0027';Included=$true},@{Hex='0024';Included=$true},@{Hex='0060';Included=$true},@{Hex='003B';Included=$true},
         @{Hex='2018';Included=$false},@{Hex='2019';Included=$false},@{Hex='201A';Included=$false},@{Hex='201B';Included=$false},
         @{Hex='000A';Included=$false},@{Hex='00E9';Included=$false}
@@ -347,27 +285,17 @@ Describe 'Response generated-script quoting' {
         $m=New-RpManifest $context
         @($m.Entries|Where-Object Type -eq 'Sender').Count | Should -Be $(if($Included){1}else{0})
         @($m.Excluded|Where-Object Type -eq 'Sender').Count | Should -Be $(if($Included){0}else{1})
-        if(-not $Included){
+        $saved=Save-RpPack $context $m
+        $stored=[IO.File]::ReadAllText($saved.Manifest)|ConvertFrom-Json
+        $lines=[IO.File]::ReadAllText($saved.Portal) -split "`r`n"
+        if($Included){
+            (@($stored.Entries|Where-Object Type -eq 'Sender').Value) | Should -BeExactly $value
+            @($lines|Where-Object {$_ -ceq $value}).Count | Should -Be 1 -Because 'the value to paste is one line, unchanged'
+        } else {
             $m.Excluded[0].Reason | Should -Match 'printable ASCII'
             $m.Excluded[0].Value | Should -Not -Match '[^\x20-\x7e]' -Because 'the listed form cannot break a line or hide a character'
+            @($lines|Where-Object {$_ -ceq $value}).Count | Should -Be 0
         }
-        $saved=Save-RpPack $context $m
-        $template=[IO.File]::ReadAllText((Join-Path $script:Repo 'src/SecurityReview/app/BlockScript.template.txt'))
-        $base=Get-RpParsed ($template.Replace('@@NOTE@@',"''").Replace('@@ENTRIES@@',''))
-        $made=Get-RpParsed ([IO.File]::ReadAllText($saved.Script))
-        $made.Errors.Count | Should -Be 0
-        $expected=@($base.Commands|ForEach-Object {[string]$_.GetCommandName()})+@(@($m.Entries)|ForEach-Object {'New-TenantAllowBlockListItems'})
-        (@($made.Commands|ForEach-Object {[string]$_.GetCommandName()}|Sort-Object) -join ',') | Should -BeExactly (@($expected|Sort-Object) -join ',')
-    }
-    It 'stays one command per entry even if a hostile value reaches the script writer' {
-        $context=Get-RpHostileContext 'plain@outside.example'
-        $m=New-RpManifest $context
-        $values=@(0x27,0x2018,0x2019,0x201A,0x201B,0x24,0x60,0x3B,0x0A|ForEach-Object {Get-RpHostileValue $_})
-        $m.Entries=@($values|ForEach-Object {[pscustomobject]@{Type='Sender';Value=$_}})
-        $made=Get-RpParsed ([IO.File]::ReadAllText((Save-RpPack $context $m).Script))
-        $made.Errors.Count | Should -Be 0
-        @($made.Commands|Where-Object {$_.GetCommandName() -eq 'New-TenantAllowBlockListItems'}).Count | Should -Be $values.Count
-        @($made.Commands|Where-Object {$_.GetCommandName() -eq 'Remove-Item'}).Count | Should -Be 0
     }
 }
 Describe 'Response URL entry syntax' {
@@ -420,7 +348,8 @@ Describe 'Response URL entry syntax' {
         $portal=[IO.File]::ReadAllText($saved.Portal)
         $portal | Should -Match 'Excluded from this pack'
         $portal | Should -Match ([regex]::Escape('https://outside.example:8443/signin - '+$m.Excluded[0].Reason))
-        [IO.File]::ReadAllText($saved.Script) | Should -Not -Match '8443'
+        $values=[regex]::Match($portal,'(?s)URLs - block entries.*?\r\nValues:\r\n(.*?)\r\n\r\nExcluded').Groups[1].Value
+        $values | Should -BeExactly 'outside.example/ok'
         $stored.Excluded=@()
         [IO.File]::WriteAllText($saved.Manifest,($stored|ConvertTo-Json -Depth 8))
         (Test-RpPackStale $context.RecordPath $context).Stale | Should -BeTrue
@@ -501,6 +430,21 @@ Describe 'Response dialog choices and exclusions' {
                 $needed=[Windows.Forms.TextRenderer]::MeasureText($control.Text,$control.Font,$room,[Windows.Forms.TextFormatFlags]::WordBreak).Height
                 ($control.Height-$control.Padding.Vertical) | Should -BeGreaterOrEqual $needed -Because $control.Text
             }
+            # Portal steps tab: the warning and the note stay on screen whichever list is selected.
+            $d.Tabs.SelectedTab=$d.Portal
+            [Windows.Forms.Application]::DoEvents()
+            foreach($sub in @($d.PortalTabs.TabPages)){
+                $d.PortalTabs.SelectedTab=$sub
+                [Windows.Forms.Application]::DoEvents()
+                foreach($control in $d.PortalOutbound,$d.NoteValue,$d.NoteCopy){
+                    $control.Visible | Should -BeTrue -Because $control.Text
+                    $shown=$d.Portal.RectangleToClient($control.RectangleToScreen($control.ClientRectangle))
+                    $d.Portal.ClientRectangle.Contains($shown) | Should -BeTrue -Because "$($control.Text) must be on screen"
+                }
+            }
+            $room=New-Object Drawing.Size(($d.PortalOutbound.Width-$d.PortalOutbound.Padding.Horizontal),0)
+            $needed=[Windows.Forms.TextRenderer]::MeasureText($d.PortalOutbound.Text,$d.PortalOutbound.Font,$room,[Windows.Forms.TextFormatFlags]::WordBreak).Height
+            $d.PortalOutbound.Height | Should -BeGreaterOrEqual $needed
         } finally {$d.Form.Close();$d.Form.Dispose();Set-QraEmulatedDpi ([int]$script:DeviceDpi)}
     }
     It 'shows no action strip for a decision without a block' {
@@ -518,6 +462,7 @@ Describe 'Response dialog choices and exclusions' {
         try {
             $d.DomainChecks.Count | Should -Be 1
             $d.Outbound.Text | Should -BeNullOrEmpty
+            $d.PortalOutbound.Text | Should -BeNullOrEmpty
             @($d.Domains.Controls|Where-Object {$_.Text -match 'warning'}).Count | Should -Be 0
         } finally {$d.Form.Dispose()}
     }

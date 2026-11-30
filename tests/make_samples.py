@@ -127,14 +127,15 @@ def auth_headers(ok: bool | str = True) -> dict[str, str]:
 
 
 def build_eml(subject: str, text: str, html: str | None = None, attachments: list[tuple[str, str, str, bytes]] | None = None,
-              auth_ok: bool | str = True, sender_name: str = 'Alice Example', index: int = 1) -> bytes:
+              auth_ok: bool | str = True, sender_name: str = 'Alice Example', index: int = 1,
+              sender: str = 'alice@sender.example') -> bytes:
     msg = EmailMessage()
-    msg['From'] = f'{sender_name} <alice@sender.example>'
+    msg['From'] = f'{sender_name} <{sender}>'
     msg['To'] = 'Bob Example <bob@recipient.example>'
     msg['Subject'] = subject
     msg['Date'] = format_datetime(FIXED_DATE)
     msg['Message-ID'] = f'<synthetic-{index}@sender.example>'
-    msg['Return-Path'] = '<alice@sender.example>'
+    msg['Return-Path'] = f'<{sender}>'
     msg['Received'] = ('from mail.sender.example ([198.51.100.20]) by mx.recipient.example with ESMTPS; ' + format_datetime(FIXED_DATE))
     for k, v in auth_headers(auth_ok).items():
         msg[k] = v
@@ -248,6 +249,25 @@ def zipcrypto_free_zip(entries: list[tuple[str, bytes]]) -> bytes:
     return buf.getvalue()
 
 
+# ----------------------------------------------------------------------------- demo-tenant gate (not an analyzer case)
+DEMO_ORG_DOMAIN = 'recipient.example'      # the org_domains value docs/v24-demo-tenant-check.md tells the reviewer to set
+DEMO_PACKAGE = 'v24_demo_block.zip'
+
+
+def case_v24_demo_block() -> bytes:
+    """One message that yields every target type: sender, URL, shared-host URL and attachment hash, plus a URL on the
+    organisation domain (never offered) and a URL with a port (listed as excluded). Each link's text shows another
+    domain, which is what makes the analyzer offer it. web.app is a real shared-hosting suffix; the site name is made up."""
+    links = [('https://login.sender.example/qra-demo', 'https://portal.recipient.example/signin'),
+             (f'https://intranet.{DEMO_ORG_DOMAIN}/qra-demo', 'the intranet page'),
+             ('https://qra-demo-synthetic.web.app/qra-demo', 'https://files.recipient.example/document'),
+             ('https://login.sender.example:8443/qra-demo', 'https://mail.recipient.example/inbox')]
+    html = '<html><body><p>Hi Bob,</p>' + ''.join(f'<p><a href="{url}">{text}</a></p>' for url, text in links) + '</body></html>'
+    return build_eml('Synthetic demo - block gate', 'Hi Bob,\n\nThis is a synthetic demonstration message.\n', html=html,
+                     attachments=[('qra-demo.js', 'application', 'octet-stream', FAKE_JS)],
+                     sender_name='QRA Demo', sender='qra-demo@sender.example', index=24)
+
+
 # name -> (builder, outer encryption, password the *tool* is given)
 CASES: dict[str, tuple] = {
     'benign_plain':          (case_benign,             'zipcrypto', OUTER_PASSWORD),
@@ -278,6 +298,7 @@ def build_all(out_dir: Path) -> dict[str, dict]:
         path = out_dir / f'{name}.zip'
         path.write_bytes(package(builder(), outer))
         result[name] = {'path': path, 'password': tool_password, 'outer': outer}
+    (out_dir / DEMO_PACKAGE).write_bytes(package(case_v24_demo_block(), 'zipcrypto'))
     return result
 
 

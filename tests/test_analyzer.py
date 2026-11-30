@@ -309,3 +309,26 @@ def test_body_excerpt_preserves_paragraphs_and_literal_escape_text(tmp_path):
     node = json.loads(out.read_bytes())['messages'][0]
     assert node['body_excerpt'] == ('Current reply.\n\n> Earlier line.\nLiteral \\u000d and \\u000a.'
                                     '\nControl \\u202e visible.')
+
+
+def test_v24_demo_sample_yields_the_gate_targets(tmp_path: Path):
+    """The demo-tenant gate relies on exactly these targets for the documented org_domains value."""
+    make_samples.build_all(tmp_path)
+    package = tmp_path / 'v24_demo_block.zip'
+    config = tmp_path / 'organization.json'
+    config.write_text(json.dumps({'org_domains': ['recipient.example']}), encoding='utf-8')
+    out = tmp_path / 'report.json'
+    proc = run_cli(package, make_samples.OUTER_PASSWORD + '\n', out, '--password-stdin', '--config', str(config))
+    assert out.is_file(), proc.stderr
+    rep = json.loads(out.read_text(encoding='utf-8'))
+    iocs = rep['decision']['iocs']
+    assert iocs['sender'] == 'qra-demo@sender.example'
+    assert iocs['sender_domain'] == 'sender.example'
+    assert set(iocs['urls']) == {
+        'hxxps://login[.]sender[.]example/qra-demo',
+        'hxxps://qra-demo-synthetic[.]web[.]app/qra-demo',
+        'hxxps://login[.]sender[.]example:8443/qra-demo',
+    }
+    assert 'recipient' not in ' '.join(iocs['urls'] + iocs['domains'])
+    assert 'qra-demo-synthetic.web.app' in iocs['domains']
+    assert len(iocs['sha256']) == 1 and iocs['sha256'][0].endswith('qra-demo.js')
