@@ -225,8 +225,8 @@ The review tool covers one step. The plan is a small kit for the whole life of a
 | v2.3.3 | Verify sender ownership against configured domains, distinguish authentication failures from credential evidence, and release only independently confirmed messages. | Released |
 | v2.3.4 | Follow where a password form really sends: button `formaction`, `<base>` and form ownership, as a browser applies them. | Released |
 | v2.3.5 | Block protection: require usable organization domains, protect their subdomains, and reject legacy `Delete` records as block sources. | Released |
-| v2.4 | **Response pack.** Save the Defender steps checklist with the decision, export the block list as a `New-TenantAllowBlockListItems` script or CSV, find other copies with message trace or Content search, and provide a user-notification template. | Planned |
-| v2.5 | **Batch mode.** Analyze a folder of user-reported messages in one summary, remember the reviewer's name and improve `.msg` handling. | Planned |
+| v2.4 | **Response pack.** The tool is read-only by design, and the existing **Copy block list** covers the blocking workflow. | Dropped |
+| v2.5 | Review inbox: local header analysis, Analyze in Sandbox, Copy block list with TABL validation, Windows PowerShell 5.1 and PowerShell 7.6. | In progress |
 | v2.6 | **Decisions dashboard.** Summarize monthly review volume, malicious messages, false positives and common message types from `decisions-log.csv`. | Planned |
 | v2.7 | **Quarantine posture check.** Review quarantine policies for malware and high-confidence phishing, release-request alerts and reviewer roles. For general mail-protection settings, see [ORCA](https://github.com/cammurray/orca). | Planned |
 | v2.8 | **Enterprise readiness.** Allow-list guidance in readiness checks, run the analyzer in any isolated VM with an HTML report, Intune deployment notes, code signing. | Planned |
