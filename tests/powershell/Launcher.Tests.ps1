@@ -356,7 +356,7 @@ Describe 'Launcher: decision cards (step 5)' {
 
 Describe 'Launcher: verify the package before copying' {
     BeforeAll {
-        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-BlockListText', 'Get-CombinedBlockListText'
+        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-BlockListText', 'Format-BlockListText', 'Get-CombinedBlockListText'
     }
     BeforeEach {
         $inbox = Join-Path $TestDrive 'Incoming'
@@ -451,7 +451,7 @@ Describe 'Launcher: several packages in Incoming' {
     BeforeAll {
         Import-LauncherFunction 'Get-LauncherStepState', 'Format-WaitSeconds'
         Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingFileKey', 'Get-IncomingPackageKey', 'Get-IncomingPackagePaths', 'Read-DecisionMap', 'Get-DecisionInputHash',
-            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
+            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Format-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
             'Get-ReviewedDecisionsText', 'Get-LastDecisionText'
         function New-Facts([hashtable]$over = @{}) {
             $f = @{
@@ -667,9 +667,9 @@ Describe 'Launcher: several packages in Incoming' {
     Context 'the combined block list' {
         BeforeAll {
             $script:RecA = [pscustomobject]@{ final_decision = 'Delete and block'; recorded_local = '2026-11-25 10:58'
-                iocs = [pscustomobject]@{ sender = 'b@y.example'; sender_domain = 'y.example'; domains = @('shared.example', 'y.example'); urls = @('hxxp://x[.]example/p'); sha256 = @('BBBB name.exe') } }
+                iocs = [pscustomobject]@{ sender = 'b@y.example'; sender_domain = 'y.example'; domains = @('shared.example', 'y.example'); urls = @('hxxp://x[.]example/p'); sha256 = @((('B' * 64) + ' name.exe')) } }
             $script:RecB = [pscustomobject]@{ final_decision = 'Delete and block'; recorded_local = '2026-11-25 11:06'
-                iocs = [pscustomobject]@{ sender = 'a@x.example'; sender_domain = 'x.example'; domains = @('shared.example', 'x.example'); urls = @('http://x.example/p', 'http://z.example/'); sha256 = @('bbbb other.exe', 'AAAA') } }
+                iocs = [pscustomobject]@{ sender = 'a@x.example'; sender_domain = 'x.example'; domains = @('shared.example', 'x.example'); urls = @('http://x.example/p', 'http://z.example/'); sha256 = @((('b' * 64) + ' other.exe'), ('A' * 64)) } }
         }
         It 'one record gives exactly the single block list' {
             Get-CombinedBlockListText @($script:RecA) | Should -BeExactly (Get-BlockListText $script:RecA)
@@ -695,13 +695,13 @@ Describe 'Launcher: several packages in Incoming' {
             $one | Should -BeExactly $two
             $lines = $one -split "`r`n"
             @($lines | Where-Object { $_ -eq 'shared.example' }).Count | Should -Be 1
-            @($lines | Where-Object { $_ -eq 'http://x.example/p' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq 'x.example/p' }).Count | Should -Be 1
             @($lines | Where-Object { $_ -like 'bbbb*' }).Count | Should -Be 1
             $lines[0] | Should -Match '2 decisions, newest recorded 2026-11-25 11:06'
             $lines.IndexOf('a@x.example') | Should -BeLessThan $lines.IndexOf('b@y.example')
             $lines.IndexOf('# Sender') | Should -BeLessThan $lines.IndexOf('# Link domains (URLs tab)')
             $lines | Should -Contain 'x.example'
-            $lines | Should -Contain 'aaaa'
+            $lines | Should -Contain ('a' * 64)
         }
         It 'a legacy release decision contributes no allow pair or block targets' {
             $rel = [pscustomobject]@{ final_decision = 'Release'; recorded_local = '2026-11-25 11:10'; spoof_pair = 'spoofed@x.example, sender.example'; iocs = [pscustomobject]@{ sender = 'never@x.example' } }

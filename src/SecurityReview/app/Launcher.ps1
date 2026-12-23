@@ -2037,51 +2037,38 @@ function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $display
         return (Get-CombinedBlockListText @($current.Values))
     } catch { $null = $_ } finally { foreach ($s in $streams) { $s.Dispose() } } # hash/read failure falls back to no block list
 }
+# The copied text: one section per kind of value, then everything left out of the Tenant Allow/Block List and why (comment lines only).
+function Format-BlockListText([string]$Title, $Set) {
+    $sections = @(
+        @('# Sender', $Set.Senders), @('# Sender domain', $Set.SenderDomains), @('# Link domains (URLs tab)', $Set.LinkDomains),
+        @('# Full URLs (live - do not click)', $Set.UrlEntries), @('# File SHA256 (Files tab)', $Set.Files))
+    if (-not (@($sections | Where-Object { @($_[1]).Count }).Count -or $Set.LeftOut.Count)) { return '' }
+    $L = @($Title, '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
+    foreach ($section in $sections) { if (@($section[1]).Count) { $L += $section[0]; $L += @($section[1]); $L += '' } }
+    if ($Set.LeftOut.Count) {
+        $L += '# Left out - add nothing for these'
+        $L += @($Set.LeftOut | ForEach-Object { "# $($_.Group): $($_.Value) - $($_.Reason)" })
+        $L += ''
+    }
+    return (($L -join "`r`n").TrimEnd())
+}
+
 function Get-BlockListText($d) {
     if ($d.final_decision -ne 'Delete and block') { return '' }
     $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
     if (-not $io) { return '' }
-    $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
-    $L = @("# Block list from Quarantine Review Assistant - $($d.recorded_local) - decision: $($d.final_decision)",
-           '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
-    if ($io.sender) { $L += '# Sender'; $L += [string]$io.sender; $L += '' }
-    if ($io.sender_domain) { $L += '# Sender domain'; $L += [string]$io.sender_domain; $L += '' }
-    $doms = @($io.domains | Where-Object { $_ }); if ($doms.Count) { $L += '# Link domains (URLs tab)'; $L += $doms; $L += '' }
-    $urls = @($io.urls | Where-Object { $_ }); if ($urls.Count) { $L += '# Full URLs (live - do not click)'; $L += ($urls | ForEach-Object { & $refang $_ }); $L += '' }
-    $sh = @($io.sha256 | Where-Object { $_ }); if ($sh.Count) { $L += '# File SHA256 (Files tab)'; $L += ($sh | ForEach-Object { ([string]$_).Split(' ')[0] }) }
-    return ($L -join "`r`n")
+    Format-BlockListText "# Block list from Quarantine Review Assistant - $($d.recorded_local) - decision: $($d.final_decision)" (Get-QraBlockEntrySet @($io))
 }
 
-# One block list for several decisions: the union of their IOCs (senders, domains and hashes lower-cased), each value once, every section sorted. One record gives
+# One block list for several decisions: the union of their values (senders and domains lower-cased), each value once, every section sorted. One record gives
 # exactly Get-BlockListText.
 function Get-CombinedBlockListText($records) {
     $recs = @($records | Where-Object { $_.final_decision -eq 'Delete and block' })
     if (-not $recs.Count) { return '' }
     if ($recs.Count -eq 1) { return (Get-BlockListText $recs[0]) }
-    $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
-    $newSet = { param($cmp) New-Object 'System.Collections.Generic.SortedSet[string]' $cmp }
-    $senders = & $newSet ([StringComparer]::OrdinalIgnoreCase)
-    $sdoms = & $newSet ([StringComparer]::OrdinalIgnoreCase); $doms = & $newSet ([StringComparer]::OrdinalIgnoreCase)
-    $urls = & $newSet ([StringComparer]::Ordinal); $shas = & $newSet ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($d in $recs) {
-        $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
-        if (-not $io) { continue }
-        if ($io.sender) { [void]$senders.Add(([string]$io.sender).ToLowerInvariant()) }
-        if ($io.sender_domain) { [void]$sdoms.Add(([string]$io.sender_domain).ToLowerInvariant()) }
-        foreach ($x in @($io.domains | Where-Object { $_ })) { [void]$doms.Add(([string]$x).ToLowerInvariant()) }
-        foreach ($x in @($io.urls | Where-Object { $_ })) { [void]$urls.Add([string](& $refang $x)) }
-        foreach ($x in @($io.sha256 | Where-Object { $_ })) { [void]$shas.Add(([string]$x).Split(' ')[0].ToLowerInvariant()) }
-    }
+    $targets = @($recs | ForEach-Object { Get-QraBlockTargetSet $_.iocs $ConfigFile })
     $newest = ($recs | ForEach-Object { [string]$_.recorded_local } | Sort-Object | Select-Object -Last 1)
-    if (-not ($senders.Count -or $sdoms.Count -or $doms.Count -or $urls.Count -or $shas.Count)) { return '' }
-    $L = @("# Block list from Quarantine Review Assistant - $($recs.Count) decisions, newest recorded $newest",
-           '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
-    if ($senders.Count) { $L += '# Sender'; $L += @($senders); $L += '' }
-    if ($sdoms.Count) { $L += '# Sender domain'; $L += @($sdoms); $L += '' }
-    if ($doms.Count) { $L += '# Link domains (URLs tab)'; $L += @($doms); $L += '' }
-    if ($urls.Count) { $L += '# Full URLs (live - do not click)'; $L += @($urls); $L += '' }
-    if ($shas.Count) { $L += '# File SHA256 (Files tab)'; $L += @($shas) }
-    return ($L -join "`r`n")
+    Format-BlockListText "# Block list from Quarantine Review Assistant - $($recs.Count) decisions, newest recorded $newest" (Get-QraBlockEntrySet $targets -Combined)
 }
 
 function Set-RowBusy([string]$id, [string]$text) {

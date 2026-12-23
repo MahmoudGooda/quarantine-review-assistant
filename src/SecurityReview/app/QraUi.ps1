@@ -2003,6 +2003,105 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
     }
 }
 
+# ---- Tenant Allow/Block List entry syntax. A value that cannot be listed as it is gets left out with a reason: never rewritten into something broader.
+# How a left-out value is shown: defanged, one printable line, without credentials or mail addresses from links.
+function Format-QraLeftOutValue([string]$Value) {
+    $text = ($Value -replace '\[\.\]', '.') -replace '(?<=://)[^/?#]*@', '<credentials removed>@' -replace '\A(mailto:).+', '$1<address removed>'
+    $text = $text -replace '\Ahttp', 'hxxp' -replace '\Aftp', 'fxp'
+    $parts = [regex]::Match($text, '(?s)\A([a-zA-Z]+://)([^/?#]*)(.*)\z')
+    $text = if ($parts.Success) { $parts.Groups[1].Value + $parts.Groups[2].Value.Replace('.', '[.]') + $parts.Groups[3].Value } else { $text.Replace('.', '[.]') }
+    $text = [regex]::Replace($text, '[^\x20-\x7e]', [Text.RegularExpressions.MatchEvaluator] { param($m) '<U+{0:X4}>' -f [int][char]$m.Value })
+    if ($text.Length -gt 300) { $text = $text.Substring(0, 300) + '...' }
+    $text
+}
+# Why a live URL (fragment already removed) cannot be listed, or '' when it can. * and ~ are wildcards in the list, so a URL that holds one would block more.
+function Get-QraUrlEntryProblem([string]$Url) {
+    if ($Url.Contains('[redacted]')) { return 'contains redacted text' }
+    if ($Url -cmatch '[^\x20-\x7e]') { return 'not printable ASCII' }   # -cmatch: ignoring case, the Kelvin sign passes for k
+    if ($Url -match '["'']') { return 'contains a quote' }
+    if ($Url -notmatch '\Ahttps?://') { return 'only http and https URLs can be listed' }
+    if ($Url.Contains(' ')) { return 'contains a space' }
+    $parts = [regex]::Match($Url, '(?i)\Ahttps?://([^/?#]*)(.*)\z')
+    if (-not $parts.Success) { return 'not a URL' }
+    $authority = $parts.Groups[1].Value; $rest = $parts.Groups[2].Value
+    if ($authority.Contains('@')) { return 'contains credentials' }
+    if ($authority -match ':[0-9]*\z') { return 'includes a port' }
+    if (($authority + $rest) -match '[*~]') { return 'contains a wildcard character (* or ~)' }
+    if ($authority -notmatch '\A([a-z0-9._-]+|\[[0-9a-f:.]+\])\z') { return 'the host is not a plain host name' }
+    if (($authority + $rest).Length -gt 250) { return 'longer than 250 characters without the protocol' }
+    ''
+}
+# The values of one or more protected target sets, ready for the three Defender tabs, plus everything left out and why.
+# -Combined lower-cases senders and domains and sorts every list, so the order of the decisions never matters.
+function Get-QraBlockEntrySet($TargetSets, [switch]$Combined) {
+    $lists = @{}
+    foreach ($name in 'Senders', 'SenderDomains', 'LinkDomains', 'UrlEntries', 'Files') { $lists[$name] = New-Object System.Collections.Generic.List[string] }
+    $leftOut = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $keep = {
+        param([string]$List, [string]$Tab, [string]$Value)
+        $key = if ($Tab -eq 'URLs') { "$Tab`n$Value" } else { "$Tab`n$($Value.ToLowerInvariant())" }   # a URL path keeps its case
+        if ($seen.Add($key)) { $lists[$List].Add($Value) }
+    }
+    $drop = {
+        param([string]$Tab, [string]$Value, [string]$Reason)
+        $shown = Format-QraLeftOutValue $Value
+        if ($seen.Add("out`n$Tab`n$shown")) { $leftOut.Add([pscustomobject]@{ Group = $Tab; Value = $shown; Reason = $Reason }) }
+    }
+    $domainProblem = {
+        param([string]$Name)
+        if ($Name.Contains('[redacted]')) { return 'contains redacted text' }
+        if ($Name -cmatch '[^\x20-\x7e]') { return 'not printable ASCII' }
+        if ($Name.Contains(' ')) { return 'contains a space' }
+        if ($Name -match '[*~]') { return 'contains a wildcard character (* or ~)' }
+        if ($Name.Length -gt 250 -or $Name -notmatch '\A([a-z0-9_-]+(\.[a-z0-9_-]+)+|\[[0-9a-f:.]+\])\z') { return 'not a domain name' }
+        ''
+    }
+    foreach ($set in @($TargetSets | Where-Object { $_ })) {
+        $mail = [string]$set.sender
+        if ($mail) {
+            $reason = if ($mail.Contains('[redacted]')) { 'contains redacted text' } elseif ($mail -cmatch '[^\x20-\x7e]') { 'not printable ASCII' }
+            elseif ($mail.Contains(' ')) { 'contains a space' } elseif ($mail -match '[*~]') { 'contains a wildcard character (* or ~)' }
+            elseif ($mail -notmatch '\A[^@]+@[^@]+\z') { 'not an email address' } else { '' }
+            if ($reason) { & $drop 'Domains and addresses' $mail $reason }
+            else { & $keep 'Senders' 'Domains and addresses' $(if ($Combined) { $mail.ToLowerInvariant() } else { $mail }) }
+        }
+        foreach ($source in @(@{ Value = $set.sender_domain; List = 'SenderDomains'; Tab = 'Domains and addresses' }, @{ Value = $set.domains; List = 'LinkDomains'; Tab = 'URLs' })) {
+            foreach ($raw in @($source.Value | Where-Object { $_ })) {
+                $name = ([string]$raw).ToLowerInvariant().TrimEnd('.')
+                $reason = & $domainProblem ([string]$raw).TrimEnd('.')   # as written: lower-casing first could turn a look-alike into ASCII
+                if ($reason) { & $drop $source.Tab ([string]$raw) $reason } else { & $keep $source.List $source.Tab $name }
+            }
+        }
+    }
+    # Link domains first (above), then URLs: a URL that is only a link domain is not listed twice in the same form.
+    foreach ($set in @($TargetSets | Where-Object { $_ })) {
+        foreach ($url in @($set.urls | Where-Object { $_ })) {
+            $live = (([string]$url -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') -split '#', 2)[0]
+            $problem = Get-QraUrlEntryProblem $live
+            if ($problem) { & $drop 'URLs' ([string]$url) $problem; continue }
+            $parts = [regex]::Match($live, '(?i)\Ahttps?://([^/?#]+)(.*)\z')
+            if ($parts.Success) { & $keep 'UrlEntries' 'URLs' ($parts.Groups[1].Value.ToLowerInvariant() + $parts.Groups[2].Value) }
+            else { & $drop 'URLs' ([string]$url) 'not a URL' }
+        }
+        foreach ($hash in @($set.sha256 | Where-Object { $_ })) {
+            $value = ([string]$hash).Split(' ')[0]
+            if ($value -match '\A[0-9a-fA-F]{64}\z') { & $keep 'Files' 'Files' $value.ToLowerInvariant() }
+            else { & $drop 'Files' $value 'not a SHA256 hash' }
+        }
+    }
+    if ($Combined) {
+        foreach ($name in @($lists.Keys)) { $lists[$name].Sort($(if ($name -eq 'UrlEntries') { [StringComparer]::Ordinal } else { [StringComparer]::OrdinalIgnoreCase })) }
+    }
+    [pscustomobject]@{
+        Senders = $lists.Senders.ToArray(); SenderDomains = $lists.SenderDomains.ToArray(); LinkDomains = $lists.LinkDomains.ToArray()
+        UrlEntries = $lists.UrlEntries.ToArray(); Files = $lists.Files.ToArray()
+        Addresses = @($lists.Senders.ToArray()) + @($lists.SenderDomains.ToArray())
+        Urls = @($lists.LinkDomains.ToArray()) + @($lists.UrlEntries.ToArray())
+        LeftOut = $leftOut.ToArray()
+    }
+}
+
 # An empty saved target set is never reconstructed from message evidence on the host.
 function Get-QraBlockReason($Record, [string]$ConfigPath) {
     if (-not $Record -or $Record.final_decision -ne 'Delete and block') { return '' }
