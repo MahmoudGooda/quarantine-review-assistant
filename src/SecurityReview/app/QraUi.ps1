@@ -1642,6 +1642,20 @@ function Get-QraGlyphText([string]$kind) {
     }
 }
 
+function Get-QraCompileReference {
+    # Windows PowerShell resolves the kit from these two names. PowerShell 7 splits the same types over many assemblies, and
+    # -ReferencedAssemblies replaces its default list, so every reference assembly and the desktop assemblies are named.
+    if ($PSVersionTable.PSEdition -ne 'Core') { return 'System.Windows.Forms', 'System.Drawing' }
+    $refs = [ordered]@{}
+    foreach ($file in [IO.Directory]::GetFiles([IO.Path]::Combine($PSHOME, 'ref'), '*.dll')) { $refs[[IO.Path]::GetFileName($file)] = $file }
+    foreach ($name in 'System.Windows.Forms', 'System.Windows.Forms.Primitives', 'System.Drawing', 'System.Drawing.Common', 'System.Drawing.Primitives',
+        'System.Private.Windows.Core', 'System.Private.Windows.GdiPlus', 'Microsoft.Win32.SystemEvents', 'Accessibility') {
+        $file = [IO.Path]::Combine($PSHOME, "$name.dll")
+        if ([IO.File]::Exists($file)) { $refs["$name.dll"] = $file }   # not every .NET version ships every one
+    }
+    @($refs.Values)
+}
+
 if ((Get-QraCompileDecision) -ne 'compile') {
     $script:QraDisplayReason = "language mode $($script:QraLanguageMode)"
 } elseif ($env:QRA_UI_FALLBACK -eq '1') {
@@ -1650,7 +1664,7 @@ if ((Get-QraCompileDecision) -ne 'compile') {
     try {
         # Compile at most once per process: a second dot-source reuses the type.
         if (-not ('QraUi.Spinner' -as [type])) {
-            Add-Type -TypeDefinition $script:QraSource -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing' -ErrorAction Stop
+            Add-Type -TypeDefinition $script:QraSource -ReferencedAssemblies (Get-QraCompileReference) -ErrorAction Stop
         }
         [QraUi.Theme]::HighContrast = $script:QraHighContrast
         $script:UiNative = $true

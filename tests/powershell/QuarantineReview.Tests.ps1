@@ -3,6 +3,7 @@
 # so it is never dot-sourced here: only its function definitions are extracted with the parser and defined.
 
 BeforeAll {
+    $script:EngineExe = (Get-Process -Id $PID).Path   # GUI child processes use the engine under test, so the suite covers both
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:ReviewPath = Join-Path $script:Repo 'src\SecurityReview\app\QuarantineReview.ps1'
     Add-Type -AssemblyName System.Windows.Forms
@@ -224,7 +225,7 @@ function N(`$col) { (@(foreach (`$n in 'WindowText','HighlightText','GrayText','
 'answered=' + (N `$dc.red.Text) + '/' + (N `$dc.red.Soft) + ',' + (N `$dc.green.Text) + '/' + (N `$dc.green.Soft)
 "@
         [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
+        $out = @(& $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
         $pairs = @($out | Where-Object { $_ -match '^(footer|warnbar|evidence|checkrow|checkresult|answered)=' })
         $pairs.Count | Should -Be 6 -Because ($out -join "`n")
         foreach ($line in $pairs) {
@@ -265,7 +266,7 @@ foreach (`$w in 80, 120, 120) { [void]`$lv.Columns.Add('c', `$w) }
 `$form.Close()
 "@
         [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
+        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
         $all = $out -join "`n"
         $out | Should -Contain 'sev=' -Because $all
         $out | Should -Contain 'title=A finding title that is much too long for a narrow column' -Because $all
@@ -491,7 +492,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         function Invoke-ReviewShots([string]$dir) {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:ReviewPath, '-Screenshot', $dir, '-ScreenshotResult', $script:ResultJson)
-            $out = & powershell.exe @psArgs 2>&1
+            $out = & $script:EngineExe @psArgs 2>&1
             [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($out | Out-String) }
         }
     }
@@ -507,7 +508,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         $root = Join-Path $TestDrive 'tool-root'
         New-Item -ItemType Directory -Force -Path $root | Out-Null
         Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $root 'app') -Recurse
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'app\QuarantineReview.ps1') -Screenshot (Join-Path $TestDrive 'shots-noio') -ScreenshotResult $script:ResultJson 2>&1
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'app\QuarantineReview.ps1') -Screenshot (Join-Path $TestDrive 'shots-noio') -ScreenshotResult $script:ResultJson 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
         Test-Path -LiteralPath (Join-Path $root 'Incoming') | Should -BeFalse
     }
@@ -589,7 +590,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         } finally { Pop-Location }
         $result = Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json
         $result.container.password_status | Should -Be 'ok'
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
         $copied = [IO.File]::ReadAllText((Join-Path $dir 'copied.txt'))
         $saved = [IO.File]::ReadAllText($report)
@@ -747,7 +748,7 @@ $form.Dispose(); exit 0
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         $idx | Should -BeGreaterThan 0
         [IO.File]::WriteAllText($script:ContScript, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $script:ContScript 2>&1 | ForEach-Object { "$_" })
+        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script:ContScript 2>&1 | ForEach-Object { "$_" })
         $script:ContOut = $out -join "`n"
         $json = @($out | Where-Object { $_ -like '{*' }) | Select-Object -Last 1
         if ($json) { $script:ContR = $json | ConvertFrom-Json }
@@ -838,7 +839,7 @@ $form.Dispose(); exit 0
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         $idx | Should -BeGreaterThan 0
         [IO.File]::WriteAllText($script, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $script 2>&1 | ForEach-Object { "$_" })
+        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script 2>&1 | ForEach-Object { "$_" })
         $all = $out -join "`n"
         function Get-Probe([string]$key) { [int](($out | Where-Object { $_ -like "$key=*" } | Select-Object -First 1) -replace '^[^=]+=', '') }
         $w = Get-Probe 'width'; $d = Get-Probe 'dist'
@@ -888,7 +889,7 @@ $form.Dispose(); exit 0
 '@
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         [IO.File]::WriteAllText($file, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
+        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
         $script:RecOut = $out -join "`n"
         $json = @($out | Where-Object { $_ -like '{*' }) | Select-Object -Last 1
         if ($json) { $script:RecR = $json | ConvertFrom-Json }

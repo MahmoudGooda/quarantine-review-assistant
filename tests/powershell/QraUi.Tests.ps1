@@ -2,6 +2,7 @@
 # Pester 5. Shared UI kit (src/SecurityReview/app/QraUi.ps1). Run from the repo root:  Invoke-Pester tests/powershell
 
 BeforeAll {
+    $script:EngineExe = (Get-Process -Id $PID).Path   # GUI child processes use the engine under test, so the suite covers both
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:KitPath = Join-Path $script:Repo 'src\SecurityReview\app\QraUi.ps1'
     Add-Type -AssemblyName System.Windows.Forms
@@ -13,7 +14,7 @@ BeforeAll {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('qra-ui-test-' + [guid]::NewGuid().ToString('N') + '.ps1')
         try {
             [IO.File]::WriteAllText($tmp, $Body, (New-Object Text.UTF8Encoding($true)))
-            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1
+            $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1
             @($out | ForEach-Object { "$_" })
         } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }
@@ -981,7 +982,7 @@ Hide-QraConsole
 (`$r | ConvertTo-Json -Compress) | Set-Content -LiteralPath '$out'
 "@
             [IO.File]::WriteAllText($probe, $body, (New-Object Text.UTF8Encoding($true)))
-            & cmd.exe /c "start `"`" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$probe`""
+            & cmd.exe /c "start `"`" /min `"$($script:EngineExe)`" -NoProfile -ExecutionPolicy Bypass -File `"$probe`""
             $deadline = [DateTime]::UtcNow.AddSeconds(30)
             while (-not (Test-Path -LiteralPath $out) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
             $r = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
@@ -1220,7 +1221,7 @@ while (-not (Test-Path -LiteralPath '$($script:SiDir)\stop.txt') -and [DateTime]
         $script:SiScript = Join-Path $script:SiDir 'standin.ps1'
         [IO.File]::WriteAllText($script:SiScript, $standIn, (New-Object Text.UTF8Encoding($true)))
         if (-not ([bool]$env:GITHUB_ACTIONS -or -not [Environment]::UserInteractive)) {
-            $script:SiProc = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:SiScript) -PassThru
+            $script:SiProc = Start-Process -FilePath $script:EngineExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:SiScript) -PassThru
             $deadline = [DateTime]::UtcNow.AddSeconds(30)
             while (-not (Test-Path -LiteralPath (Join-Path $script:SiDir 'handle.txt')) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
             Start-Sleep -Milliseconds 200

@@ -3,6 +3,7 @@
 # dot-sourced here: only its function definitions are extracted with the parser and defined.
 
 BeforeAll {
+    $script:EngineExe = (Get-Process -Id $PID).Path   # GUI child processes use the engine under test, so the suite covers both
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:LauncherPath = Join-Path $script:Repo 'src\SecurityReview\app\Launcher.ps1'
     Add-Type -AssemblyName System.Windows.Forms
@@ -949,7 +950,7 @@ Describe 'Launcher: -Screenshot' -Tag 'Screenshot' {
             $argText = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Screenshot "{1}"' -f $script, $dir
             if ($extra) { $argText += ' ' + $extra }
             $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = (Join-Path $PSHOME 'powershell.exe'); if (-not (Test-Path -LiteralPath $psi.FileName)) { $psi.FileName = 'powershell.exe' }
+            $psi.FileName = $script:EngineExe
             $psi.Arguments = $argText; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $proc = [System.Diagnostics.Process]::Start($psi)
@@ -1026,7 +1027,7 @@ Describe 'Launcher: start-up (splash, single instance, bring to front)' {
         $t.IndexOf('System.Threading.Mutex') | Should -BeLessThan $t.IndexOf('if (-not (Start-LauncherSplash))') -Because 'a second launcher must leave before it shows a splash'
     }
     It 'runs without the splash or the mutex in -NoGui mode' {
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath -NoGui 2>&1 | Out-String
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath -NoGui 2>&1 | Out-String
         $out | Should -Match 'Windows edition'
     }
 }
@@ -1114,7 +1115,7 @@ Describe 'Launcher: animated splash (own thread) and desktop shortcut wiring' {
                 if ($image) { $env:QRA_SPLASH_IMAGE = $image }
                 if ($dpi) { $env:QRA_SPLASH_DPI = [string]$dpi }
                 try {
-                    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath 2>&1
+                    $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath 2>&1
                     [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($out | Out-String) }
                 } finally { Remove-Item Env:\QRA_SPLASH_SHOT, Env:\QRA_SPLASH_IMAGE, Env:\QRA_SPLASH_DPI -ErrorAction SilentlyContinue }
             }
@@ -1245,6 +1246,6 @@ Describe 'Launcher: GDI text rendering for standard controls' {
     }
     It 'makes a plain Label use GDI text in a fresh Windows PowerShell 5.1 process' {
         $probe = 'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false); (New-Object System.Windows.Forms.Label).UseCompatibleTextRendering'
-        (& powershell.exe -NoProfile -Command $probe | Select-Object -Last 1) | Should -Be 'False'
+        (& $script:EngineExe -NoProfile -Command $probe | Select-Object -Last 1) | Should -Be 'False'
     }
 }

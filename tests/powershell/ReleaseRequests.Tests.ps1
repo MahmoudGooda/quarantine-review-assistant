@@ -3,6 +3,7 @@
 # functions (CI has no ExchangeOnlineManagement module) and mocked. Dialog behaviour runs in a child Windows PowerShell 5.1 process.
 
 BeforeAll {
+    $script:EngineExe = (Get-Process -Id $PID).Path   # GUI child processes use the engine under test, so the suite covers both
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:RrPath = Join-Path $script:Repo 'src\SecurityReview\app\ReleaseRequests.ps1'
     $script:KitPath = Join-Path $script:Repo 'src\SecurityReview\app\QraUi.ps1'
@@ -29,7 +30,7 @@ BeforeAll {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('qra-rr-test-' + [guid]::NewGuid().ToString('N') + '.ps1')
         try {
             [IO.File]::WriteAllText($tmp, $Body, (New-Object Text.UTF8Encoding($true)))
-            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1
+            $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1
             @($out | ForEach-Object { "$_" })
         } finally { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
     }
@@ -1442,7 +1443,7 @@ Out-AsciiJson ([pscustomobject]$out)
 Describe 'ReleaseRequests: -Screenshot' -Tag 'Screenshot' {
     It 'standalone screenshot mode writes release-requests.png and exits 0' {
         $dir = Join-Path $TestDrive 'shots-rr'
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:RrPath -Screenshot $dir 2>&1
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $script:RrPath -Screenshot $dir 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
         (Get-Item -LiteralPath (Join-Path $dir 'release-requests.png')).Length | Should -BeGreaterThan 10000
         Test-Path -LiteralPath (Join-Path $dir 'release-requests-missing.png') | Should -BeTrue
@@ -1451,7 +1452,7 @@ Describe 'ReleaseRequests: -Screenshot' -Tag 'Screenshot' {
         $root = Join-Path $TestDrive 'tool-root-rr'
         [void][System.IO.Directory]::CreateDirectory($root)
         Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $root 'app') -Recurse
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'app\ReleaseRequests.ps1') -Screenshot (Join-Path $TestDrive 'shots-rr2') 2>&1
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'app\ReleaseRequests.ps1') -Screenshot (Join-Path $TestDrive 'shots-rr2') 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
         Test-Path -LiteralPath (Join-Path $root 'Incoming') | Should -BeFalse
     }
