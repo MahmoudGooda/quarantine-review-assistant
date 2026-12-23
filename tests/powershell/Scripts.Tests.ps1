@@ -146,13 +146,24 @@ Describe 'Directory path parameters reject boolean values' {
         $cwd = Join-Path $TestDrive ('pg-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $cwd | Out-Null
         $target = Join-Path $script:Repo $Script
-        Push-Location -LiteralPath $cwd
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $script:EngineExe
+        $psi.WorkingDirectory = $cwd
+        $psi.Arguments = ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -{1} {2}' -f $target, $Param, $Value) + $(if ($Extra.Count) { ' ' + ($Extra -join ' ') } else { '' })
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
         try {
-            $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $target, "-$Param", $Value) + $Extra
-            $out = & $script:EngineExe @argList 2>&1
-            $code = $LASTEXITCODE
-        } finally { Pop-Location }
-        $code | Should -Not -Be 0 -Because "expected $Name -$Param $Value to fail, output: $($out | Out-String)"
+            $stderr = $proc.StandardError.ReadToEnd()
+            $stdout = $proc.StandardOutput.ReadToEnd()
+            $proc.WaitForExit()
+            $code = $proc.ExitCode
+        } finally { $proc.Dispose() }
+        $expectedMessage = "Invalid -$Param path: '$Value'. Pass a folder path, not a boolean."
+        $code | Should -Not -Be 0 -Because "expected $Name -$Param $Value to fail, stdout: $stdout, stderr: $stderr"
+        $stderr | Should -Match ([regex]::Escape($expectedMessage))
         Test-Path -LiteralPath (Join-Path $cwd 'True') | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $cwd 'False') | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $cwd 'shot') | Should -BeFalse
