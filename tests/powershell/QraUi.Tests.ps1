@@ -1,4 +1,4 @@
-﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Pester 5. Shared UI kit (src/SecurityReview/app/QraUi.ps1). Run from the repo root:  Invoke-Pester tests/powershell
 
 BeforeAll {
@@ -1327,6 +1327,16 @@ foreach (`$h in `$mine) { `$pp = [uint32]0; [void][SiProbe.P]::GetWindowThreadPr
         $r.nul | Should -Be 0
         $r.zero | Should -Be 0
     }
+    It 'BringToFront rejects a zero handle deterministically' {
+        $r = Get-ChildJson (Invoke-ChildPs (@"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$($script:KitPath)'
+[ordered]@{ bad = [QraUi.Native]::BringToFront([IntPtr]::Zero) } | ConvertTo-Json -Compress
+"@))
+        $r.bad | Should -BeFalse
+    }
     It 'BringToFront makes a window of another process the foreground window' -Skip:([bool]$env:GITHUB_ACTIONS -or -not [Environment]::UserInteractive) {
         $r = Get-ChildJson (Invoke-ChildPs (@"
 `$ErrorActionPreference = 'Stop'
@@ -1337,17 +1347,29 @@ Add-Type -Namespace SiProbe -Name W -MemberDefinition '[DllImport("user32.dll")]
 # a cover window of this process is in front, so the stand-in is behind it
 `$cover = New-Object System.Windows.Forms.Form
 `$cover.StartPosition = 'Manual'; `$cover.Location = New-Object System.Drawing.Point(20, 20); `$cover.Size = New-Object System.Drawing.Size(500, 400)
-`$cover.Show(); `$cover.Activate(); [System.Windows.Forms.Application]::DoEvents()
+`$cover.Show(); `$cover.Activate()
+`$coverAcquired = `$false
+`$waitEnd = [DateTime]::UtcNow.AddMilliseconds(300)
+while ([DateTime]::UtcNow -lt `$waitEnd) {
+    [System.Windows.Forms.Application]::DoEvents()
+    if ([SiProbe.W]::GetForegroundWindow() -eq `$cover.Handle) { `$coverAcquired = `$true; break }
+    Start-Sleep -Milliseconds 20
+}
 `$target = [IntPtr][int64]$($script:SiHandle)
 `$before = [int64][SiProbe.W]::GetForegroundWindow()
-`$ok = [QraUi.Native]::BringToFront(`$target)
-[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200
-`$after = [int64][SiProbe.W]::GetForegroundWindow()
-`$bad = [QraUi.Native]::BringToFront([IntPtr]::Zero)
+`$ok = `$false; `$after = `$before
+if (`$coverAcquired) {
+    `$ok = [QraUi.Native]::BringToFront(`$target)
+    [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200
+    `$after = [int64][SiProbe.W]::GetForegroundWindow()
+}
 `$cover.Close()
-[ordered]@{ ok = `$ok; before = `$before; after = `$after; bad = `$bad; coverHandleDiffers = (`$before -ne $($script:SiHandle)) } | ConvertTo-Json -Compress
+[ordered]@{ coverAcquired = `$coverAcquired; ok = `$ok; before = `$before; after = `$after; coverHandleDiffers = (`$before -ne $($script:SiHandle)) } | ConvertTo-Json -Compress
 "@))
-        $r.bad | Should -BeFalse
+        if (-not $r.coverAcquired) {
+            Set-ItResult -Skipped -Because 'another desktop window held foreground lock; cross-process foreground transfer requires interactive focus'
+            return
+        }
         $r.coverHandleDiffers | Should -BeTrue
         [int64]$r.after | Should -Be $script:SiHandle
         $r.ok | Should -BeTrue

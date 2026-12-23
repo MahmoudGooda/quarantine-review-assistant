@@ -481,6 +481,9 @@ function Save-RrExport {
         [Parameter(Mandatory)][string]$Incoming
     )
     # Exports one message, checks the bytes in memory and writes them only when they are a password-protected ZIP.
+    if ([string]::IsNullOrWhiteSpace($Incoming) -or $Incoming.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Incoming -match '[\x00-\x1F"<>|*?]') {
+        return (New-RrResult 'Failed' '' 'Invalid Incoming folder path.' $null)
+    }
     $bytes = $null
     $disk = $null
     try {
@@ -1657,6 +1660,15 @@ function Set-RrScreenshotState($d, [string]$State = 'results') {
 # ================================================================= standalone mode (not dot-sourced)
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
+    foreach ($pair in @(@('RrScreenshot', '-Screenshot'), @('RrIncoming', '-Incoming'))) {
+        if ($PSBoundParameters.ContainsKey($pair[0])) {
+            $val = [string]$PSBoundParameters[$pair[0]]
+            if ([string]::IsNullOrWhiteSpace($val) -or $val.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $val -match '[\x00-\x1F"<>|*?]') {
+                [Console]::Error.WriteLine("Invalid $($pair[1]) path: '$val'. Pass a folder path, not a boolean.")
+                exit 1
+            }
+        }
+    }
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ } # GDI text like the launcher; too late if a control already exists

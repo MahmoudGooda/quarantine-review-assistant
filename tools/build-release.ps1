@@ -7,6 +7,9 @@ param(
     [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist')
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($OutDir) -or $OutDir.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $OutDir -match '[\x00-\x1F"<>|*?]') {
+    throw "Invalid -OutDir path: '$OutDir'. Pass a folder path, not a boolean."
+}
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 

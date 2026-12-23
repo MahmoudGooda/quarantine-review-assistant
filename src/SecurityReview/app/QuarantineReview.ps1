@@ -3,6 +3,11 @@
 # The analysis itself is done by inspect_eml.py (offline, in memory).
 param([switch]$AllowHost, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotResult, [string]$ScreenshotSize)
 
+if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSpace($Screenshot) -or $Screenshot.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Screenshot -match '[\x00-\x1F"<>|*?]' )) {
+    [Console]::Error.WriteLine("Invalid -Screenshot path: '$Screenshot'. Pass a folder path, not a boolean.")
+    exit 1
+}
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (crisp ClearType) like the kit's painted text, not the .NET Framework GDI+ default.

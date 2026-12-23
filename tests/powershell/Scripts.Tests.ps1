@@ -128,6 +128,37 @@ Describe 'Start-Here.cmd' {
     }
 }
 
+Describe 'Directory path parameters reject boolean values' {
+    BeforeAll {
+        $script:EngineExe = (Get-Process -Id $PID).Path
+    }
+    It '<Name> rejects -<Param> <Value> without creating a folder named True or False' -ForEach @(
+        @{ Name = 'Launcher.ps1'; Script = 'src\SecurityReview\app\Launcher.ps1'; Param = 'Screenshot'; Value = 'True'; Extra = @() }
+        @{ Name = 'Launcher.ps1'; Script = 'src\SecurityReview\app\Launcher.ps1'; Param = 'Screenshot'; Value = 'False'; Extra = @() }
+        @{ Name = 'QuarantineReview.ps1'; Script = 'src\SecurityReview\app\QuarantineReview.ps1'; Param = 'Screenshot'; Value = 'True'; Extra = @() }
+        @{ Name = 'QuarantineReview.ps1'; Script = 'src\SecurityReview\app\QuarantineReview.ps1'; Param = 'Screenshot'; Value = 'False'; Extra = @() }
+        @{ Name = 'ReleaseRequests.ps1'; Script = 'src\SecurityReview\app\ReleaseRequests.ps1'; Param = 'Screenshot'; Value = 'True'; Extra = @() }
+        @{ Name = 'ReleaseRequests.ps1'; Script = 'src\SecurityReview\app\ReleaseRequests.ps1'; Param = 'Screenshot'; Value = 'False'; Extra = @() }
+        @{ Name = 'ReleaseRequests.ps1'; Script = 'src\SecurityReview\app\ReleaseRequests.ps1'; Param = 'Incoming'; Value = 'True'; Extra = @('-Screenshot', 'shot') }
+        @{ Name = 'build-release.ps1'; Script = 'tools\build-release.ps1'; Param = 'OutDir'; Value = 'True'; Extra = @() }
+        @{ Name = 'build-release.ps1'; Script = 'tools\build-release.ps1'; Param = 'OutDir'; Value = 'False'; Extra = @() }
+    ) {
+        $cwd = Join-Path $TestDrive ('pg-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $cwd | Out-Null
+        $target = Join-Path $script:Repo $Script
+        Push-Location -LiteralPath $cwd
+        try {
+            $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $target, "-$Param", $Value) + $Extra
+            $out = & $script:EngineExe @argList 2>&1
+            $code = $LASTEXITCODE
+        } finally { Pop-Location }
+        $code | Should -Not -Be 0 -Because "expected $Name -$Param $Value to fail, output: $($out | Out-String)"
+        Test-Path -LiteralPath (Join-Path $cwd 'True') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $cwd 'False') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $cwd 'shot') | Should -BeFalse
+    }
+}
+
 Describe 'Runtime files: no dynamic P/Invoke or assembly emission' {
     # Reflection.Emit P/Invoke is the PSReflect/PowerSploit pattern: AMSI, Defender and EDR products flag it, which a security tool must never trigger. Use Add-Type.
     It '<Name> contains none of DefinePInvokeMethod, DefineDynamicAssembly, AssemblyBuilder, TypeBuilder, Reflection.Emit' -ForEach (Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src') -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.py' } | ForEach-Object { @{ Name = $_.Name; Path = $_.FullName } }) {

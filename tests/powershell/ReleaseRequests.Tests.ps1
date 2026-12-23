@@ -728,6 +728,24 @@ Describe 'ReleaseRequests: Save-RrExport' {
         (Save-RrExport -Identity $script:Id -Received $script:Rec -Password (New-SecurePw 'x') -Incoming $missing).Status | Should -Be 'Saved'
         Test-Path -LiteralPath $missing | Should -BeTrue
     }
+    It 'rejects boolean-like Incoming folder path <Bad> without calling Exchange or creating a folder' -ForEach @(
+        @{ Bad = 'True' }
+        @{ Bad = 'False' }
+        @{ Bad = '$true' }
+        @{ Bad = '  ' }
+    ) {
+        $cwd = Join-Path $TestDrive ('rr-bad-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $cwd | Out-Null
+        Mock Export-QuarantineMessage { throw 'must not call Export-QuarantineMessage' }
+        Push-Location -LiteralPath $cwd
+        try {
+            $res = Save-RrExport -Identity $script:Id -Received $script:Rec -Password (New-SecurePw 'x') -Incoming $Bad
+        } finally { Pop-Location }
+        $res.Status | Should -Be 'Failed'
+        $res.Message | Should -Match 'Invalid Incoming folder path'
+        Test-Path -LiteralPath (Join-Path $cwd 'True') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $cwd 'False') | Should -BeFalse
+    }
 }
 
 Describe 'ReleaseRequests: password handling' {
