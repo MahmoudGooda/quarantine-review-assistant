@@ -31,7 +31,7 @@ its tests run everywhere; the GUI and the Pester tests need Windows.
 .\.venv\Scripts\python -m pytest tests -q                       # builds tests/.samples and runs the analyzer through its CLI
 $env:Path = (Resolve-Path .venv\Scripts).Path + ';' + $env:Path # Pester uses python to generate screenshot fixtures
 Import-Module Pester -RequiredVersion 5.7.1
-Invoke-Pester -Path tests\powershell -Output Detailed
+Invoke-Pester -Path tests\powershell -Output Detailed        # run it in PowerShell 7 and again in Windows PowerShell 5.1
 foreach ($dir in 'src', 'tools', 'tests') {
     Invoke-ScriptAnalyzer -Path $dir -Recurse -Severity Error, Warning
 }

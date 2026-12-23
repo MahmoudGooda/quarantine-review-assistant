@@ -5,6 +5,19 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+### Fixed
+- Review window: after a wrong or missing download password, typing a new one and pressing Continue or Enter now moves to Analyze again.
+- PowerShell 7: the UI kit now builds, so both windows look as they do on Windows PowerShell 5.1 instead of falling back to plain controls.
+
+### Changed
+- Only the topmost Authentication-Results header counts. A lower copy no longer fills a missing value, and ARC-Authentication-Results is not read as a result. Text inside comments or quoted strings is not a result.
+- One invalid org_domains entry now makes sender ownership unknown in the Sandbox too, as it already did for block targets on the host. A From header that is not exactly one mailbox is also unknown.
+- Copy block list applies the Tenant Allow/Block List entry syntax: URLs are listed without protocol or fragment; values with ports, credentials, quotes, spaces, wildcard characters, non-ASCII text or more than 250 characters, and anything that is not a SHA256 hash, are left out and listed with the reason.
+
+### Internal
+- Header rules moved to app/header_analysis.py, with the matching host module app/HeaderAnalysis.ps1 (not used by a window yet). Both are tested on tests/vectors/headers.
+- Pester runs its window tests on the engine under test, so PowerShell 7 and 5.1 are both covered.
+
 ## [2.3.5] - 2026-11-30
 
 ### Fixed
