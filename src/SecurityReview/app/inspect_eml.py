@@ -1483,6 +1483,25 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         rep.add('low', 'DKIM_FAIL', 'DKIM signature failed', '', where)
     if not auth_values and ' > ' not in where:
         rep.add('info', 'NO_AUTH', 'No Authentication-Results header', 'Cannot confirm SPF/DKIM/DMARC from this copy.', where)
+    all_auth_results = h_all('Authentication-Results')
+    answered = bool(auth.get('spf') or auth.get('dkim') or auth.get('dmarc') or auth.get('compauth'))
+    if answered and not auth.get('compauth'):
+        top_clause = header_analysis.strip_noise(all_auth_results[0]).split(';')[0].strip() if all_auth_results else ''
+        top_source = header_analysis.visible(top_clause.split()[0]) if top_clause and '=' not in top_clause else 'another server'
+        rep.add('low', 'AUTH_NOT_MICROSOFT', 'Topmost authentication results were not written by Microsoft 365',
+                f'Results were written by {top_source}, not Microsoft 365.', where)
+    else:
+        gw_in_front, gw_source = header_analysis.detect_gateway(
+            all_auth_results,
+            h_all('Authentication-Results-Original'),
+            bool(h_all('X-MS-Exchange-ExternalOriginalInternetSender')),
+            auth.get('compauth', ''),
+            auth.get('reason', ''),
+        )
+        if gw_in_front:
+            via = f' ({gw_source})' if gw_source else ''
+            rep.add('low', 'GATEWAY_IN_FRONT', 'Another gateway handled this message before Microsoft 365',
+                    f'Another gateway{via} handled this message first. Lower authentication headers are not used as evidence.', where)
     # --- identity mismatches -------------------------------------------------
     if reply_dom and from_dom and registrable(reply_dom) != registrable(from_dom):
         rep.add('medium', 'REPLYTO_MISMATCH', 'Reply-To goes to a different domain', f'From {from_dom} but replies go to {reply_dom}.', where)

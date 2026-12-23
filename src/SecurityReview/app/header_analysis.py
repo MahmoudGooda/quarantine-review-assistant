@@ -30,6 +30,80 @@ MS_PHISH = {'HPHSH', 'HPHISH', 'PHSH', 'SPOOF', 'DIMP', 'UIMP', 'GIMP', 'BIMP', 
 MS_SPAM = {'SPM', 'HSPM', 'OSPM'}
 _FOLD = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
 PROBLEM_FLAGS = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'MS_MALWARE', 'MS_PHISH', 'DISPLAY_SPOOF'}
+COMPAUTH_REASON_TEXT = {
+    '000': 'fail: explicit authentication failed (000)',
+    '001': 'fail: implicit authentication failed (001)',
+    '002': 'fail: spoofed sender prohibited by organization policy (002)',
+    '010': 'fail: DMARC failed for an accepted domain in your organization (010)',
+    '100': 'pass: SPF or DKIM passed with aligned domains (100)',
+    '101': 'pass: DKIM signed by the From domain (101)',
+    '102': 'pass: MAIL FROM and From aligned and SPF passed (102)',
+    '103': 'pass: From domain aligns with source IP PTR record (103)',
+    '104': 'pass: source IP PTR record aligns with From domain (104)',
+    '108': 'pass: DKIM broken by legitimate earlier hops (108)',
+    '109': 'pass: no DMARC record, but message would pass (109)',
+    '111': 'pass: DMARC error, but SPF or DKIM aligns with From domain (111)',
+    '112': 'pass: DMARC DNS lookup timed out (112)',
+    '115': 'pass: sent from a Microsoft 365 organization owning the From domain (115)',
+    '116': 'pass: From domain MX aligns with connecting IP PTR record (116)',
+    '130': 'pass: trusted ARC sealer overrode DMARC failure (130)',
+    '201': 'softpass: From domain PTR aligns with connecting IP PTR subnet (201)',
+    '202': 'softpass: From domain aligns with connecting IP PTR domain (202)',
+    '501': 'none: valid NDR with prior sender-recipient contact (501)',
+    '502': 'none: valid NDR for a message sent from your organization (502)',
+    '601': 'fail: intra-org spoofing of an accepted domain (601)',
+    '701': 'pass: organization has history of legitimate mail from this infrastructure (701)',
+    '702': 'pass: organization has history of legitimate mail from this infrastructure (702)',
+    '703': 'pass: organization has history of legitimate mail from this infrastructure (703)',
+    '704': 'pass: organization has history of legitimate mail from this infrastructure (704)',
+    '905': 'none: DMARC not enforced due to complex routing (905)',
+}
+COMPAUTH_FAMILY_TEXT = {
+    '1': 'pass: passed explicit or implicit authentication',
+    '2': 'softpass: soft-passed implicit authentication',
+    '3': 'none: not checked for composite authentication',
+    '4': 'none: bypassed composite authentication',
+    '6': 'fail: implicit authentication failed',
+    '7': 'pass: passed implicit authentication',
+    '9': 'none: bypassed composite authentication',
+}
+
+
+def compauth_reason_text(code: str) -> str:
+    """Plain-language compauth reason from Microsoft Learn with the code in brackets."""
+    clean = (code or '').strip()
+    if not clean:
+        return ''
+    if clean in COMPAUTH_REASON_TEXT:
+        return COMPAUTH_REASON_TEXT[clean]
+    if len(clean) == 3 and clean.isdigit() and clean[0] in COMPAUTH_FAMILY_TEXT:
+        return f'{COMPAUTH_FAMILY_TEXT[clean[0]]} ({clean})'
+    return f'not documented ({clean})'
+
+
+def detect_gateway(results: list, original_results: list, skip_listed: bool, compauth: str, reason: str) -> tuple[bool, str]:
+    """Detect a gateway in front of Microsoft 365 without reading lower headers as auth evidence."""
+    gateway_source = ''
+    has_lower_gateway = False
+    for raw in original_results:
+        clean = strip_noise(raw)
+        first = clean.split(';')[0].strip()
+        if not first:
+            continue
+        has_lower_gateway = True
+        if '=' not in first and not gateway_source:
+            gateway_source = first.split()[0]
+            break
+    if not has_lower_gateway:
+        for raw in results[1:]:
+            clean = strip_noise(raw)
+            first = clean.split(';')[0].strip()
+            if first and '=' not in first and not re.search(r'(?i)(?<![^\s;])compauth\s*=', clean):
+                has_lower_gateway = True
+                gateway_source = first.split()[0]
+                break
+    in_front = bool(compauth) and not skip_listed and (reason == '905' or has_lower_gateway)
+    return in_front, visible(gateway_source)
 
 
 # ---------------------------------------------------------------- domains
@@ -395,6 +469,10 @@ def analyze_header(text: str, org_domains) -> dict:
     received = values.get('received', [])
     if len(received) > MAX_HOPS:
         cut = True
+    original_results = values.get('authentication-results-original', [])
+    skip_listed = bool(values.get('x-ms-exchange-externaloriginalinternetsender'))
+    reason = auth.get('reason', '')
+    gateway_in_front, gateway_source = detect_gateway(results, original_results, skip_listed, compauth, reason)
     answered = bool(spf or dkim or dmarc or compauth)
     checks = (
         ('DMARC_FAIL', dmarc == 'fail'),
@@ -412,6 +490,7 @@ def analyze_header(text: str, org_domains) -> dict:
         ('FIRST_CONTACT', '9.25' in safety),
         ('NO_AUTH', not answered),
         ('AUTH_NOT_MICROSOFT', answered and not compauth),
+        ('GATEWAY_IN_FRONT', gateway_in_front),
         ('FROM_AMBIGUOUS', len(senders) != 1 or len(boxes) != 1 or broken or not address),
         ('HEADER_CUT', cut),
         ('HEADER_UNREADABLE', unreadable),
@@ -427,8 +506,9 @@ def analyze_header(text: str, org_domains) -> dict:
         'returnPathDomain': visible(first_domain('return-path')),
         'senderDomain': visible(first_domain('sender')),
         'auth': {'spf': spf, 'dkim': dkim, 'dmarc': dmarc, 'dmarcAction': auth.get('dmarc_action', ''), 'compauth': compauth,
-                 'reason': auth.get('reason', ''), 'arc': auth.get('arc', ''), 'source': visible(source),
-                 'microsoft': bool(compauth), 'otherCopies': max(0, len(results) - 1)},
+                 'reason': reason, 'reasonText': compauth_reason_text(reason), 'arc': auth.get('arc', ''), 'source': visible(source),
+                 'microsoft': bool(compauth), 'gatewaySource': gateway_source, 'skipListed': skip_listed,
+                 'otherCopies': max(0, len(results) - 1)},
         'filtering': {key: visible(item) for key, item in filtering.items()},
         'hops': hops, 'hopCount': len(hops),
         'flags': flags,

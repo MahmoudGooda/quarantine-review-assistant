@@ -47,3 +47,31 @@ def test_vector(path):
     vector = json.loads(path.read_text(encoding='utf-8'))
     result = load_module().analyze_header(header_text(vector), vector['orgDomains'])
     assert_subset(vector['expected'], result, path.stem)
+
+
+@pytest.mark.parametrize('code,expected', [
+    ('', ''),
+    ('000', 'fail: explicit authentication failed (000)'),
+    ('001', 'fail: implicit authentication failed (001)'),
+    ('002', 'fail: spoofed sender prohibited by organization policy (002)'),
+    ('010', 'fail: DMARC failed for an accepted domain in your organization (010)'),
+    ('100', 'pass: SPF or DKIM passed with aligned domains (100)'),
+    ('130', 'pass: trusted ARC sealer overrode DMARC failure (130)'),
+    ('199', 'pass: passed explicit or implicit authentication (199)'),
+    ('201', 'softpass: From domain PTR aligns with connecting IP PTR subnet (201)'),
+    ('299', 'softpass: soft-passed implicit authentication (299)'),
+    ('301', 'none: not checked for composite authentication (301)'),
+    ('401', 'none: bypassed composite authentication (401)'),
+    ('501', 'none: valid NDR with prior sender-recipient contact (501)'),
+    ('601', 'fail: intra-org spoofing of an accepted domain (601)'),
+    ('699', 'fail: implicit authentication failed (699)'),
+    ('701', 'pass: organization has history of legitimate mail from this infrastructure (701)'),
+    ('799', 'pass: passed implicit authentication (799)'),
+    ('905', 'none: DMARC not enforced due to complex routing (905)'),
+    ('999', 'none: bypassed composite authentication (999)'),
+    ('099', 'not documented (099)'),
+    ('599', 'not documented (599)'),
+    ('888', 'not documented (888)'),
+])
+def test_compauth_reason_text(code, expected):
+    assert load_module().compauth_reason_text(code) == expected

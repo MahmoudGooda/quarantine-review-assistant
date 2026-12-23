@@ -55,6 +55,32 @@ Describe 'Header analysis: shared vectors' {
         $result = Get-QraHeaderAnalysis -Header (Get-VectorText $v) -OrgDomains @(Get-VectorDomain $v)
         Assert-Subset $v.expected $result $Name
     }
+    It 'maps compauth reason code <code>' -ForEach @(
+        @{ code = '';    expected = '' }
+        @{ code = '000'; expected = 'fail: explicit authentication failed (000)' }
+        @{ code = '001'; expected = 'fail: implicit authentication failed (001)' }
+        @{ code = '002'; expected = 'fail: spoofed sender prohibited by organization policy (002)' }
+        @{ code = '010'; expected = 'fail: DMARC failed for an accepted domain in your organization (010)' }
+        @{ code = '100'; expected = 'pass: SPF or DKIM passed with aligned domains (100)' }
+        @{ code = '130'; expected = 'pass: trusted ARC sealer overrode DMARC failure (130)' }
+        @{ code = '199'; expected = 'pass: passed explicit or implicit authentication (199)' }
+        @{ code = '201'; expected = 'softpass: From domain PTR aligns with connecting IP PTR subnet (201)' }
+        @{ code = '299'; expected = 'softpass: soft-passed implicit authentication (299)' }
+        @{ code = '301'; expected = 'none: not checked for composite authentication (301)' }
+        @{ code = '401'; expected = 'none: bypassed composite authentication (401)' }
+        @{ code = '501'; expected = 'none: valid NDR with prior sender-recipient contact (501)' }
+        @{ code = '601'; expected = 'fail: intra-org spoofing of an accepted domain (601)' }
+        @{ code = '699'; expected = 'fail: implicit authentication failed (699)' }
+        @{ code = '701'; expected = 'pass: organization has history of legitimate mail from this infrastructure (701)' }
+        @{ code = '799'; expected = 'pass: passed implicit authentication (799)' }
+        @{ code = '905'; expected = 'none: DMARC not enforced due to complex routing (905)' }
+        @{ code = '999'; expected = 'none: bypassed composite authentication (999)' }
+        @{ code = '099'; expected = 'not documented (099)' }
+        @{ code = '599'; expected = 'not documented (599)' }
+        @{ code = '888'; expected = 'not documented (888)' }
+    ) {
+        Get-QraHaCompauthReason $code | Should -BeExactly $expected
+    }
 }
 
 Describe 'Header analysis: boundary' {

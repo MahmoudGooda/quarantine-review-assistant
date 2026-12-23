@@ -74,3 +74,53 @@ def test_a_single_exact_configured_domain_stays_internal(tmp_path):
     result = review(tmp_path, [('Authentication-Results', FAILED_TOP),
                                ('From', '=?utf-8?Q?B=C3=B6ss?=\r\n <boss@OFFICE.example>')])
     assert message(result)['ownership'] == 'internal'
+
+
+def test_gateway_in_front_flags_without_using_lower_results(tmp_path):
+    ms_top = ('spf=softfail (sender IP is 198.51.100.20) smtp.mailfrom=vendor.example; '
+              'dmarc=none action=none header.from=vendor.example; compauth=none reason=905')
+    gw_low = ('gateway.example.net; spf=pass smtp.mailfrom=vendor.example; '
+              'dkim=pass header.d=vendor.example; dmarc=pass header.from=vendor.example')
+    result = review(tmp_path, [('Authentication-Results', ms_top), ('Authentication-Results', gw_low),
+                               ('From', 'billing@vendor.example')])
+    assert message(result)['auth']['spf'] == 'softfail'
+    assert 'dkim' not in message(result)['auth']
+    assert 'GATEWAY_IN_FRONT' in codes(result)
+    assert 'AUTH_NOT_MICROSOFT' not in codes(result)
+
+
+def test_gateway_in_front_renamed_original_header_flags(tmp_path):
+    ms_top = ('spf=fail (sender IP is 198.51.100.20) smtp.mailfrom=vendor.example; '
+              'dmarc=none action=none header.from=vendor.example; compauth=fail reason=001')
+    gw_orig = 'gateway.example.net; spf=pass; dkim=pass header.d=vendor.example; dmarc=pass'
+    result = review(tmp_path, [('Authentication-Results', ms_top), ('Authentication-Results-Original', gw_orig),
+                               ('From', 'billing@vendor.example')])
+    assert message(result)['auth']['spf'] == 'fail'
+    assert 'GATEWAY_IN_FRONT' in codes(result)
+
+
+def test_gateway_enhanced_filtering_suppresses_gateway_flag(tmp_path):
+    ms_top = ('spf=pass (sender IP is 203.0.113.10) smtp.mailfrom=vendor.example; '
+              'dkim=pass header.d=vendor.example; dmarc=pass action=none header.from=vendor.example; compauth=pass reason=100')
+    gw_orig = 'gateway.example.net; spf=pass; dkim=pass header.d=vendor.example; dmarc=pass'
+    result = review(tmp_path, [('Authentication-Results', ms_top),
+                               ('X-MS-Exchange-ExternalOriginalInternetSender', '203.0.113.10'),
+                               ('Authentication-Results-Original', gw_orig),
+                               ('From', 'billing@vendor.example')])
+    assert 'GATEWAY_IN_FRONT' not in codes(result)
+    assert 'AUTH_NOT_MICROSOFT' not in codes(result)
+
+
+def test_gateway_on_top_emits_auth_not_microsoft(tmp_path):
+    gw_top = 'gateway.example.net; spf=pass; dkim=pass header.d=vendor.example; dmarc=pass'
+    result = review(tmp_path, [('Authentication-Results', gw_top), ('Authentication-Results', FAILED_TOP),
+                               ('From', 'billing@vendor.example')])
+    assert 'AUTH_NOT_MICROSOFT' in codes(result)
+    assert 'GATEWAY_IN_FRONT' not in codes(result)
+
+
+def test_forged_lower_microsoft_header_does_not_flag_gateway(tmp_path):
+    result = review(tmp_path, [('Authentication-Results', FAILED_TOP), ('Authentication-Results', LOWER_PASS),
+                               ('From', 'billing@vendor.invalid')])
+    assert 'GATEWAY_IN_FRONT' not in codes(result)
+    assert 'AUTH_NOT_MICROSOFT' not in codes(result)

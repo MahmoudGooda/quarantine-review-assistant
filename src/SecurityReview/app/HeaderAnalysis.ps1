@@ -21,6 +21,78 @@ $script:HaMalware = @('MALW', 'AMP', 'SAP')
 $script:HaPhish = @('HPHSH', 'HPHISH', 'PHSH', 'SPOOF', 'DIMP', 'UIMP', 'GIMP', 'BIMP', 'INTOS')
 $script:HaSpam = @('SPM', 'HSPM', 'OSPM')
 $script:HaProblemFlags = @('DMARC_FAIL', 'COMPAUTH_FAIL', 'MS_MALWARE', 'MS_PHISH', 'DISPLAY_SPOOF')
+$script:HaCompauthReasons = @{
+    '000' = 'fail: explicit authentication failed (000)'
+    '001' = 'fail: implicit authentication failed (001)'
+    '002' = 'fail: spoofed sender prohibited by organization policy (002)'
+    '010' = 'fail: DMARC failed for an accepted domain in your organization (010)'
+    '100' = 'pass: SPF or DKIM passed with aligned domains (100)'
+    '101' = 'pass: DKIM signed by the From domain (101)'
+    '102' = 'pass: MAIL FROM and From aligned and SPF passed (102)'
+    '103' = 'pass: From domain aligns with source IP PTR record (103)'
+    '104' = 'pass: source IP PTR record aligns with From domain (104)'
+    '108' = 'pass: DKIM broken by legitimate earlier hops (108)'
+    '109' = 'pass: no DMARC record, but message would pass (109)'
+    '111' = 'pass: DMARC error, but SPF or DKIM aligns with From domain (111)'
+    '112' = 'pass: DMARC DNS lookup timed out (112)'
+    '115' = 'pass: sent from a Microsoft 365 organization owning the From domain (115)'
+    '116' = 'pass: From domain MX aligns with connecting IP PTR record (116)'
+    '130' = 'pass: trusted ARC sealer overrode DMARC failure (130)'
+    '201' = 'softpass: From domain PTR aligns with connecting IP PTR subnet (201)'
+    '202' = 'softpass: From domain aligns with connecting IP PTR domain (202)'
+    '501' = 'none: valid NDR with prior sender-recipient contact (501)'
+    '502' = 'none: valid NDR for a message sent from your organization (502)'
+    '601' = 'fail: intra-org spoofing of an accepted domain (601)'
+    '701' = 'pass: organization has history of legitimate mail from this infrastructure (701)'
+    '702' = 'pass: organization has history of legitimate mail from this infrastructure (702)'
+    '703' = 'pass: organization has history of legitimate mail from this infrastructure (703)'
+    '704' = 'pass: organization has history of legitimate mail from this infrastructure (704)'
+    '905' = 'none: DMARC not enforced due to complex routing (905)'
+}
+$script:HaCompauthFamilies = @{
+    '1' = 'pass: passed explicit or implicit authentication'
+    '2' = 'softpass: soft-passed implicit authentication'
+    '3' = 'none: not checked for composite authentication'
+    '4' = 'none: bypassed composite authentication'
+    '6' = 'fail: implicit authentication failed'
+    '7' = 'pass: passed implicit authentication'
+    '9' = 'none: bypassed composite authentication'
+}
+
+function Get-QraHaCompauthReason([string]$Code) {
+    # Plain-language compauth reason from Microsoft Learn with the code in brackets.
+    $clean = ([string]$Code).Trim()
+    if (-not $clean) { return '' }
+    if ($script:HaCompauthReasons.ContainsKey($clean)) { return $script:HaCompauthReasons[$clean] }
+    if ($clean -match '^[0-9]{3}\z' -and $script:HaCompauthFamilies.ContainsKey($clean.Substring(0, 1))) {
+        return "$($script:HaCompauthFamilies[$clean.Substring(0, 1)]) ($clean)"
+    }
+    "not documented ($clean)"
+}
+
+function Get-QraHaGateway {
+    # Detect a gateway in front of Microsoft 365 without reading lower headers as auth evidence.
+    param([string[]]$Results, [string[]]$OriginalResults, [bool]$SkipListed, [string]$Compauth, [string]$Reason)
+    $source = ''; $hasLower = $false
+    foreach ($raw in @($OriginalResults | Where-Object { $_ })) {
+        $clean = ConvertTo-QraHaPlainText ([string]$raw)
+        $first = $clean.Split(';')[0].Trim()
+        if (-not $first) { continue }
+        $hasLower = $true
+        if (-not $first.Contains('=')) { $source = ($first -split '\s+')[0]; break }
+    }
+    if (-not $hasLower -and @($Results).Count -gt 1) {
+        for ($i = 1; $i -lt @($Results).Count; $i++) {
+            $clean = ConvertTo-QraHaPlainText ([string]$Results[$i])
+            $first = $clean.Split(';')[0].Trim()
+            if ($first -and -not $first.Contains('=') -and $clean -notmatch '(?i)(?<![^\s;])compauth\s*=') {
+                $hasLower = $true; $source = ($first -split '\s+')[0]; break
+            }
+        }
+    }
+    $inFront = [bool]$Compauth -and -not $SkipListed -and ((Test-QraHaSame $Reason '905') -or $hasLower)
+    [pscustomobject]@{ InFront = $inFront; Source = (ConvertTo-QraHaVisible $source) }
+}
 
 # ---------------------------------------------------------------- exact comparisons
 # -eq and -contains compare by culture: PowerShell 7 then ignores zero-width and soft-hyphen characters, so a look-alike would
@@ -342,6 +414,9 @@ function Get-QraHeaderAnalysis {
 
     $received = @(& $all 'received')
     $cut = [bool]($split.Cut -or $received.Count -gt $script:HaMaxHops)
+    $originalResults = @(& $all 'authentication-results-original')
+    $skipListed = [bool](@(& $all 'x-ms-exchange-externaloriginalinternetsender').Count)
+    $gateway = Get-QraHaGateway -Results $results -OriginalResults $originalResults -SkipListed $skipListed -Compauth $auth.compauth -Reason $auth.reason
     $answered = [bool]($auth.spf -or $auth.dkim -or $auth.dmarc -or $auth.compauth)
     $checks = [ordered]@{
         DMARC_FAIL         = $auth.dmarc -ceq 'fail'
@@ -359,6 +434,7 @@ function Get-QraHeaderAnalysis {
         FIRST_CONTACT      = Test-QraHaListed $safety '9.25'
         NO_AUTH            = -not $answered
         AUTH_NOT_MICROSOFT = $answered -and -not $auth.compauth
+        GATEWAY_IN_FRONT   = $gateway.InFront
         FROM_AMBIGUOUS     = $senders.Count -ne 1 -or $parsed.Boxes.Count -ne 1 -or $parsed.Broken -or -not $address
         HEADER_CUT         = $cut
         HEADER_UNREADABLE  = $split.Unreadable
@@ -381,7 +457,8 @@ function Get-QraHeaderAnalysis {
         returnPathDomain = ConvertTo-QraHaVisible (& $firstDomain 'return-path')
         senderDomain     = ConvertTo-QraHaVisible (& $firstDomain 'sender')
         auth             = [pscustomobject]@{ spf = $auth.spf; dkim = $auth.dkim; dmarc = $auth.dmarc; dmarcAction = $auth.dmarcAction; compauth = $auth.compauth
-            reason = $auth.reason; arc = $auth.arc; source = (ConvertTo-QraHaVisible $auth.source); microsoft = [bool]$auth.compauth; otherCopies = [Math]::Max(0, $results.Count - 1) }
+            reason = $auth.reason; reasonText = (Get-QraHaCompauthReason $auth.reason); arc = $auth.arc; source = (ConvertTo-QraHaVisible $auth.source)
+            microsoft = [bool]$auth.compauth; gatewaySource = $gateway.Source; skipListed = $skipListed; otherCopies = [Math]::Max(0, $results.Count - 1) }
         filtering        = [pscustomobject]$shown
         hops             = $hops
         hopCount         = $hops.Count
