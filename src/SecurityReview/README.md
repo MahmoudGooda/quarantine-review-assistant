@@ -205,6 +205,8 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\QuarantineReview.ps1` | Review GUI (Sandbox) |
 | `app\inspect_eml.py` | Offline analyzer (standard library only) |
 | `app\attachment_explain.py` | Static attachment evidence and explanation formatting (standard library only) |
+| `app\header_analysis.py` | Header, authentication and sender ownership rules (standard library only) |
+| `app\HeaderAnalysis.ps1` | The same header rules for the host (not used by a window yet) |
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |
 | `Reports\`, `Profiles\`, `Tools\Python\` | Created by the launcher |

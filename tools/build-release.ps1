@@ -17,7 +17,7 @@ $src = Join-Path $repo 'src\SecurityReview'
 $runtimeFiles = @(
     'Start-Here.cmd', 'Start-Review.cmd', 'README.md',
     'app\Launcher.ps1', 'app\QuarantineReview.ps1', 'app\Enable-Sandbox.ps1', 'app\QraUi.ps1', 'app\ReleaseRequests.ps1',
-    'app\inspect_eml.py', 'app\attachment_explain.py', 'app\assets\splash.jpg',
+    'app\inspect_eml.py', 'app\attachment_explain.py', 'app\header_analysis.py', 'app\HeaderAnalysis.ps1', 'app\assets\splash.jpg',
     'Incoming\PLACE_ZIP_HERE.txt'
 )
 $releaseFiles = [ordered]@{}
