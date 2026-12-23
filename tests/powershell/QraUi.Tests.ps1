@@ -960,6 +960,79 @@ $w = $script:QraDpiForms[$f].Watcher
         $r.bounds | Should -Be '30,40,500,375'
         $r.panel | Should -Be '125x50'
     }
+    It 'a WM_DPICHANGED round trip (96 -> 120 -> 144 -> 96) scales every control type and pixel font once per step' {
+        $r = Get-LastJson (Invoke-ChildPs ($script:DpiHead + @'
+Set-QraEmulatedDpi 96
+$f = New-Object System.Windows.Forms.Form
+$f.SuspendLayout(); Initialize-QraForm $f; $f.Size = New-Object System.Drawing.Size(500, 400); $f.Font = New-Font 10
+$p = New-Object System.Windows.Forms.Panel; $p.SetBounds(10, 10, 100, 40)
+$lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.SetBounds(10, 60, 200, 80); [void]$lv.Columns.Add('a', 80)
+$cb = New-Object System.Windows.Forms.ComboBox; $cb.DropDownStyle = 'DropDownList'; [void]$cb.Items.Add('one'); $cb.SelectedIndex = 0; $cb.SetBounds(10, 150, 140, 24)
+$chk = New-Object System.Windows.Forms.CheckBox; $chk.Text = 'Std'; $chk.SetBounds(10, 190, 100, 24)
+$qchk = New-QraCheckBox 'Qra'; $qchk.SetBounds(120, 190, 100, 24)
+$btn = New-QraButton 'OK' 'Primary'; $btn.SetBounds(10, 230, 80, 28)
+$tb = New-Object System.Windows.Forms.TextBox; $tb.Text = 'hello'; $tb.SetBounds(10, 270, 140, 24)
+$f.Controls.AddRange(@($p, $lv, $cb, $chk, $qchk, $btn, $tb))
+$f.ResumeLayout($false)
+foreach ($c in @($f, $p, $lv, $cb, $chk, $qchk, $btn, $tb)) { $null = $c.Handle }
+$null = Register-QraDpiWindow $f
+$w = $script:QraDpiForms[$f].Watcher
+function Snapshot-Step {
+    [ordered]@{
+        stored = (Get-QraFormDpi $f)
+        panel = "$($p.Width)x$($p.Height)"
+        lvCol = $lv.Columns[0].Width
+        cbHeight = $cb.Height
+        cbItemHeight = $cb.ItemHeight
+        tbHeight = $tb.Height
+        tbPrefHeight = $tb.PreferredHeight
+        qchkBox = $qchk.BoxSize
+        btn = "$($btn.Width)x$($btn.Height)"
+        btnRadius = $btn.Radius
+        font = [Math]::Round($f.Font.Size, 2)
+        dpi = [ordered]@{
+            form = $f.DeviceDpi; panel = $p.DeviceDpi; listView = $lv.DeviceDpi; comboBox = $cb.DeviceDpi
+            checkBox = $chk.DeviceDpi; qraCheckBox = $qchk.DeviceDpi; button = $btn.DeviceDpi; textBox = $tb.DeviceDpi
+        }
+    }
+}
+$steps = @(Snapshot-Step)
+foreach ($next in @(
+    @{ Dpi = 120; R = 625; B = 500 },
+    @{ Dpi = 144; R = 750; B = 600 },
+    @{ Dpi = 96;  R = 500; B = 400 }
+)) {
+    [QraUi.Native]::SendDpiChanged($f.Handle, $next.Dpi, 30, 40, (30 + $next.R), (40 + $next.B))
+    $steps += Snapshot-Step
+}
+[ordered]@{ err = $script:QraDpiLastError; count = $w.Count; steps = $steps } | ConvertTo-Json -Compress -Depth 5
+$f.Dispose()
+'@))
+        $r.err | Should -BeNullOrEmpty
+        $r.count | Should -Be 3
+        $expected = @(
+            @{ Dpi = 96;  Panel = '100x40'; Btn = '80x28';   LvCol = 80;  Box = 16; Font = 13.33 }
+            @{ Dpi = 120; Panel = '125x50'; Btn = '100x35';  LvCol = 100; Box = 20; Font = 16.67 }
+            @{ Dpi = 144; Panel = '150x60'; Btn = '120x42';  LvCol = 120; Box = 24; Font = 20 }
+            @{ Dpi = 96;  Panel = '100x40'; Btn = '80x28';   LvCol = 80;  Box = 16; Font = 13.33 }
+        )
+        for ($i = 0; $i -lt 4; $i++) {
+            $s = $r.steps[$i]; $e = $expected[$i]
+            $s.stored | Should -Be $e.Dpi -Because "step $i stored DPI"
+            $s.panel | Should -Be $e.Panel -Because "step $i panel size"
+            $s.btn | Should -Be $e.Btn -Because "step $i button size"
+            $s.lvCol | Should -Be $e.LvCol -Because "step $i ListView column width"
+            $s.qchkBox | Should -Be $e.Box -Because "step $i QraUi.CheckBox BoxSize"
+            $s.font | Should -Be $e.Font -Because "step $i pixel font size"
+            foreach ($prop in $s.dpi.PSObject.Properties) {
+                $prop.Value | Should -BeGreaterOrEqual 96 -Because "step $i $($prop.Name).DeviceDpi"
+            }
+        }
+        $r.steps[0].btnRadius | Should -Be 6
+        $r.steps[1].btnRadius | Should -Be 8
+        $r.steps[2].btnRadius | Should -Be 10
+        [Math]::Abs($r.steps[3].btnRadius - 6) | Should -BeLessOrEqual 1
+    }
 }
 
 Describe 'QraUi kit: Hide-QraConsole under a minimized start (Start-Here.cmd uses start /min)' {

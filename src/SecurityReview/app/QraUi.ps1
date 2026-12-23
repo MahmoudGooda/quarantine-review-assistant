@@ -1586,7 +1586,7 @@ namespace QraUi
         public Rectangle Bounds { get { return bounds; } }
     }
 
-    // Listens to WM_DPICHANGED of one form (the form does nothing with it by itself): LOWORD(wParam) is the new DPI, lParam the rectangle Windows suggests.
+    // Handles WM_DPICHANGED for one form and consumes it (returns 0), so WinForms on PowerShell 7 does not rescale a second time after Invoke-QraDpiChange.
     // It follows the form's handle, so it keeps working when the handle is recreated.
     public class DpiWatcher : NativeWindow
     {
@@ -1627,6 +1627,8 @@ namespace QraUi
                 if (handler != null)
                 {
                     try { handler(this, new DpiChangedEventArgs(dpi, r)); } catch (Exception) { }
+                    m.Result = IntPtr.Zero;
+                    return;
                 }
             }
             base.WndProc(ref m);
