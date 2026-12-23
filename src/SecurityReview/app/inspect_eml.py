@@ -45,6 +45,14 @@ VERSION = '2.3.5'
 _explain_spec = importlib.util.spec_from_file_location('attachment_explain', Path(__file__).with_name('attachment_explain.py'))
 attachment_explain = importlib.util.module_from_spec(_explain_spec)
 _explain_spec.loader.exec_module(attachment_explain)
+_header_spec = importlib.util.spec_from_file_location('header_analysis', Path(__file__).with_name('header_analysis.py'))
+header_analysis = importlib.util.module_from_spec(_header_spec)
+_header_spec.loader.exec_module(header_analysis)
+# Rules shared with the host (app/HeaderAnalysis.ps1).
+registrable, domain_of, levenshtein = header_analysis.registrable, header_analysis.domain_of, header_analysis.levenshtein
+dmarc_result, parse_auth_results = header_analysis.dmarc_result, header_analysis.parse_auth_results
+parse_forefront, configured_domains = header_analysis.parse_forefront, header_analysis.configured_domains
+RECEIVED_IP = header_analysis.RECEIVED_IP
 EXPLAIN_SECONDS = 500
 
 # --------------------------------------------------------------------------- limits
@@ -185,39 +193,6 @@ def defang(url: str) -> str:
     except ValueError:
         u = u.replace('.', '[.]')
     return u
-
-
-def registrable(domain: str) -> str:
-    """Rough registrable-domain guess (no public-suffix list offline)."""
-    d = (domain or '').lower().strip('.')
-    if re.fullmatch(r'[\d.]+', d) or ':' in d:
-        return d  # IP address
-    parts = d.split('.')
-    if len(parts) <= 2:
-        return d
-    two_level = {'co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'ltd', 'plc', 'sch'}
-    if parts[-2] in two_level and len(parts[-1]) == 2:
-        return '.'.join(parts[-3:])
-    return '.'.join(parts[-2:])
-
-
-def domain_of(addr: str) -> str:
-    addr = (addr or '').strip().strip('<>')
-    return addr.rsplit('@', 1)[1].lower().strip('.> ') if '@' in addr else ''
-
-
-def levenshtein(a: str, b: str) -> int:
-    if a == b:
-        return 0
-    if len(a) < len(b):
-        a, b = b, a
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
 
 
 class Progress:
@@ -1404,59 +1379,6 @@ def walk_zip(rep: Report, parent: dict, zf: zipfile.ZipFile, where: str, budget:
 
 
 # =========================================================================== header analysis
-def dmarc_result(value: str) -> tuple[str, str]:
-    # Ignore comments (including nested comments) before examining method clauses.
-    depth = 0
-    clean = []
-    for char in value:
-        if char == '(':
-            depth += 1
-        elif char == ')' and depth:
-            depth -= 1
-        elif not depth:
-            clean.append(char)
-    for clause in ''.join(clean).split(';'):
-        match = re.match(r'\s*dmarc\s*=\s*([a-z]+)\b', clause, re.I)
-        if match:
-            action = re.search(r'(?<!\S)action\s*=\s*([\w.-]+)', clause[match.end():], re.I)
-            return match[1].lower(), action[1].lower() if action else ''
-    return '', ''
-
-
-def parse_auth_results(values: list[str]) -> dict:
-    out = {}
-    for v in values:
-        if 'dmarc' not in out:
-            result, action = dmarc_result(v)
-            if result:
-                out.update(dmarc=result, dmarc_action=action)
-        for key in ('spf', 'dkim', 'compauth', 'arc'):
-            m = re.search(rf'(?i)\b{key}\s*=\s*([a-z]+)', v)
-            if m and key not in out:
-                out[key] = m.group(1).lower()
-        m = re.search(r'(?i)\breason\s*=\s*(\d+)', v)
-        if m and 'reason' not in out:
-            out['reason'] = m.group(1)
-        m = re.search(r'(?i)header\.from\s*=\s*([^\s;]+)', v)
-        if m and 'header_from' not in out:
-            out['header_from'] = m.group(1)
-    return out
-
-
-def parse_forefront(value: str) -> dict:
-    out = {}
-    for part in (value or '').split(';'):
-        if ':' in part:
-            k, v = part.split(':', 1)
-            k = k.strip().upper()
-            if k in ('CIP', 'CTRY', 'LANG', 'SCL', 'SRV', 'IPV', 'SFV', 'PTR', 'CAT', 'SFTY', 'DIR', 'H', 'ARC'):
-                out[k] = v.strip()
-    return out
-
-
-RECEIVED_IP = re.compile(r'\[(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{6,})\]')
-
-
 def is_private_ip(ip: str) -> bool:
     if ':' in ip:
         return ip.lower().startswith(('fe80', 'fc', 'fd', '::1'))
@@ -1465,20 +1387,6 @@ def is_private_ip(ip: str) -> bool:
     except ValueError:
         return True
     return a in (10, 127) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or a == 0
-
-
-def configured_domains(config: dict) -> set[str]:
-    values = config.get('org_domains')
-    if not isinstance(values, list):
-        return set()
-    domains = set()
-    for value in values:
-        domain = value.strip().lower().rstrip('.') if isinstance(value, str) else ''
-        if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+', domain):
-            continue
-        if domain != 'example.com':
-            domains.add(domain)
-    return domains
 
 
 def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
@@ -1504,7 +1412,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         v = h(name)
         if v:
             headers[name] = safe(v, 900)
-    auth_values = h_all('Authentication-Results') + h_all('ARC-Authentication-Results')
+    auth_values = h_all('Authentication-Results')[:1]   # only the topmost: a lower copy may be the sender's own
     auth = parse_auth_results(auth_values)
     ff = parse_forefront(h('X-Forefront-Antispam-Report'))
     bcl = re.search(r'BCL:(\d+)', h('X-Microsoft-Antispam'))
@@ -1542,9 +1450,10 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     ctx['recipients'] = list(dict.fromkeys(ctx.get('recipients', []) + rcpts))[:20]
     rcpt_doms = {domain_of(a) for a in rcpts if domain_of(a)}
     domains = configured_domains(ctx.get('config', {}))
-    ownership = 'unknown'
-    if domains and from_dom and len(getaddresses(h_all('From'))) == 1 and len(h_all('From')) == 1:
-        ownership = 'internal' if from_dom in domains else 'external'
+    raw_from = [str(value) for name, value in msg.raw_items() if name.lower() == 'from']   # structure before decoding
+    ownership = header_analysis.sender_ownership(raw_from, domains)
+    if ownership != 'unknown' and from_dom != header_analysis.domain_of(header_analysis.parse_mailboxes(header_analysis.unfold(raw_from[0]))[0][0][1]):
+        ownership = 'unknown'   # the two readings of From disagree
 
     # --- Microsoft verdict ---------------------------------------------------
     cat = ff.get('CAT', '').upper()
@@ -1920,16 +1829,10 @@ def bcl_band(bcl: str) -> str:
 
 # =========================================================================== authentication & alignment (DMARC, RFC 9989)
 def parse_auth_full(values: list[str]) -> dict:
-    """Parse the receiving server's Authentication-Results (topmost Microsoft one preferred)."""
-    chosen = ''
-    for v in values:
-        if 'compauth' in v.lower():
-            chosen = v
-            break
-    if not chosen and values:
-        chosen = values[0]
-    flat = ' '.join(chosen.split())
-    out = {'raw': safe(flat, 900), 'spf': '', 'mailfrom': '', 'dkim': [], 'dmarc': '', 'dmarc_action': '',
+    """Parse the receiving server's topmost Authentication-Results."""
+    raw = ' '.join(values[0].split()) if values else ''
+    flat = header_analysis.strip_noise(raw)
+    out = {'raw': safe(raw, 900), 'spf': '', 'mailfrom': '', 'dkim': [], 'dmarc': '', 'dmarc_action': '',
            'header_from': '', 'compauth': '', 'reason': '', 'arc': ''}
     m = re.search(r'(?i)\bspf=(\w+)', flat)
     if m:
@@ -1939,7 +1842,7 @@ def parse_auth_full(values: list[str]) -> dict:
         out['mailfrom'] = m.group(1).lower().strip('<>')
     for m in re.finditer(r'(?i)\bdkim=(\w+)(?:\s*\([^)]*\))?\s*(?:header\.d=([^\s;]+))?', flat):
         out['dkim'].append({'result': m.group(1).lower(), 'domain': (m.group(2) or '').lower()})
-    out['dmarc'], out['dmarc_action'] = dmarc_result(flat)
+    out['dmarc'], out['dmarc_action'] = dmarc_result(raw)
     m = re.search(r'(?i)header\.from=([^\s;]+)', flat)
     if m:
         out['header_from'] = m.group(1).lower()

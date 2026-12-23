@@ -1,0 +1,76 @@
+"""The Sandbox analyzer follows the same header trust and ownership rules as the host (synthetic messages)."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+APP = Path(__file__).resolve().parents[1] / 'src' / 'SecurityReview' / 'app'
+spec = importlib.util.spec_from_file_location('inspect_eml_header_trust', APP / 'inspect_eml.py')
+analyzer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(analyzer)
+
+FAILED_TOP = ('spf=fail smtp.mailfrom=vendor.invalid; dmarc=fail action=quarantine header.from=vendor.invalid;'
+              'compauth=fail reason=000')
+LOWER_PASS = 'spf=pass; dkim=pass header.d=vendor.invalid; arc=pass; dmarc=pass; compauth=pass reason=100'
+
+
+def review(tmp_path, headers, domains=('office.example',)):
+    text = ''.join(f'{name}: {value}\r\n' for name, value in headers)
+    path = tmp_path / 'synthetic.eml'
+    path.write_bytes((text + 'Subject: Delivery\r\nTo: staff@office.example\r\n\r\nMinutes\r\n').encode('utf-8'))
+    return analyzer.inspect_input(path, {}, analyzer.Progress(None), {'org_domains': list(domains)})
+
+
+def message(result):
+    return result['messages'][0]
+
+
+def codes(result):
+    return {f['code'] for f in result['findings']}
+
+
+def test_a_lower_authentication_header_never_fills_a_missing_value(tmp_path):
+    result = review(tmp_path, [('Authentication-Results', FAILED_TOP), ('Authentication-Results', LOWER_PASS),
+                               ('From', 'billing@vendor.invalid')])
+    info = message(result)
+    assert 'dkim' not in info['auth'] and 'arc' not in info['auth']
+    assert info['auth']['spf'] == 'fail' and info['auth']['compauth'] == 'fail'
+    assert info['auth_full']['dkim'] == [] and info['alignment']['dkim_pass'] is False
+
+
+def test_arc_authentication_results_are_not_authentication_results(tmp_path):
+    result = review(tmp_path, [('ARC-Authentication-Results', 'i=1; mx.example.net; ' + LOWER_PASS),
+                               ('From', 'billing@vendor.invalid')])
+    assert message(result)['auth'] == {}
+    assert 'NO_AUTH' in codes(result)
+
+
+def test_text_inside_a_quoted_string_is_not_a_result(tmp_path):
+    result = review(tmp_path, [('Authentication-Results', 'spf=fail; x="compauth=pass"; compauth=fail reason=000'),
+                               ('From', 'billing@vendor.invalid')])
+    assert message(result)['auth']['compauth'] == 'fail'
+
+
+@pytest.mark.parametrize('domains', [['office.example', 'not a domain'], ['office.example', 7], ['office.example', '']])
+def test_an_invalid_org_entry_makes_ownership_unknown(tmp_path, domains):
+    result = review(tmp_path, [('Authentication-Results', FAILED_TOP), ('From', 'boss@office.example')], domains)
+    assert message(result)['ownership'] == 'unknown'
+    assert 'INTERNAL_SPOOF' not in codes(result)
+    iocs = result['decision']['iocs']
+    assert (iocs['sender'], iocs['sender_domain'], iocs['domains'], iocs['urls']) == ('', '', [], [])
+
+
+@pytest.mark.parametrize('sender', [
+    'boss@office.example, other@vendor.invalid',
+    'team: boss@office.example;',
+    '<boss@office.example> <other@vendor.invalid>',
+])
+def test_ownership_needs_exactly_one_mailbox(tmp_path, sender):
+    result = review(tmp_path, [('Authentication-Results', FAILED_TOP), ('From', sender)])
+    assert message(result)['ownership'] == 'unknown'
+
+
+def test_a_single_exact_configured_domain_stays_internal(tmp_path):
+    result = review(tmp_path, [('Authentication-Results', FAILED_TOP),
+                               ('From', '=?utf-8?Q?B=C3=B6ss?=\r\n <boss@OFFICE.example>')])
+    assert message(result)['ownership'] == 'internal'

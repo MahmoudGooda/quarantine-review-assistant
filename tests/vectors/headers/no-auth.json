@@ -1,0 +1,23 @@
+{
+  "note": "No authentication results at all.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "From: billing@invoice-pay.example",
+    "Subject: Invoice"
+  ],
+  "expected": {
+    "ownership": "external",
+    "auth": {
+      "spf": "",
+      "dmarc": "",
+      "microsoft": false,
+      "source": ""
+    },
+    "flags": [
+      "NO_AUTH"
+    ],
+    "verdict": "look_closer"
+  }
+}

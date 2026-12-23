@@ -1,0 +1,22 @@
+{
+  "note": "Two From headers: ownership unknown, the topmost is shown.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: alex@corp.example",
+    "From: mallory@invoice-pay.example"
+  ],
+  "expected": {
+    "ownership": "unknown",
+    "fromHeaders": 2,
+    "from": {
+      "address": "alex@corp.example"
+    },
+    "flags": [
+      "FROM_AMBIGUOUS"
+    ],
+    "verdict": "look_closer"
+  }
+}

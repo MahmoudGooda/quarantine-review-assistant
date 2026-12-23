@@ -1,0 +1,14 @@
+{
+  "note": "Direction and control characters are made visible.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: alex@corp.example",
+    "Subject: =?utf-8?Q?inv=E2=80=AEfdp.exe?="
+  ],
+  "expected": {
+    "subject": "inv<U+202E>fdp.exe"
+  }
+}

@@ -1,0 +1,437 @@
+"""Message header analysis for the Sandbox analyzer. Pure: text in, values out. Standard library only.
+
+app/HeaderAnalysis.ps1 does the same on the host. Both are tested on tests/vectors/headers: change them together.
+Structure is read before RFC 2047 decoding, and only the topmost authentication and antispam headers count.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import datetime as _dt
+import re
+
+MAX_CHARS = 256 * 1024
+MAX_FIELDS = 1000
+MAX_HOPS = 100
+
+DOMAIN_RE = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+ADDRESS_RE = re.compile(r'(?:"(?:\\.|[^"\\])*"|[^\s<>"(),;:\\@\[\]]+)@[^\s<>"(),;:\\@\[\]]+')
+QUOTED_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+WORD_RE = re.compile(r'=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=')
+CHARSETS = {'utf-8', 'us-ascii', 'iso-8859-1', 'iso-8859-6', 'iso-8859-15'} | {f'windows-125{n}' for n in range(9)}
+HIDDEN_RE = re.compile('[\x00-\x08\x0a-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
+RECEIVED_IP = re.compile(r'\[(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{6,})\]')
+MONTHS = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
+DATE_RE = re.compile(r'(?i)^\s*(?:(?:mon|tue|wed|thu|fri|sat|sun),\s*)?(\d{1,2})\s+(' + '|'.join(MONTHS) +
+                     r')\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+(?:([+-])(\d{2})(\d{2})|GMT|UTC|UT)(?![\w+-])')
+FOREFRONT_KEYS = ('CIP', 'CTRY', 'LANG', 'SCL', 'SRV', 'IPV', 'SFV', 'PTR', 'CAT', 'SFTY', 'DIR', 'H', 'ARC')
+MS_MALWARE = {'MALW', 'AMP', 'SAP'}
+MS_PHISH = {'HPHSH', 'HPHISH', 'PHSH', 'SPOOF', 'DIMP', 'UIMP', 'GIMP', 'BIMP', 'INTOS'}
+MS_SPAM = {'SPM', 'HSPM', 'OSPM'}
+_FOLD = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+PROBLEM_FLAGS = {'DMARC_FAIL', 'COMPAUTH_FAIL', 'MS_MALWARE', 'MS_PHISH', 'DISPLAY_SPOOF'}
+
+
+# ---------------------------------------------------------------- domains
+def ascii_lower(value: str) -> str:
+    """Only A-Z is folded: some non-ASCII letters (the Kelvin sign) would otherwise lower-case into ASCII ones."""
+    return value.translate(_FOLD)
+
+
+def registrable(domain: str) -> str:
+    """Rough registrable-domain guess (no public-suffix list offline)."""
+    d = ascii_lower(domain or '').strip('.')
+    if re.fullmatch(r'[\d.]+', d) or ':' in d:
+        return d  # IP address
+    parts = d.split('.')
+    if len(parts) <= 2:
+        return d
+    two_level = {'co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'ltd', 'plc', 'sch'}
+    if parts[-2] in two_level and len(parts[-1]) == 2:
+        return '.'.join(parts[-3:])
+    return '.'.join(parts[-2:])
+
+
+def domain_of(addr: str) -> str:
+    addr = (addr or '').strip().strip('<>')
+    return ascii_lower(addr.rsplit('@', 1)[1]).strip('.> ') if '@' in addr else ''
+
+
+def levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def configured_domains(config: dict) -> set[str]:
+    """The organization's domains. Any invalid entry makes the whole list unusable, as on the host."""
+    values = config.get('org_domains')
+    if not isinstance(values, list):
+        return set()
+    domains = set()
+    for value in values:
+        domain = value.strip().rstrip('.').lower() if isinstance(value, str) else ''
+        if len(domain) > 253 or not DOMAIN_RE.fullmatch(domain):
+            return set()
+        if domain != 'example.com':
+            domains.add(domain)
+    return domains
+
+
+# ---------------------------------------------------------------- fields
+def split_header(text: str) -> tuple[list, bool, bool]:
+    """(name, unfolded value) pairs up to the first empty line, plus 'cut' and 'unreadable'."""
+    cut = len(text) > MAX_CHARS
+    if cut:
+        text = text[:MAX_CHARS]
+        text = text[:text.rfind('\n') + 1]
+    fields = []
+    unreadable = False
+    open_field = False
+    for line in text.split('\n'):
+        line = line.rstrip('\r')
+        if not line:
+            break
+        if line[0] in ' \t':
+            if open_field:
+                fields[-1][1] += line
+            else:
+                unreadable = True
+            continue
+        match = re.fullmatch(r'([!-9;-~]+):(.*)', line)
+        open_field = bool(match)
+        if not match:
+            unreadable = True
+        elif len(fields) >= MAX_FIELDS:
+            cut = True
+            break
+        else:
+            fields.append([match[1], match[2]])
+    return [(name, value.strip(' \t')) for name, value in fields], cut, unreadable or not fields
+
+
+def unfold(value: str) -> str:
+    return re.sub(r'\r?\n', '', value).strip(' \t')
+
+
+# ---------------------------------------------------------------- addresses
+def parse_mailboxes(value: str) -> tuple[list, bool]:
+    """[(raw display name, address)] of one address field, and whether its structure is broken or a group."""
+    segments, buf = [], ''
+    quote = angle = group = escaped = False
+    depth = 0
+    for char in value:
+        if escaped:
+            escaped = False
+            if not depth:
+                buf += char
+            continue
+        if char == '\\' and (quote or depth):
+            escaped = True
+            if not depth:
+                buf += char
+            continue
+        if quote:
+            buf += char
+            quote = char != '"'
+            continue
+        if depth:
+            depth += {'(': 1, ')': -1}.get(char, 0)
+            continue
+        if char == '"':
+            quote = True
+        elif char == '(':
+            depth = 1
+            continue
+        elif char == '<':
+            angle = True
+        elif char == '>':
+            angle = False
+        elif char == ',' and not angle:
+            segments.append(buf)
+            buf = ''
+            continue
+        elif char in ':;' and not angle:
+            group = True
+        buf += char
+    segments.append(buf)
+    boxes = []
+    for segment in segments:
+        segment = segment.strip()
+        if not segment:
+            continue
+        masked = QUOTED_RE.sub(lambda m: 'q' * len(m[0]), segment)
+        name, address = '', ''
+        if '<' not in masked and '>' not in masked:
+            address = segment
+        elif masked.count('<') == 1 and masked.count('>') == 1 and masked.index('<') < masked.index('>') and masked.endswith('>'):
+            name = segment[:masked.index('<')].strip()
+            address = segment[masked.index('<') + 1:-1].strip()
+        else:
+            name = segment
+        if len(name) > 1 and name[0] == name[-1] == '"':
+            name = re.sub(r'\\(.)', r'\1', name[1:-1])
+        boxes.append((name, address if ADDRESS_RE.fullmatch(address) else ''))
+    return boxes, bool(quote or depth or angle or group)
+
+
+def sender_ownership(from_values: list, domains) -> str:
+    """internal only for an exact configured domain, with exactly one From header holding exactly one mailbox."""
+    if not domains or len(from_values) != 1:
+        return 'unknown'
+    boxes, broken = parse_mailboxes(unfold(from_values[0]))
+    domain = domain_of(boxes[0][1]) if len(boxes) == 1 and not broken else ''
+    if not domain:
+        return 'unknown'
+    if not boxes[0][1].rsplit('@', 1)[1].isascii():
+        return 'external'   # the configured domains are ASCII: a look-alike is never internal
+    return 'internal' if domain in domains else 'external'
+
+
+# ---------------------------------------------------------------- text
+def _word(match) -> str:
+    charset = match[1].split('*')[0].lower()
+    if charset not in CHARSETS:
+        return match[0]
+    data = match[3]
+    if match[2] in 'bB':
+        if not re.fullmatch(r'[A-Za-z0-9+/]*={0,2}', data) or len(data.rstrip('=')) % 4 == 1:
+            return match[0]
+        try:
+            raw = base64.b64decode(data.rstrip('=') + '=' * (-len(data.rstrip('=')) % 4))
+        except (binascii.Error, ValueError):
+            return match[0]
+    else:
+        out = bytearray()
+        index = 0
+        while index < len(data):
+            char = data[index]
+            if char == '=' and re.fullmatch(r'[0-9A-Fa-f]{2}', data[index + 1:index + 3]):
+                out.append(int(data[index + 1:index + 3], 16))
+                index += 3
+                continue
+            if ord(char) > 255:
+                return match[0]
+            out.append(0x20 if char == '_' else ord(char))
+            index += 1
+        raw = bytes(out)
+    try:
+        return raw.decode('cp' + charset[8:] if charset.startswith('windows-') else charset)
+    except UnicodeDecodeError:
+        return match[0]   # never guessed
+
+
+def decode_words(value: str) -> str:
+    out, last, previous_word = [], 0, False
+    for match in WORD_RE.finditer(value):
+        gap = value[last:match.start()]
+        if not (previous_word and not gap.strip()):
+            out.append(gap)
+        out.append(_word(match))
+        last, previous_word = match.end(), True
+    out.append(value[last:])
+    return ''.join(out)
+
+
+def visible(value: str) -> str:
+    return HIDDEN_RE.sub(lambda m: f'<U+{ord(m[0]):04X}>', value.replace('\t', ' '))
+
+
+def strip_noise(value: str) -> str:
+    """Remove comments (nested) and closed quoted strings, so text inside them is never read as a result."""
+    out, depth, index = [], 0, 0
+    while index < len(value):
+        char = value[index]
+        if depth:
+            if char == '\\':
+                index += 1
+            else:
+                depth += {'(': 1, ')': -1}.get(char, 0)
+        elif char == '"' and (quoted := QUOTED_RE.match(value, index)):
+            out.append(' ')
+            index = quoted.end()
+            continue
+        elif char == '(':
+            depth = 1
+            out.append(' ')
+        else:
+            out.append(char)
+        index += 1
+    return ''.join(out)
+
+
+# ---------------------------------------------------------------- authentication and filtering
+def dmarc_result(value: str) -> tuple[str, str]:
+    for clause in strip_noise(value).split(';'):
+        match = re.match(r'\s*dmarc\s*=\s*([a-z]+)\b', clause, re.I)
+        if match:
+            action = re.search(r'(?<!\S)action\s*=\s*([\w.-]+)', clause[match.end():], re.I)
+            return match[1].lower(), action[1].lower() if action else ''
+    return '', ''
+
+
+def parse_auth_results(values: list) -> dict:
+    """Results from the topmost Authentication-Results value only. Lower copies never fill a missing value."""
+    if not values:
+        return {}
+    clean = strip_noise(values[0])
+    out = {}
+    result, action = dmarc_result(values[0])
+    if result:
+        out.update(dmarc=result, dmarc_action=action)
+    for key in ('spf', 'dkim', 'compauth', 'arc'):
+        match = re.search(rf'(?i)(?<![^\s;]){key}\s*=\s*([a-z]+)', clean)
+        if match:
+            out[key] = match[1].lower()
+    for key, pattern in (('reason', r'reason\s*=\s*(\d+)'), ('header_from', r'header\.from\s*=\s*([^\s;]+)')):
+        match = re.search(rf'(?i)(?<![^\s;]){pattern}', clean)
+        if match:
+            out[key] = match[1]
+    return out
+
+
+def parse_forefront(value: str) -> dict:
+    out = {}
+    for part in (value or '').split(';'):
+        if ':' in part:
+            key, item = part.split(':', 1)
+            key = key.strip()
+            if key.isascii() and key.upper() in FOREFRONT_KEYS:
+                key = key.upper()
+                out[key] = item.strip()
+    return out
+
+
+# ---------------------------------------------------------------- delivery path
+def parse_date(value: str):
+    match = DATE_RE.match(value)
+    if not match:
+        return None
+    day, month, year, hour, minute, second, sign, off_h, off_m = match.groups()
+    try:
+        stamp = _dt.datetime(int(year), MONTHS.index(month.lower()) + 1, int(day), int(hour), int(minute), int(second or 0))
+        if sign:
+            offset = _dt.timedelta(hours=int(off_h), minutes=int(off_m))
+            stamp = stamp - offset if sign == '+' else stamp + offset
+    except (ValueError, OverflowError):
+        return None
+    return stamp
+
+
+def delivery_path(received: list) -> list:
+    """Hops oldest first. A delay is only given between two neighbouring hops that both carry a readable time."""
+    hops, previous = [], None
+    for value in reversed(received[:MAX_HOPS]):
+        flat = ' '.join(value.split())
+        sender = re.search(r'(?i)(?<!\S)from\s+([^\s;]+)', flat)
+        server = re.search(r'(?i)(?<!\S)by\s+([^\s;]+)', flat)
+        address = RECEIVED_IP.search(flat)
+        stamp = parse_date(flat.rsplit(';', 1)[1]) if ';' in flat else None
+        delay, skew = None, False
+        if stamp and previous:
+            delay = int((stamp - previous).total_seconds())
+            if delay < 0:
+                delay, skew = 0, True
+        hops.append({'from': visible(sender[1] if sender else ''), 'by': visible(server[1] if server else ''),
+                     'ip': address[1] if address else '', 'timeUtc': stamp.strftime('%Y-%m-%d %H:%M:%S UTC') if stamp else None,
+                     'delaySeconds': delay, 'clockSkew': skew})
+        previous = stamp
+    return hops
+
+
+# ---------------------------------------------------------------- the whole header
+def analyze_header(text: str, org_domains) -> dict:
+    fields, cut, unreadable = split_header(text or '')
+    values = {}
+    for name, value in fields:
+        values.setdefault(name.lower(), []).append(value)
+
+    def top(name):
+        return values.get(name, [''])[0]
+
+    def first_domain(name):
+        boxes = parse_mailboxes(top(name))[0]
+        return domain_of(boxes[0][1]) if boxes else ''
+
+    domains = configured_domains({'org_domains': org_domains})
+    senders = values.get('from', [])
+    boxes, broken = parse_mailboxes(senders[0]) if senders else ([], False)
+    raw_name, address = boxes[0] if boxes else ('', '')
+    name = decode_words(raw_name)
+    from_domain = domain_of(address)
+    reply_domain = first_domain('reply-to')
+
+    results = values.get('authentication-results', [])
+    auth = parse_auth_results(results[:1])
+    clean = strip_noise(results[0]) if results else ''
+    first_clause = clean.split(';')[0].strip()
+    source = first_clause.split()[0] if first_clause and '=' not in first_clause else ''
+    spf, dkim, dmarc, compauth = (auth.get(k, '') for k in ('spf', 'dkim', 'dmarc', 'compauth'))
+
+    filtering = parse_forefront(top('x-forefront-antispam-report'))
+    bulk = re.search(r'(?i)(?:^|;)\s*BCL\s*:\s*(\d+)', top('x-microsoft-antispam'))
+    if bulk:
+        filtering['BCL'] = bulk[1]
+    category = filtering.get('CAT', '').upper()
+    safety = re.findall(r'9\.\d+', filtering.get('SFTY', ''))
+
+    embedded = re.search(r'[\w.+-]+@([\w-]+\.[\w.-]+)', name)
+    lookalike = False
+    if from_domain and from_domain not in domains:
+        for domain in domains:
+            if registrable(from_domain) == registrable(domain):
+                continue
+            ours, theirs = registrable(domain).split('.')[0], registrable(from_domain).split('.')[0]
+            lookalike = lookalike or (len(ours) >= 4 and 0 < levenshtein(theirs, ours) <= 2)
+
+    received = values.get('received', [])
+    if len(received) > MAX_HOPS:
+        cut = True
+    answered = bool(spf or dkim or dmarc or compauth)
+    checks = (
+        ('DMARC_FAIL', dmarc == 'fail'),
+        ('COMPAUTH_FAIL', compauth == 'fail'),
+        ('MS_MALWARE', category in MS_MALWARE),
+        ('MS_PHISH', category in MS_PHISH or '9.19' in safety or '9.20' in safety),
+        ('DISPLAY_SPOOF', bool(embedded and from_domain and registrable(embedded[1].rstrip('.')) != registrable(from_domain))),
+        ('SPF_FAIL', spf in ('fail', 'softfail')),
+        ('DKIM_FAIL', dkim == 'fail'),
+        ('REPLYTO_MISMATCH', bool(reply_domain and from_domain and registrable(reply_domain) != registrable(from_domain))),
+        ('LOOKALIKE_SENDER', lookalike),
+        ('IDN_SENDER', 'xn--' in from_domain or any(ord(c) > 127 for c in from_domain)),
+        ('MS_SPAM', category in MS_SPAM),
+        ('MS_BULK', category == 'BULK'),
+        ('FIRST_CONTACT', '9.25' in safety),
+        ('NO_AUTH', not answered),
+        ('AUTH_NOT_MICROSOFT', answered and not compauth),
+        ('FROM_AMBIGUOUS', len(senders) != 1 or len(boxes) != 1 or broken or not address),
+        ('HEADER_CUT', cut),
+        ('HEADER_UNREADABLE', unreadable),
+    )
+    flags = [code for code, hit in checks if hit]
+    hops = delivery_path(received)
+    return {
+        'ownership': sender_ownership(senders, domains),
+        'fromHeaders': len(senders), 'fromMailboxes': len(boxes),
+        'from': {'address': visible(address), 'domain': visible(from_domain), 'name': visible(name)},
+        'subject': visible(decode_words(top('subject'))),
+        'replyToDomain': visible(reply_domain),
+        'returnPathDomain': visible(first_domain('return-path')),
+        'senderDomain': visible(first_domain('sender')),
+        'auth': {'spf': spf, 'dkim': dkim, 'dmarc': dmarc, 'dmarcAction': auth.get('dmarc_action', ''), 'compauth': compauth,
+                 'reason': auth.get('reason', ''), 'arc': auth.get('arc', ''), 'source': visible(source),
+                 'microsoft': bool(compauth), 'otherCopies': max(0, len(results) - 1)},
+        'filtering': {key: visible(item) for key, item in filtering.items()},
+        'hops': hops, 'hopCount': len(hops),
+        'flags': flags,
+        'verdict': 'problems' if PROBLEM_FLAGS & set(flags) else ('look_closer' if flags else 'no_flags'),
+        'truncated': cut,
+    }
