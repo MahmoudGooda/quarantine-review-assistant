@@ -235,3 +235,42 @@ Describe 'Block list: characters that only look like ASCII' {
         @($set.LeftOut | Where-Object { $_.Reason -ne 'not printable ASCII' }).Count | Should -Be 0
     }
 }
+
+Describe 'Block protection: ordinal comparison and punycode (A-label) matching' {
+    BeforeEach {
+        $script:ConfigFile = Join-Path $TestDrive ('idn-' + [guid]::NewGuid().ToString('N') + '.json')
+    }
+    It 'protects an organization internationalized domain in both Unicode and punycode directions' {
+        '{"org_domains":["xn--bro-hoa.example","office.example"]}' | Set-Content -LiteralPath $ConfigFile
+        $unicodeHost = 'b' + [char]0x00FC + 'ro.example'
+        foreach ($h in $unicodeHost, "sub.$unicodeHost", 'xn--bro-hoa.example', 'sub.xn--bro-hoa.example', ($unicodeHost -replace 'example', 'office.example')) {
+            $t = [pscustomobject]@{ sender = "user@$h"; sender_domain = $h; domains = @($h); urls = @("https://$h/login"); sha256 = @() }
+            Get-QraBlockTargetSet $t $ConfigFile | Should -BeNullOrEmpty -Because "$h matches configured org_domains"
+        }
+        $outside = Get-QraBlockTargetSet ([pscustomobject]@{ sender = 'user@other.example'; sender_domain = 'other.example'; domains = @('other.example'); urls = @(); sha256 = @() }) $ConfigFile
+        $outside.sender_domain | Should -BeExactly 'other.example'
+    }
+    It 'uses ordinal comparison in Get-QraBlockTargetSet so invisible or look-alike characters are not equated to ASCII domains' {
+        '{"org_domains":["corp.example","korp.example"]}' | Set-Content -LiteralPath $ConfigFile
+        $zw = 'corp.exa' + [char]0x200B + 'mple'
+        $shy = 'co' + [char]0x00AD + 'rp.example'
+        $kelvin = [string][char]0x212A + 'orp.example'
+        foreach ($fake in $zw, $shy, $kelvin) {
+            $t = [pscustomobject]@{ sender = "a@$fake"; sender_domain = $fake; domains = @($fake); urls = @(); sha256 = @() }
+            $res = Get-QraBlockTargetSet $t $ConfigFile
+            $res | Should -Not -BeNullOrEmpty -Because "ordinal comparison must not equate $fake to an ASCII org domain"
+            $res.sender_domain | Should -BeExactly $fake
+            # The TABL syntax gate still rejects every non-ASCII value.
+            $entries = Get-QraBlockEntrySet @($res)
+            @($entries.Addresses).Count | Should -Be 0
+            @($entries.LeftOut).Count | Should -Be 3
+        }
+    }
+    It 'rejects a non-ASCII Kelvin sign entry in Get-QraConfiguredDomain' {
+        $kelvin = [string][char]0x212A + 'orp.example'
+        ('{"org_domains":["' + $kelvin + '"]}') | Set-Content -LiteralPath $ConfigFile -Encoding UTF8
+        $issue = ''
+        Get-QraConfiguredDomain $ConfigFile ([ref]$issue) | Should -BeNullOrEmpty
+        $issue | Should -Match 'org_domains entry 1'
+    }
+}

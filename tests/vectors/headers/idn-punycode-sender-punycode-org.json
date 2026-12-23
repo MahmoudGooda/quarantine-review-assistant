@@ -1,0 +1,17 @@
+{
+  "note": "Exact ASCII punycode sender matching the configured punycode org domain: ownership is internal.",
+  "orgDomains": [
+    "xn--bro-hoa.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=xn--bro-hoa.example; dkim=pass header.d=xn--bro-hoa.example; dmarc=pass action=none header.from=xn--bro-hoa.example; compauth=pass reason=100",
+    "From: alex@xn--bro-hoa.example"
+  ],
+  "expected": {
+    "ownership": "internal",
+    "flags": [
+      "IDN_SENDER"
+    ],
+    "verdict": "look_closer"
+  }
+}

@@ -124,3 +124,30 @@ def test_forged_lower_microsoft_header_does_not_flag_gateway(tmp_path):
                                ('From', 'billing@vendor.invalid')])
     assert 'GATEWAY_IN_FRONT' not in codes(result)
     assert 'AUTH_NOT_MICROSOFT' not in codes(result)
+
+
+def test_unicode_idn_sender_is_unknown_and_protected_from_blocking(tmp_path):
+    text = (f'Authentication-Results: {FAILED_TOP}\r\n'
+            'From: alex@büro.example\r\n'
+            'Subject: Check\r\nTo: staff@xn--bro-hoa.example\r\n'
+            'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+            'See https://büro.example/login and https://sub.büro.example/p\r\n')
+    path = tmp_path / 'idn-unicode.eml'
+    path.write_bytes(text.encode('utf-8'))
+    result = analyzer.inspect_input(path, {}, analyzer.Progress(None), {'org_domains': ['xn--bro-hoa.example']})
+    assert message(result)['ownership'] == 'unknown'
+    iocs = result['decision']['iocs']
+    assert iocs['sender'] == ''
+    assert iocs['sender_domain'] == ''
+    assert 'xn--bro-hoa.example' not in iocs['domains']
+    assert 'büro.example' not in iocs['domains']
+    assert all('büro.example' not in u and 'xn--bro-hoa.example' not in u for u in iocs['urls'])
+
+
+def test_punycode_sender_matching_org_is_internal_and_protected_from_blocking(tmp_path):
+    result = review(tmp_path, [('Authentication-Results', FAILED_TOP),
+                               ('From', 'alex@xn--bro-hoa.example')],
+                    domains=('xn--bro-hoa.example',))
+    assert message(result)['ownership'] == 'internal'
+    iocs = result['decision']['iocs']
+    assert (iocs['sender'], iocs['sender_domain']) == ('', '')

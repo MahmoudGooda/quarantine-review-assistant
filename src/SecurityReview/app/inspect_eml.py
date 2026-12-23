@@ -2218,15 +2218,33 @@ NEVER_BLOCK = {'google.com', 'gmail.com', 'googleusercontent.com', 'youtube.com'
                'windows.net', 'azureedge.net', 'doubleclick.net', 'safelinks.protection.outlook.com', 'aka.ms', 'live.net'}
 
 
+def _host_candidates(host: str) -> list[str]:
+    h = header_analysis.ascii_lower((host or '').strip().strip('.'))
+    if not h:
+        return []
+    out = [h]
+    if not h.isascii():
+        try:
+            alabel = header_analysis.ascii_lower(h.encode('idna').decode('ascii').strip('.'))
+            if 'xn--' in alabel and alabel not in out:
+                out.append(alabel)
+        except (UnicodeError, ValueError):
+            pass
+    return out
+
+
 def organization_host(host: str, org_domains) -> bool:
-    h = (host or '').lower().strip('.')
-    return any(h == domain or h.endswith('.' + domain) for domain in org_domains)
+    candidates = _host_candidates(host)
+    return any(h == domain or h.endswith('.' + domain) for h in candidates for domain in org_domains)
 
 
 def block_domain(host: str, org_domains=()) -> str:
     """The narrowest safe domain to block for a host, or '' if it must not be blocked."""
-    h = (host or '').lower().strip('.')
-    if not h or organization_host(h, org_domains) or any(d.endswith('.' + h) for d in org_domains):
+    candidates = _host_candidates(host)
+    if not candidates:
+        return ''
+    h = candidates[0]
+    if organization_host(h, org_domains) or any(d.endswith('.' + c) for c in candidates for d in org_domains):
         return ''
     for suf in ABUSED_HOSTING:
         if h == suf:

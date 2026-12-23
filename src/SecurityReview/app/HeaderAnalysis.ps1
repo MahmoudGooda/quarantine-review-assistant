@@ -219,7 +219,7 @@ function Get-QraHaOwnership([string[]]$FromValues, [string[]]$Domains) {
     if ($parsed.Boxes.Count -eq 1 -and -not $parsed.Broken) { $domain = Get-QraHaAddressDomain $parsed.Boxes[0].Address }
     if (-not $domain) { return 'unknown' }
     $written = $parsed.Boxes[0].Address.Substring($parsed.Boxes[0].Address.LastIndexOf([char]'@') + 1)
-    if ($written -cmatch '[^\x00-\x7F]') { return 'external' }   # the configured domains are ASCII: a look-alike is never internal
+    if ($written -cmatch '[^\x00-\x7F]') { return 'unknown' }   # configured domains are ASCII: a non-ASCII domain is never internal or assumed external
     if (Test-QraHaListed $Domains $domain) { 'internal' } else { 'external' }
 }
 

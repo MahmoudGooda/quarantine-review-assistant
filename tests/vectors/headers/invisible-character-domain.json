@@ -8,7 +8,7 @@
     "From: alex@corp.exa​mple"
   ],
   "expected": {
-    "ownership": "external",
+    "ownership": "unknown",
     "from": {
       "domain": "corp.exa<U+200B>mple"
     },

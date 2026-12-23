@@ -1961,10 +1961,10 @@ function Get-QraConfiguredDomain([string]$ConfigPath, [ref]$Issue) {
         foreach ($item in $settings.org_domains) {
             $index++
             $invalid = "org_domains entry $index is not a valid domain; no block entries until it is fixed"
-            if ($item -isnot [string]) { if ($Issue) { $Issue.Value = $invalid }; return }
-            $domain = $item.Trim().TrimEnd('.').ToLowerInvariant()
-            if ($domain.Length -gt 253 -or $domain -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') { if ($Issue) { $Issue.Value = $invalid }; return }
-            if ($domain -ne 'example.com') { $domains += $domain }
+            if ($item -isnot [string] -or $item -cmatch '[^\x00-\x7F]') { if ($Issue) { $Issue.Value = $invalid }; return }
+            $domain = [regex]::Replace($item.Trim().TrimEnd('.'), '[A-Z]', [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.ToLowerInvariant() })
+            if ($domain.Length -gt 253 -or $domain -cnotmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z') { if ($Issue) { $Issue.Value = $invalid }; return }
+            if (-not [string]::Equals($domain, 'example.com', [StringComparison]::Ordinal)) { $domains += $domain }
         }
     } catch { return } # An unreadable protection list cannot authorize block targets.
     # Publish only after the entire configuration has passed validation.
@@ -1976,12 +1976,24 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
     if (-not $domains.Count) { return }
     if ($Reason) { $Reason.Value = 'no_blockable_values' }
     if (-not $Iocs) { return }
+    $idn = New-Object System.Globalization.IdnMapping
     $permitted = {
         param([string]$DomainName, [bool]$WholeDomain)
-        $name = $DomainName.Trim().TrimEnd('.').ToLowerInvariant()
+        $name = [regex]::Replace($DomainName.Trim().TrimEnd('.'), '[A-Z]', [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.ToLowerInvariant() })
         if (-not $name -or $name.Contains('[redacted]')) { return $false }
-        foreach ($domain in $domains) {
-            if ($name -eq $domain -or $name.EndsWith('.' + $domain) -or ($WholeDomain -and $domain.EndsWith('.' + $name))) { return $false }
+        $candidates = @($name)
+        if ($name -cmatch '[^\x00-\x7F]') {
+            try {
+                $alabel = [regex]::Replace($idn.GetAscii($name).TrimEnd('.'), '[A-Z]', [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.ToLowerInvariant() })
+                if ($alabel.Contains('xn--') -and ($candidates -cnotcontains $alabel)) { $candidates += $alabel }
+            } catch { $null = $_ } # unparseable IDN falls back to exact ordinal match only
+        }
+        foreach ($candidate in $candidates) {
+            foreach ($domain in $domains) {
+                if ([string]::Equals($candidate, $domain, [StringComparison]::Ordinal) -or
+                    $candidate.EndsWith('.' + $domain, [StringComparison]::Ordinal) -or
+                    ($WholeDomain -and $domain.EndsWith('.' + $candidate, [StringComparison]::Ordinal))) { return $false }
+            }
         }
         return $true
     }
@@ -1995,7 +2007,7 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
         if (-not $url) { continue }
         $uri = $null
         $live = ([string]$url -replace '^hxxp','http' -replace '^fxp','ftp' -replace '\[\.\]','.')
-        if ([Uri]::TryCreate($live, [UriKind]::Absolute, [ref]$uri) -and $uri.Host -and (& $permitted $uri.IdnHost $false)) { $url }
+        if ([Uri]::TryCreate($live, [UriKind]::Absolute, [ref]$uri) -and $uri.Host -and (& $permitted $uri.IdnHost $false) -and (& $permitted $uri.Host $false)) { $url }
     })
     $hashes = @($Iocs.sha256 | Where-Object { $_ })
     if ($senderAddress -or $senderDomain -or $linkDomains.Count -or $urls.Count -or $hashes.Count) {

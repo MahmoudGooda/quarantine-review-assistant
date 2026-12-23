@@ -12,6 +12,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ### Changed
 - Only the topmost Authentication-Results header counts. A lower copy no longer fills a missing value, and ARC-Authentication-Results is not read as a result. Text inside comments or quoted strings is not a result.
 - One invalid org_domains entry now makes sender ownership unknown in the Sandbox too, as it already did for block targets on the host. A From header that is not exactly one mailbox is also unknown.
+- A non-ASCII sender domain is reported as unknown ownership instead of external. Block protection compares exact ASCII (ordinal) names and punycode (A-label) equivalents against org_domains, so an organization's internationalized domain written in Unicode is never proposed as a block target, and Get-QraConfiguredDomain rejects non-ASCII entries.
 - Copy block list applies the Tenant Allow/Block List entry syntax: URLs are listed without protocol or fragment; values with ports, credentials, quotes, spaces, wildcard characters, non-ASCII text or more than 250 characters, and anything that is not a SHA256 hash, are left out and listed with the reason.
 
 ### Internal

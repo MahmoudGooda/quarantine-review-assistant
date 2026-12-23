@@ -266,7 +266,7 @@ def sender_ownership(from_values: list, domains) -> str:
     if not domain:
         return 'unknown'
     if not boxes[0][1].rsplit('@', 1)[1].isascii():
-        return 'external'   # the configured domains are ASCII: a look-alike is never internal
+        return 'unknown'   # configured domains are ASCII: a non-ASCII domain is never internal or assumed external
     return 'internal' if domain in domains else 'external'
 
 

@@ -8,7 +8,7 @@
     "From: alex@Korp.example"
   ],
   "expected": {
-    "ownership": "external",
+    "ownership": "unknown",
     "flags": [
       "LOOKALIKE_SENDER",
       "IDN_SENDER"
