@@ -176,6 +176,27 @@ Describe 'Review window: refused password' {
             $s.Steps[1].Summary | Should -Be 'Password entered'
         }
     }
+    It "'<Status>' with a new password in the box makes step 3 current" -ForEach @(
+        @{ Status = 'wrong' }
+        @{ Status = 'missing' }
+    ) {
+        # The box is cleared when a run starts, so any text in it after a refusal is a new password.
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; NewPassword = $true; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = $Status }
+        $s.Current | Should -Be 3
+        $s.Steps[1].State | Should -Be 'Done'
+        $s.Steps[1].Summary | Should -BeExactly 'Password entered'
+        $s.Steps[2].State | Should -Be 'Current'
+        $s.Steps[2].Summary | Should -BeExactly ''
+        $s.Steps[3].State | Should -Be 'Pending'
+    }
+    It "'wrong' with an empty box stays on step 2" {
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; NewPassword = $false; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = 'wrong' }
+        $s.Current | Should -Be 2
+        $s.Steps[1].State | Should -Be 'Warning'
+    }
+    It 'a new password changes nothing when the last one was accepted' {
+        (Get-ReviewStepState @{ FileName = 'a.zip'; PasswordEntered = $true; NewPassword = $true; ResultShown = $true; PasswordRejected = 'ok' }).Current | Should -Be 4
+    }
     It 'a rejection is only meaningful once a result is shown' {
         (Get-ReviewStepState @{ FileName = 'a.zip'; PasswordEntered = $true; PasswordRejected = 'wrong' }).Current | Should -Be 3
     }
@@ -742,6 +763,21 @@ $o.ContinueBelowPwd = ($bContinue.Top -gt $pwdBox.Bottom)
 $o.ContinueAboveAtt = ($bContinue.Bottom -lt $attLbl.Top)
 $o.ContinueVisible = $bContinue.Visible
 $o.AccessName = $bContinue.AccessibleName
+# a refused password, then a new one: Continue and Enter must both reach Analyze again
+$script:Result = [pscustomobject]@{ container = [pscustomobject]@{ password_status = 'wrong' } }
+$script:PwdUsed = $true; $pwdBox.Clear(); Update-ReviewStepper; [System.Windows.Forms.Application]::DoEvents()
+$o.RefusedCurrent = $script:StepState.Current
+$pwdBox.Text = 'probe-retry'
+$bContinue.PerformClick(); [System.Windows.Forms.Application]::DoEvents()
+$o.RetryClickExpanded = $script:Expanded
+$o.RetryClickAnalyzeVisible = $bAnalyze.Visible
+$o.RetryClickActiveIsAnalyze = [bool]((Get-ActiveLeaf) -eq $bAnalyze)
+Open-ReviewStep 2; [void]$pwdBox.Focus(); [System.Windows.Forms.Application]::DoEvents()
+$ke3 = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Enter)
+[System.Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic,Instance').Invoke($pwdBox, @($ke3))
+[System.Windows.Forms.Application]::DoEvents()
+$o.RetryEnterExpanded = $script:Expanded
+$script:Result = $null
 ($o | ConvertTo-Json -Compress)
 $form.Dispose(); exit 0
 '@
@@ -790,6 +826,13 @@ $form.Dispose(); exit 0
         $script:ContR.EnterCalls | Should -Be 0
         $script:ContR.AnalyzeCalls | Should -Be 1
         $script:ContR.EmptyEnterExpanded | Should -Be 2   # Enter with an empty box does nothing
+    }
+    It 'after a refused password, a new one plus Continue or Enter reaches Analyze' {
+        $script:ContR.RefusedCurrent | Should -Be 2 -Because $script:ContOut
+        $script:ContR.RetryClickExpanded | Should -Be 3 -Because $script:ContOut
+        $script:ContR.RetryClickAnalyzeVisible | Should -BeTrue
+        $script:ContR.RetryClickActiveIsAnalyze | Should -BeTrue -Because $script:ContOut
+        $script:ContR.RetryEnterExpanded | Should -Be 3 -Because $script:ContOut
     }
     It 'keeps the tab order password box, Show, Continue and places Continue under the box and above the attachment passwords' {
         $script:ContR.TabPwd | Should -BeLessThan $script:ContR.TabShow

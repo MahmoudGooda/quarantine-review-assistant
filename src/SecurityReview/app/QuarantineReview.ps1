@@ -1325,10 +1325,17 @@ function Get-ReviewStepState([hashtable]$Facts) {
     # The package was opened but its password was refused (or absent): the next thing to do is step 2 again, not the decision.
     $rejected = [string]$Facts.PasswordRejected
     if ($result -and $rejected -in 'wrong', 'missing') {
-        $steps[1].State = 'Warning'
-        foreach ($i in 2, 3) { if ($steps[$i].State -eq 'Current') { $steps[$i].State = 'Pending' } }   # the step after a refused password waits
-        $steps[1].Summary = if ($rejected -eq 'wrong') { 'Wrong password - enter it again' } else { 'Password missing - enter it' }
-        $current = 2
+        if ($Facts.NewPassword) {
+            # The box is cleared when a run starts, so text in it is a new password: the next thing to do is to analyze again.
+            $steps[2].State = 'Current'; $steps[2].Summary = ''
+            $steps[3].State = 'Pending'
+            $current = 3
+        } else {
+            $steps[1].State = 'Warning'
+            foreach ($i in 2, 3) { if ($steps[$i].State -eq 'Current') { $steps[$i].State = 'Pending' } }   # the step after a refused password waits
+            $steps[1].Summary = if ($rejected -eq 'wrong') { 'Wrong password - enter it again' } else { 'Password missing - enter it' }
+            $current = 2
+        }
     }
     [pscustomobject]@{ Steps = $steps; Current = $current }
 }
@@ -1339,7 +1346,7 @@ function Get-ReviewFacts {
         $it = $script:ConfirmedPackage; $name = $it.Text
         if ($it.SubItems.Count -gt 1) { $size = $it.SubItems[1].Text }
     }
-    @{ FileName = $name; FileSize = $size; PasswordEntered = (($pwdBox.Text.Length -gt 0) -or $script:PwdUsed); Analyzing = [bool]$script:Run
+    @{ FileName = $name; FileSize = $size; PasswordEntered = (($pwdBox.Text.Length -gt 0) -or $script:PwdUsed); NewPassword = ($pwdBox.Text.Length -gt 0); Analyzing = [bool]$script:Run
        ResultShown = [bool]$script:Result; PasswordRejected = $(if ($script:Result) { [string]$script:Result.container.password_status } else { $null }); ElapsedSeconds = [int]$script:LastElapsed; RecordedDecision = $script:RecordedDecision }
 }
 
