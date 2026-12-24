@@ -207,9 +207,19 @@ function Sync-InboxLayout($Ctx) {
         return
     }
 
-    $detH = S 122
+    $dw = $cw - 2 * $pad
+    $priW = if ($k.BtnPrimary.Visible) { [Math]::Max((S 140), [Math]::Min((S 232), (Get-InboxTextWidth $k.BtnPrimary.Text $k.BtnPrimary.Font) + (S 48))) } else { 0 }
+    $secW = if ($k.BtnSec1.Visible) { [Math]::Max((S 120), [Math]::Min((S 226), (Get-InboxTextWidth $k.BtnSec1.Text $k.BtnSec1.Font) + (S 42))) } else { 0 }
+    $rightEdge = $dw - (S 16)
+    if ($k.BtnPrimary.Visible) { $rightEdge -= $priW + (S 10) }
+    if ($k.BtnSec1.Visible) { $rightEdge -= $secW + (S 10) }
+    $textW = [Math]::Max((S 120), ($rightEdge - (S 16)))
+    $d1H = if ($k.LblDetail1.Text) { [Math]::Max((S 20), (Measure-Wrapped $k.LblDetail1.Text $k.LblDetail1.Font $textW) + (S 2)) } else { 0 }
+    $d2H = if ($k.LblDetail2.Text) { [Math]::Max((S 20), (Measure-Wrapped $k.LblDetail2.Text $k.LblDetail2.Font $textW) + (S 2)) } else { 0 }
+    $needDetH = (S 62) + $d1H + $(if ($d2H -gt 0) { (S 2) + $d2H } else { 0 }) + (S 10)
+    $detH = [Math]::Max((S 122), $needDetH)
     $listH = [Math]::Max((S 80), ($areaBottom - $contentTop - $detH - (S 8)))
-    $k.List.SetBounds($pad, $contentTop, ($cw - 2 * $pad), $listH)
+    $k.List.SetBounds($pad, $contentTop, $dw, $listH)
     $avail = $k.List.ClientSize.Width - (S 2)
     if ($avail -gt 0 -and $k.List.Columns.Count -eq 7) {
         $wRec = S 96; $wSend = S 184; $wType = S 146; $wExp = S 62; $wHdr = S 122; $wStat = S 120
@@ -217,25 +227,19 @@ function Sync-InboxLayout($Ctx) {
         $widths = @($wRec, $wSend, $wSubj, $wType, $wExp, $wHdr, $wStat)
         for ($i = 0; $i -lt 7; $i++) { $k.List.Columns[$i].Width = $widths[$i] }
     }
-
-    $k.DetailCard.SetBounds($pad, ($k.List.Bottom + (S 8)), ($cw - 2 * $pad), $detH)
-    $dw = $k.DetailCard.ClientSize.Width
-    $priW = if ($k.BtnPrimary.Visible) { [Math]::Max((S 140), [Math]::Min((S 232), (Get-InboxTextWidth $k.BtnPrimary.Text $k.BtnPrimary.Font) + (S 48))) } else { 0 }
-    $secW = if ($k.BtnSec1.Visible) { [Math]::Max((S 120), [Math]::Min((S 226), (Get-InboxTextWidth $k.BtnSec1.Text $k.BtnSec1.Font) + (S 42))) } else { 0 }
-    $rightEdge = $dw - (S 16)
+    $k.DetailCard.SetBounds($pad, ($k.List.Bottom + (S 8)), $dw, $detH)
+    $btnEdge = $k.DetailCard.ClientSize.Width - (S 16)
     if ($k.BtnPrimary.Visible) {
-        $k.BtnPrimary.SetBounds(($rightEdge - $priW), (S 40), $priW, (S 38))
-        $rightEdge = $k.BtnPrimary.Left - (S 10)
+        $k.BtnPrimary.SetBounds(($btnEdge - $priW), (S 40), $priW, (S 38))
+        $btnEdge = $k.BtnPrimary.Left - (S 10)
     }
-    if ($k.BtnSec1.Visible) {
-        $k.BtnSec1.SetBounds(($rightEdge - $secW), (S 40), $secW, (S 38))
-        $rightEdge = $k.BtnSec1.Left - (S 10)
-    }
-    $textW = [Math]::Max((S 180), ($rightEdge - (S 16)))
+    if ($k.BtnSec1.Visible) { $k.BtnSec1.SetBounds(($btnEdge - $secW), (S 40), $secW, (S 38)) }
     $k.LblDetTitle.SetBounds((S 16), (S 12), $textW, (S 24))
     $k.LblDetSub.SetBounds((S 16), (S 38), $textW, (S 20))
-    $k.LblDetail1.SetBounds((S 16), (S 64), $textW, (S 20))
-    $k.LblDetail2.SetBounds((S 16), (S 88), $textW, (S 20))
+    $k.LblDetail1.Visible = ($d1H -gt 0)
+    if ($d1H -gt 0) { $k.LblDetail1.SetBounds((S 16), (S 62), $textW, $d1H) }
+    $k.LblDetail2.Visible = ($d2H -gt 0)
+    if ($d2H -gt 0) { $k.LblDetail2.SetBounds((S 16), ((S 62) + $d1H + (S 2)), $textW, $d2H) }
 }
 
 function Format-InboxChipText($Chip) {
@@ -405,8 +409,8 @@ function Initialize-InboxWindow {
     $detCard = New-QraCard
     $lblDetTitle = New-Object System.Windows.Forms.Label; $lblDetTitle.Font = New-Font 12 'Bold'; $lblDetTitle.ForeColor = $C.Text; $lblDetTitle.BackColor = $C.Card; $lblDetTitle.Tag = 'data'; $lblDetTitle.AutoEllipsis = $true
     $lblDetSub = New-Object System.Windows.Forms.Label; $lblDetSub.Font = New-Font 9.5; $lblDetSub.ForeColor = $C.TextMuted; $lblDetSub.BackColor = $C.Card; $lblDetSub.Tag = 'data'; $lblDetSub.AutoEllipsis = $true
-    $lblDet1 = New-Object System.Windows.Forms.Label; $lblDet1.Font = New-Font 9.5; $lblDet1.ForeColor = $C.TextMuted; $lblDet1.BackColor = $C.Card; $lblDet1.AutoEllipsis = $true
-    $lblDet2 = New-Object System.Windows.Forms.Label; $lblDet2.Font = New-Font 9.5; $lblDet2.ForeColor = $C.TextMuted; $lblDet2.BackColor = $C.Card; $lblDet2.AutoEllipsis = $true
+    $lblDet1 = New-Object System.Windows.Forms.Label; $lblDet1.Font = New-Font 9.5; $lblDet1.ForeColor = $C.TextMuted; $lblDet1.BackColor = $C.Card; $lblDet1.Tag = 'wrap'
+    $lblDet2 = New-Object System.Windows.Forms.Label; $lblDet2.Font = New-Font 9.5; $lblDet2.ForeColor = $C.TextMuted; $lblDet2.BackColor = $C.Card; $lblDet2.Tag = 'wrap'
     $btnPri = New-QraButton '' 'Primary'; $btnPri.Font = New-Font 9.5 'Bold'; $btnPri.AccessibleName = 'Primary action'
     $btnSec1 = New-QraButton '' 'Secondary'; $btnSec1.Font = New-Font 9.5; $btnSec1.AccessibleName = 'Secondary action'
     $btnSec2 = New-QraButton '' 'Secondary'; $btnSec2.Visible = $false; $btnSec2.AccessibleName = 'Additional action'

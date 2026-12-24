@@ -114,9 +114,17 @@ foreach (`$m in `$modes) {
                     `$issues.Add("`$(`$m.Name)/`${st}: OUT `$(`$k.GetType().Name) '`$(`$k.Text)' (`$(`$k.Left),`$(`$k.Top),`$(`$k.Right),`$(`$k.Bottom)) vs `$(`$cw)x`$(`$ch)")
                 }
                 if (`$k -is [System.Windows.Forms.Label] -and `$k.Text -and `$k.Tag -ne 'data') {
-                    `$need = [System.Windows.Forms.TextRenderer]::MeasureText(`$k.Text, `$k.Font, (New-Object System.Drawing.Size(10000, 100)), `$flSingle).Width
-                    if (`$need -gt (`$k.Width + 2)) {
-                        `$issues.Add("`$(`$m.Name)/`${st}: CLIP_LBL '`$(`$k.Text)' need=`$need has=`$(`$k.Width)")
+                    if (`$k.Tag -eq 'wrap') {
+                        `$flWrap = [System.Windows.Forms.TextFormatFlags]::WordBreak -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
+                        `$needH = [System.Windows.Forms.TextRenderer]::MeasureText(`$k.Text, `$k.Font, (New-Object System.Drawing.Size([Math]::Max(10, `$k.Width), 0)), `$flWrap).Height
+                        if (`$needH -gt (`$k.Height + 2)) {
+                            `$issues.Add("`$(`$m.Name)/`${st}: CLIP_WRAP '`$(`$k.Text)' needH=`$needH hasH=`$(`$k.Height)")
+                        }
+                    } else {
+                        `$need = [System.Windows.Forms.TextRenderer]::MeasureText(`$k.Text, `$k.Font, (New-Object System.Drawing.Size(10000, 100)), `$flSingle).Width
+                        if (`$need -gt (`$k.Width + 2)) {
+                            `$issues.Add("`$(`$m.Name)/`${st}: CLIP_LBL '`$(`$k.Text)' need=`$need has=`$(`$k.Width)")
+                        }
                     }
                 }
                 if (`$k.GetType().FullName -eq 'QraUi.ModernButton' -and `$k.Text) {
