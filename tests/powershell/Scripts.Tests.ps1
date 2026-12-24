@@ -1,12 +1,10 @@
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Pester 5. Run from the repo root:  Invoke-Pester tests/powershell
 
 BeforeDiscovery {
     $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $ps1Files = Get-ChildItem -LiteralPath $repo -Recurse -Filter '*.ps1' -File |
         Where-Object { $_.FullName -notmatch '[\\/](\.venv|dist|\.git|node_modules|\.superpowers)[\\/]' } |
-        ForEach-Object { @{ Name = $_.FullName.Substring($repo.Length + 1); Path = $_.FullName } }
-    $runtimePs1 = Get-ChildItem -LiteralPath (Join-Path $repo 'src\SecurityReview') -Recurse -Filter '*.ps1' -File |
         ForEach-Object { @{ Name = $_.FullName.Substring($repo.Length + 1); Path = $_.FullName } }
     $runtimeCmd = Get-ChildItem -LiteralPath (Join-Path $repo 'src\SecurityReview') -Filter '*.cmd' -File |
         ForEach-Object { @{ Name = $_.FullName.Substring($repo.Length + 1); Path = $_.FullName } }
@@ -33,7 +31,7 @@ Describe 'Analyzer runtime imports' {
 }
 
 Describe 'Runtime file encoding (the launcher and Windows PowerShell 5.1 depend on it)' {
-    It '<Name> has CRLF line endings and a UTF-8 BOM' -ForEach $runtimePs1 {
+    It '<Name> has CRLF line endings and a UTF-8 BOM' -ForEach $ps1Files {
         $bytes = [System.IO.File]::ReadAllBytes($Path)
         $bytes[0..2] | Should -Be @(0xEF, 0xBB, 0xBF)
         $text = [System.Text.Encoding]::UTF8.GetString($bytes)

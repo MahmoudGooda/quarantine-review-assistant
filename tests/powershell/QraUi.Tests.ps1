@@ -1,4 +1,4 @@
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 # Pester 5. Shared UI kit (src/SecurityReview/app/QraUi.ps1). Run from the repo root:  Invoke-Pester tests/powershell
 
 BeforeAll {

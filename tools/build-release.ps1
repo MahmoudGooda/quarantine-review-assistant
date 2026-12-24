@@ -1,4 +1,4 @@
-# Builds dist\QuarantineReviewAssistant-<version>.zip from src\SecurityReview and writes its SHA256.
+﻿# Builds dist\QuarantineReviewAssistant-<version>.zip from src\SecurityReview and writes its SHA256.
 # The ZIP contains the runtime files and distribution notices under a top-level "SecurityReview" folder.
 # Works in Windows PowerShell 5.1 and PowerShell 7. Entry names always use "/" and timestamps are fixed,
 # so the same sources give the same ZIP when built with the same PowerShell version.
