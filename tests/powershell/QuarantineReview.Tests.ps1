@@ -1023,6 +1023,22 @@ Describe 'Review window: Decision tab scroll reachability (child process)' {
             $file = Join-Path $root 'app\QuarantineReview.ps1'
             $text = [IO.File]::ReadAllText($file)
             $probe = @'
+function Find-RightOverflows($parent) {
+    $hits = New-Object System.Collections.Generic.List[string]
+    $pw = $parent.ClientSize.Width
+    foreach ($c in $parent.Controls) {
+        if (-not $c.Visible) { continue }
+        if ($c.Right -gt $pw) {
+            $t = ([string]$c.Text -replace '\r?\n', ' ')
+            if ($t.Length -gt 24) { $t = $t.Substring(0, 24) }
+            [void]$hits.Add("$($parent.GetType().Name)($pw)->$($c.GetType().Name)(L=$($c.Left),W=$($c.Width),R=$($c.Right),T=$t)")
+        }
+        if ($c.Controls.Count -gt 0) {
+            foreach ($sub in (Find-RightOverflows $c)) { [void]$hits.Add($sub) }
+        }
+    }
+    return $hits.ToArray()
+}
 $warnBar.Visible = $false
 $form.ShowInTaskbar = $false; $form.Opacity = 0; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-32000, -32000)
 $form.MinimumSize = New-Object System.Drawing.Size(600, 400)
@@ -1042,17 +1058,22 @@ foreach ($sz in @(@(1366, 768), @(1024, 768))) {
         $decPanel.AutoScrollPosition = New-Object System.Drawing.Point(0, 99999)
         [System.Windows.Forms.Application]::DoEvents()
         $disc = @($decPanel.Controls | Where-Object { $_.Text -like 'Confidence reflects*' })[0]
+        $ovs = @(Find-RightOverflows $decPanel)
         $rows += [pscustomobject]@{
             Win         = "$($sz[0])x$($sz[1])"
             Sample      = $sp
             InitScrollY = $initY
+            DiscFound   = [bool]$disc
+            DiscRight   = if ($disc) { $disc.Right } else { -1 }
             DiscBottom  = if ($disc) { $disc.Bottom } else { -1 }
+            ClientW     = $decPanel.ClientSize.Width
             ClientH     = $decPanel.ClientSize.Height
             HScroll     = [bool]$decPanel.HorizontalScroll.Visible
+            Overflows   = $ovs
         }
     }
 }
-($rows | ConvertTo-Json -Compress)
+($rows | ConvertTo-Json -Compress -Depth 4)
 $form.Dispose(); exit 0
 '@
             $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
@@ -1062,7 +1083,7 @@ $form.Dispose(); exit 0
             $env:QRA_DEC_SAMPLES = $sampleDir
             if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
             try {
-                foreach ($dpi in @(96, 120)) {
+                foreach ($dpi in @(96, 120, 144)) {
                     $psi = New-Object System.Diagnostics.ProcessStartInfo
                     $psi.FileName = $script:EngineExe
                     $psi.Arguments = ('-NoProfile -STA -ExecutionPolicy Bypass -File "{0}" -ScreenshotDpi {1}' -f $file, $dpi)
@@ -1087,9 +1108,13 @@ $form.Dispose(); exit 0
                                 Win         = [string]$row.Win
                                 Sample      = [string]$row.Sample
                                 InitScrollY = [int]$row.InitScrollY
+                                DiscFound   = [bool]$row.DiscFound
+                                DiscRight   = [int]$row.DiscRight
                                 DiscBottom  = [int]$row.DiscBottom
+                                ClientW     = [int]$row.ClientW
                                 ClientH     = [int]$row.ClientH
                                 HScroll     = [bool]$row.HScroll
+                                Overflows   = @($row.Overflows | Where-Object { $_ })
                             }
                         }
                     }
@@ -1101,15 +1126,20 @@ $form.Dispose(); exit 0
         }
     }
 
-    It 'starts scrolled to the top and scrolls all the way past the disclaimer without horizontal overflow at 96 and 120 DPI' {
+    It 'starts scrolled to the top and scrolls all the way past the disclaimer without horizontal overflow at 96, 120 and 144 DPI' {
         if (-not $script:DecHavePython) { Set-ItResult -Skipped -Because 'python is not on PATH'; return }
-        $script:DecScrollRows.Count | Should -Be 8 -Because $script:DecScrollOut
+        $script:DecScrollRows.Count | Should -Be 12 -Because $script:DecScrollOut
         foreach ($row in $script:DecScrollRows) {
             $ctx = "$($row.Sample) @ $($row.Win) $($row.Dpi) DPI"
             $row.InitScrollY | Should -Be 0 -Because "$ctx should start at the top"
-            $row.DiscBottom | Should -BeGreaterThan 0 -Because "$ctx disclaimer label must exist"
+            $row.DiscFound | Should -BeTrue -Because "$ctx disclaimer label must exist"
+            $row.DiscRight | Should -BeLessOrEqual $row.ClientW -Because "$ctx disclaimer right ($($row.DiscRight)) must fit inside ClientSize.Width ($($row.ClientW))"
+            if ($row.ClientH -gt 0) {
+                $row.DiscBottom | Should -BeGreaterThan 0 -Because "$ctx disclaimer bottom must be positive when ClientSize.Height ($($row.ClientH)) > 0"
+            }
             $row.DiscBottom | Should -BeLessOrEqual $row.ClientH -Because "$ctx disclaimer bottom ($($row.DiscBottom)) must fit inside ClientSize.Height ($($row.ClientH))"
             $row.HScroll | Should -BeFalse -Because "$ctx must not show a horizontal scrollbar"
+            $row.Overflows.Count | Should -Be 0 -Because "$ctx nested right-edge overflows: $($row.Overflows -join '; ')"
         }
     }
 }

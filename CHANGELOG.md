@@ -7,6 +7,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ### Fixed
 - Review window: after a wrong or missing download password, typing a new one and pressing Continue or Enter now moves to Analyze again.
+- Review window: the Decision tab now scrolls to its last line and wraps on small screens.
 - PowerShell 7: the UI kit now builds, so both windows look as they do on Windows PowerShell 5.1 instead of falling back to plain controls.
 
 ### Changed
