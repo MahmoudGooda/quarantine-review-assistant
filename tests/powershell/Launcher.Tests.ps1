@@ -9,6 +9,7 @@ BeforeAll {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     . (Join-Path $script:Repo 'src\SecurityReview\app\QraUi.ps1')
+    . (Join-Path $script:Repo 'src\SecurityReview\app\PowerShellEngine.ps1')
 
     $tokens = $null; $errs = $null
     $script:LauncherAst = [System.Management.Automation.Language.Parser]::ParseFile($script:LauncherPath, [ref]$tokens, [ref]$errs)
@@ -55,19 +56,60 @@ Describe 'Launcher: non-blocking readiness' {
     }
     It 'readiness checks run in a runspace' {
         Import-LauncherFunction 'Get-ReadinessVariables'
-        $fns = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess')
+        $fns = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess', 'Get-PowerShellEngineCheck')
         Import-LauncherFunction $fns
-        $fns += 'Get-QraConfiguredDomain'
+        $fns += @('Get-QraConfiguredDomain', 'Test-QraUseWindowsPowerShellOverride', 'Test-QraStorePowerShellPath', 'ConvertTo-QraPowerShellVersion', 'Get-QraWindowsPowerShellExe', 'Get-QraPwshFileVersion', 'Get-QraInstalledPowerShell7Candidates', 'Get-QraPowerShellEngine')
         $work = Start-QraWork { Get-ReadinessChecks } -Variables (Get-ReadinessVariables) -Functions $fns
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
         while (-not (Test-QraWork $work) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
         Test-QraWork $work | Should -BeTrue
         $res = Complete-QraWork $work
         # the real checks may report a non-terminating error on some PCs: the rows are what matters, not an empty Error
-        @($res.Output).Count | Should -BeGreaterOrEqual 5
+        @($res.Output).Count | Should -BeGreaterOrEqual 6
         $py = @($res.Output | Where-Object { $_.Id -eq 'python' })
         $py.Count | Should -Be 1
         $py[0].Status | Should -Be 'FAIL'
+        $pe = @($res.Output | Where-Object { $_.Id -eq 'psengine' })
+        $pe.Count | Should -Be 1
+    }
+    It 'reports PowerShell engine readiness accurately including the Store MSI notice' {
+        Import-LauncherFunction 'New-Check', 'Get-PowerShellEngineCheck', 'Get-StoreInstallHelpText'
+        $msi = [pscustomobject]@{ Supported = $true; Engine = 'PowerShell7'; Version = '7.6.11'; InstallKind = 'MSI'; StoreDetected = $false; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $rMsi = Get-PowerShellEngineCheck $msi
+        $rMsi.Id | Should -Be 'psengine'
+        $rMsi.Status | Should -Be 'OK'
+        $rMsi.Detail | Should -Match '7\.6\.11'
+
+        $store = [pscustomobject]@{ Supported = $true; Engine = 'PowerShell7'; Version = '7.6.11'; InstallKind = 'Store'; StoreDetected = $true; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $rStore = Get-PowerShellEngineCheck $store
+        $rStore.Status | Should -Be 'WARN'
+        $rStore.Blocking | Should -BeFalse
+        $rStore.Action | Should -Be 'How?'
+        $rStore.Detail | Should -Be 'PowerShell 7 from Microsoft Store cannot run in Sandbox; install PowerShell 7 from the MSI.'
+        ($rStore.Detail -split '\s+').Count | Should -BeLessOrEqual 20
+        $help = Get-StoreInstallHelpText
+        @($help -split '\r?\n' | Where-Object { $_ -match '^\d+\.' }).Count | Should -BeLessOrEqual 5
+        @($help -split '\r?\n' | Where-Object { $_ -match '^\d+\.' }).Count | Should -BeGreaterOrEqual 1
+        $help | Should -Match 'MSI'
+        $help | Should -Match 'Program Files\\PowerShell\\7'
+        $help | Should -Not -Match 'https?://'
+
+        $forced = [pscustomobject]@{ Supported = $true; Engine = 'WindowsPowerShell'; Version = '5.1'; InstallKind = 'BuiltIn'; StoreDetected = $false; ForcedWindowsPowerShell = $true; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $rForced = Get-PowerShellEngineCheck $forced
+        $rForced.Status | Should -Be 'OK'
+        $rForced.Detail | Should -Match 'QRA_USE_PS51'
+        $rForced.Detail | Should -Match '5\.1'
+
+        $win51 = [pscustomobject]@{ Supported = $true; Engine = 'WindowsPowerShell'; Version = '5.1'; InstallKind = 'BuiltIn'; StoreDetected = $false; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $r51 = Get-PowerShellEngineCheck $win51
+        $r51.Status | Should -Be 'OK'
+        $r51.Detail | Should -Match 'Windows PowerShell 5\.1'
+
+        $old7 = [pscustomobject]@{ Supported = $true; Engine = 'WindowsPowerShell'; Version = '5.1'; InstallKind = 'BuiltIn'; StoreDetected = $false; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = '7.4.6'; ErrorMessage = '' }
+        $rOld = Get-PowerShellEngineCheck $old7
+        $rOld.Status | Should -Be 'OK'
+        $rOld.Detail | Should -Match 'Windows PowerShell 5\.1'
+        $rOld.Detail | Should -Match '7\.4\.6'
     }
     It 'readiness work failure becomes a WARN row' {
         Import-LauncherFunction 'ConvertTo-ReadinessResult', 'New-Check'
@@ -889,8 +931,10 @@ Describe 'Launcher: sandbox profile settings' {
         $global:Reports = Join-Path $TestDrive 'Reports'
         $global:Root = Join-Path $TestDrive 'tool root & more'
         New-Item -ItemType Directory -Force -Path $global:Root | Out-Null
-        function Get-Wsb([bool]$exportOn, [bool]$protectedClient, [bool]$compat) {   # not named $reports: the launcher function reads $Reports (PowerShell names are case-insensitive)
-            $path = Write-SandboxProfile $exportOn $protectedClient $compat
+        $script:Win51Engine = [pscustomobject]@{ SandboxEngine = 'WindowsPowerShell'; SandboxExe = 'powershell.exe'; SandboxPwshHostDir = $null }
+        $script:Pwsh7Engine = [pscustomobject]@{ SandboxEngine = 'PowerShell7'; SandboxExe = 'C:\Pwsh\pwsh.exe'; SandboxPwshHostDir = 'C:\Program Files\PowerShell\7' }
+        function Get-Wsb([bool]$exportOn, [bool]$protectedClient, [bool]$compat, $engine = $script:Win51Engine) {   # not named $reports: the launcher function reads $Reports (PowerShell names are case-insensitive)
+            $path = Write-SandboxProfile $exportOn $protectedClient $compat $engine
             [xml][IO.File]::ReadAllText($path)
         }
         function Get-Mapping($xml, [string]$sandboxFolder) {
@@ -937,6 +981,63 @@ Describe 'Launcher: sandbox profile settings' {
     It 'starts the review window in the Sandbox and nothing else' {
         $x = Get-Wsb $true $false $false
         $x.Configuration.LogonCommand.Command | Should -Be 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        (Get-Mapping $x 'C:\Pwsh').Count | Should -Be 0
+    }
+    It 'maps host MSI PowerShell 7 read-only into C:\Pwsh and keeps networking disabled' {
+        foreach ($combo in @(@($true, $false, $false), @($true, $true, $false), @($false, $false, $true))) {
+            $x = Get-Wsb $combo[0] $combo[1] $combo[2] $script:Pwsh7Engine
+            $x.Configuration.Networking | Should -Be 'Disable'
+            $pm = @(Get-Mapping $x 'C:\Pwsh')
+            $pm.Count | Should -Be 1
+            $pm[0].ReadOnly | Should -Be 'true'
+            $pm[0].HostFolder | Should -Be 'C:\Program Files\PowerShell\7'
+            $x.Configuration.LogonCommand.Command | Should -Be 'C:\Pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        }
+    }
+    It 'keeps Sandbox on built-in 5.1 with no C:\Pwsh mapping for Store or forced-5.1 engines' {
+        $store = [pscustomobject]@{ SandboxEngine = 'WindowsPowerShell'; SandboxExe = 'powershell.exe'; SandboxPwshHostDir = $null; StoreDetected = $true }
+        $forced = [pscustomobject]@{ SandboxEngine = 'WindowsPowerShell'; SandboxExe = 'powershell.exe'; SandboxPwshHostDir = $null; ForcedWindowsPowerShell = $true }
+        foreach ($eng in @($store, $forced)) {
+            $x = Get-Wsb $false $false $false $eng
+            $x.Configuration.Networking | Should -Be 'Disable'
+            (Get-Mapping $x 'C:\Pwsh').Count | Should -Be 0
+            $x.Configuration.LogonCommand.Command | Should -Be 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        }
+    }
+}
+
+Describe 'Launcher: engine wiring' {
+    BeforeAll {
+        $script:LauncherText = [System.IO.File]::ReadAllText($script:LauncherPath)
+        $global:AppDir = Join-Path $script:Repo 'src\SecurityReview\app'
+    }
+    AfterAll { Remove-Variable -Name AppDir -Scope Global -ErrorAction SilentlyContinue }
+
+    It 'builds Enable-Sandbox elevation arguments using the selected engine' {
+        Import-LauncherFunction 'Get-SandboxEnableStartSpec'
+        foreach ($exe in @('C:\Program Files\PowerShell\7\pwsh.exe', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))) {
+            $eng = [pscustomobject]@{ Supported = $true; HostExe = $exe; ErrorMessage = '' }
+            $spec = Get-SandboxEnableStartSpec -ResultFile 'C:\Temp\r.json' -Engine $eng
+            $spec.FilePath | Should -Be $exe
+            $spec.ArgumentList[0] | Should -Be '-NoProfile'
+            $spec.ArgumentList[1] | Should -Be '-ExecutionPolicy'
+            $spec.ArgumentList[2] | Should -Be 'Bypass'
+            $spec.ArgumentList[3] | Should -Be '-File'
+            $spec.ArgumentList[5] | Should -Be '-ResultFile'
+        }
+    }
+
+    It 'checks both powershell and pwsh in single-instance wake-up' {
+        $script:LauncherText | Should -Match "Get-Process -Name 'powershell', 'pwsh'"
+    }
+
+    It 'invokes the engine hand-off guard before Add-Type and creating windows' {
+        $srcIdx = $script:LauncherText.IndexOf("PowerShellEngine.ps1")
+        $hoIdx = $script:LauncherText.IndexOf("Invoke-QraEngineHandoff")
+        $atIdx = $script:LauncherText.IndexOf("Add-Type -AssemblyName System.Windows.Forms")
+        $srcIdx | Should -BeGreaterThan 0
+        $hoIdx | Should -BeGreaterThan $srcIdx
+        $hoIdx | Should -BeLessThan $atIdx
     }
 }
 

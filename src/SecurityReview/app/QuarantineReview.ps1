@@ -8,6 +8,13 @@ if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSp
     exit 1
 }
 
+. (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
+if (-not $Screenshot -and $env:USERNAME -ne 'WDAGUtilityAccount') {
+    $handoffArgs = if ($AllowHost) { @('-AllowHost') } else { @() }
+    $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath -ScriptArgs $handoffArgs
+    if (-not $handoff.Continue) { exit $handoff.ExitCode }
+}
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (crisp ClearType) like the kit's painted text, not the .NET Framework GDI+ default.

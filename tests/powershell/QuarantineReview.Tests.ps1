@@ -85,6 +85,15 @@ Describe 'Review window: source conventions' {
     It 'defines the helpers Task 5 builds on' {
         foreach ($n in 'ConvertTo-AnalysisStage', 'Stop-Analysis', 'Set-ResultsMode') { $script:ReviewFunctions.ContainsKey($n) | Should -BeTrue }
     }
+    It 'invokes the engine hand-off guard before Add-Type and creating windows (skipping inside Sandbox)' {
+        $srcIdx = $script:Text.IndexOf("PowerShellEngine.ps1")
+        $hoIdx = $script:Text.IndexOf("Invoke-QraEngineHandoff")
+        $atIdx = $script:Text.IndexOf("Add-Type -AssemblyName System.Windows.Forms")
+        $srcIdx | Should -BeGreaterThan 0
+        $hoIdx | Should -BeGreaterThan $srcIdx
+        $hoIdx | Should -BeLessThan $atIdx
+        $script:Text.Substring($srcIdx, $atIdx - $srcIdx) | Should -Match "WDAGUtilityAccount"
+    }
 }
 
 Describe 'Review window: explanations for newly reached files' {

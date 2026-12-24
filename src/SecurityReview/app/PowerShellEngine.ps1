@@ -187,7 +187,7 @@ function Get-QraPowerShellEngine {
     }
 
     $list = if ($null -eq $Candidates) { @(Get-QraInstalledPowerShell7Candidates) } else { @($Candidates | Where-Object { $_ }) }
-    $min = $script:QraMinPowerShell7Version
+    $min = if ($script:QraMinPowerShell7Version) { $script:QraMinPowerShell7Version } else { [version]'7.6.0' }
     $older = @($list | Where-Object { $_.Version -and $_.Version.Major -eq 7 -and $_.Version -lt $min } | Sort-Object Version -Descending)
     $olderVer = if ($older.Count -gt 0) { [string]$older[0].Version } else { '' }
     $supportedMsi = @($list | Where-Object { $_.InstallKind -eq 'MSI' -and $_.Version -and $_.Version -ge $min } | Sort-Object Version -Descending)
@@ -284,9 +284,10 @@ function Get-QraEngineHandoffDecision {
     if (-not $Engine.Supported) {
         return [pscustomobject]@{ Action = 'Fail'; TargetExe = ''; Message = [string]$Engine.ErrorMessage }
     }
+    $min = if ($script:QraMinPowerShell7Version) { $script:QraMinPowerShell7Version } else { [version]'7.6.0' }
     $onCorrectEngine = (
         ($Engine.Engine -eq 'WindowsPowerShell' -and $CurrentMajor -eq 5) -or
-        ($Engine.Engine -eq 'PowerShell7' -and $CurrentMajor -ge 7 -and $CurrentVersion -and $CurrentVersion -ge $script:QraMinPowerShell7Version)
+        ($Engine.Engine -eq 'PowerShell7' -and $CurrentMajor -ge 7 -and $CurrentVersion -and $CurrentVersion -ge $min)
     )
     if ($onCorrectEngine) {
         return [pscustomobject]@{ Action = 'Continue'; TargetExe = ''; Message = '' }

@@ -9,6 +9,12 @@ if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSp
     exit 1
 }
 
+. (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
+if ((-not $Screenshot) -and (-not $NoGui) -and ($env:USERNAME -ne 'WDAGUtilityAccount')) {
+    $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath
+    if (-not $handoff.Continue) { exit $handoff.ExitCode }
+}
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -329,7 +335,7 @@ if ($startGui) {
     if (-not $mutexMine) {
         # Another launcher is running: bring its window forward and leave without building anything.
         try {
-            $other = @(Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.MainWindowTitle -like 'Quarantine Review Assistant * - Host Launcher' })[0]
+            $other = @(Get-Process -Name 'powershell', 'pwsh' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.MainWindowTitle -like 'Quarantine Review Assistant * - Host Launcher' })[0]
             if ($other -and $other.MainWindowHandle -ne [IntPtr]::Zero -and [string]$ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
                 if (-not ('QRA.Wake' -as [type])) {
                     Add-Type -Namespace QRA -Name Wake -ErrorAction Stop -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'
@@ -408,7 +414,7 @@ $PySha256     = 'a93abe456ab01bd96d7a085b3cdb6566b3063f4241360d114142fbdb07f0a31
 $QuarantineUrl = 'https://security.microsoft.com/quarantine'
 $SandboxFeature = 'Containers-DisposableClientVM'
 # Functions the background readiness runspace needs (Get-ReadinessChecks and everything it calls).
-$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess')
+$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess', 'Get-PowerShellEngineCheck', 'Test-QraUseWindowsPowerShellOverride', 'Test-QraStorePowerShellPath', 'ConvertTo-QraPowerShellVersion', 'Get-QraWindowsPowerShellExe', 'Get-QraPwshFileVersion', 'Get-QraInstalledPowerShell7Candidates', 'Get-QraPowerShellEngine')
 
 # ---------------------------------------------------------------- layout (runs after scaling, so everything here uses S())
 $script:LayoutReady = $false
@@ -463,6 +469,48 @@ function Test-SandboxClient {
 
 function New-Check($id, $name, $status, $detail, $actionText = $null, $blocking = $false) {
     [pscustomobject]@{ Id = $id; Name = $name; Status = $status; Detail = $detail; Action = $actionText; Blocking = $blocking }
+}
+
+function Get-StoreInstallHelpText {
+    @(
+        'Windows Sandbox cannot run PowerShell 7 installed from the Microsoft Store. Until you switch to the MSI, Sandbox reviews use built-in Windows PowerShell 5.1.',
+        '',
+        '1. Open the official PowerShell releases page from Microsoft.',
+        '2. Download the Windows x64 MSI installer for PowerShell 7.6 or later.',
+        '3. Run the MSI and keep the default folder (C:\Program Files\PowerShell\7).',
+        '4. Close this launcher and start Start-Here.cmd again.'
+    ) -join "`r`n"
+}
+
+function Get-PowerShellEngineCheck($engine = $null) {
+    if ($null -eq $engine) { $engine = Get-QraPowerShellEngine }
+    if (-not $engine.Supported) {
+        return (New-Check 'psengine' 'PowerShell engine' 'FAIL' ([string]$engine.ErrorMessage) $null $true)
+    }
+    if ($engine.StoreDetected) {
+        return (New-Check 'psengine' 'PowerShell engine' 'WARN' 'PowerShell 7 from Microsoft Store cannot run in Sandbox; install PowerShell 7 from the MSI.' 'How?')
+    }
+    if ($engine.ForcedWindowsPowerShell) {
+        return (New-Check 'psengine' 'PowerShell engine' 'OK' 'Windows PowerShell 5.1 (forced by QRA_USE_PS51).')
+    }
+    if ($engine.Engine -eq 'PowerShell7') {
+        return (New-Check 'psengine' 'PowerShell engine' 'OK' "PowerShell $($engine.Version) (MSI) on host and in Sandbox.")
+    }
+    if ($engine.IgnoredOlderPowerShell7Version) {
+        return (New-Check 'psengine' 'PowerShell engine' 'OK' "Windows PowerShell 5.1 (PowerShell $($engine.IgnoredOlderPowerShell7Version) is below 7.6 and ignored).")
+    }
+    return (New-Check 'psengine' 'PowerShell engine' 'OK' 'Windows PowerShell 5.1.')
+}
+
+function Get-SandboxEnableStartSpec([Parameter(Mandatory = $true)][string]$ResultFile, $Engine = $null) {
+    if ($null -eq $Engine) { $Engine = Get-QraPowerShellEngine }
+    if (-not $Engine.Supported -or -not $Engine.HostExe) {
+        throw ([string]$(if ($Engine.ErrorMessage) { $Engine.ErrorMessage } else { 'No supported PowerShell engine was found.' }))
+    }
+    [pscustomobject]@{
+        FilePath     = [string]$Engine.HostExe
+        ArgumentList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $AppDir 'Enable-Sandbox.ps1') + '"'), '-ResultFile', ('"' + $ResultFile + '"'))
+    }
 }
 
 function Get-ReadinessChecks {
@@ -562,7 +610,10 @@ function Get-ReadinessChecks {
     # 7. Organisation settings
     $checks.Add((Get-OrgConfigCheck))
 
-    # 8. Running sandbox
+    # 8. PowerShell engine
+    $checks.Add((Get-PowerShellEngineCheck))
+
+    # 9. Running sandbox
     if (Get-SandboxProcess) {
         $checks.Add((New-Check 'running' 'Sandbox session' 'INFO' 'A Windows Sandbox window is already open. Only one session can run at a time - close it before launching a new review.'))
     }
@@ -753,11 +804,14 @@ function Get-OrgConfigCheck {
 }
 
 # ---------------------------------------------------------------- sandbox profile
-function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$compat) {
+function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$compat, $engine = $null) {
+    if ($null -eq $engine) { $engine = Get-QraPowerShellEngine }
     New-Item -ItemType Directory -Force -Path $ProfilesDir | Out-Null
     $hostRoot = [System.Security.SecurityElement]::Escape($Root)
     $hostReports = [System.Security.SecurityElement]::Escape($Reports)
-    $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+    $usePwsh = ($engine -and $engine.SandboxEngine -eq 'PowerShell7' -and $engine.SandboxPwshHostDir)
+    $sandboxExe = if ($usePwsh) { 'C:\Pwsh\pwsh.exe' } else { 'powershell.exe' }
+    $cmd = "$sandboxExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1"
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine('<Configuration>')
     [void]$sb.AppendLine('  <Networking>Disable</Networking>')
@@ -769,6 +823,10 @@ function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$comp
     }
     [void]$sb.AppendLine('  <MappedFolders>')
     [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostRoot</HostFolder><SandboxFolder>C:\Review</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>")
+    if ($usePwsh) {
+        $hostPwsh = [System.Security.SecurityElement]::Escape([string]$engine.SandboxPwshHostDir)
+        [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostPwsh</HostFolder><SandboxFolder>C:\Pwsh</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>")
+    }
     if ($allowReports) {
         New-Item -ItemType Directory -Force -Path $Reports | Out-Null
         [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostReports</HostFolder><SandboxFolder>C:\Reports</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>")
@@ -1486,7 +1544,7 @@ function Render-Checks {
         }
         $btn = $null
         if ($ch.Action) {
-            $variant = 'Secondary'
+            $variant = if ($ch.Action -eq 'How?') { 'Link' } else { 'Secondary' }
             if (-not $primaryTaken -and $ch.Blocking -and $ch.Status -in 'FAIL', 'WARN') { $variant = 'Primary'; $primaryTaken = $true }
             $btn = New-QraButton ([string]$ch.Action) $variant
             $btn.Tag = $ch.Id
@@ -2170,6 +2228,9 @@ function Invoke-CheckAction([string]$id, [string]$label) {
             Set-OverallBusy 'Waiting for you to close Notepad...'
             $timer.Start()
         }
+        'psengine' {
+            [System.Windows.Forms.MessageBox]::Show((Get-StoreInstallHelpText), 'Install PowerShell 7 from the MSI', 'OK', 'Information') | Out-Null
+        }
         'sandbox' {
             $msg = "This turns on the Windows feature 'Windows Sandbox'.`r`n`r`n" +
                    "- Windows will ask for administrator approval (UAC).`r`n" +
@@ -2178,8 +2239,8 @@ function Invoke-CheckAction([string]$id, [string]$label) {
             if ([System.Windows.Forms.MessageBox]::Show($msg, 'Install Windows Sandbox', 'OKCancel', 'Information') -ne 'OK') { return }
             $result = Join-Path $env:TEMP ('qra-enable-' + [guid]::NewGuid().ToString('N') + '.json')
             try {
-                $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -PassThru -ArgumentList @(
-                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $AppDir 'Enable-Sandbox.ps1') + '"'), '-ResultFile', ('"' + $result + '"'))
+                $spec = Get-SandboxEnableStartSpec -ResultFile $result
+                $p = Start-Process -FilePath $spec.FilePath -Verb RunAs -PassThru -ArgumentList $spec.ArgumentList
             } catch {
                 [System.Windows.Forms.MessageBox]::Show("Administrator approval was cancelled or is not available.`r`n`r`nAsk an administrator to run (elevated PowerShell):`r`nEnable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All", 'Not installed', 'OK', 'Warning') | Out-Null
                 return
