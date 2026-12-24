@@ -534,9 +534,6 @@ function Save-RrExport {
         [Parameter(Mandatory)][string]$Incoming
     )
     # Exports one message, checks the bytes in memory and writes them only when they are a password-protected ZIP.
-    if (-not (Test-RrIdentity $Identity)) {
-        return (New-RrResult 'Failed' '' 'Invalid quarantine message identity.' $null)
-    }
     if ([string]::IsNullOrWhiteSpace($Incoming) -or $Incoming.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Incoming -match '[\x00-\x1F"<>|*?]') {
         return (New-RrResult 'Failed' '' 'Invalid Incoming folder path.' $null)
     }

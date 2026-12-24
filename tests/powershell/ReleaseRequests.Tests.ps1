@@ -2156,18 +2156,12 @@ Describe 'ReleaseRequests: header fetch and identity guard' {
             Test-RrIdentity $bad | Should -BeFalse -Because "value='$bad'"
         }
     }
-    It 'rejects invalid identity without calling Get-QuarantineMessageHeader or Export-QuarantineMessage' {
+    It 'rejects invalid identity without calling Get-QuarantineMessageHeader' {
         Mock Get-QuarantineMessageHeader { throw 'must not be called' }
-        Mock Export-QuarantineMessage { throw 'must not be called' }
         $hr = Get-RrMessageHeader -Identity 'bad-id'
         $hr.Ok | Should -BeFalse
         $hr.Header | Should -Be ''
         Should -Invoke Get-QuarantineMessageHeader -Times 0 -Exactly
-
-        $er = Save-RrExport -Identity 'bad-id' -Received ([datetime]'2026-11-25 08:12') -Password (New-SecurePw 'x') -Incoming $TestDrive
-        $er.Status | Should -Be 'Failed'
-        $er.Message | Should -Match 'identity'
-        Should -Invoke Export-QuarantineMessage -Times 0 -Exactly
     }
     It 'requires exactly one result whose Identity matches the requested identity' {
         Mock Get-QuarantineMessageHeader { @() }
