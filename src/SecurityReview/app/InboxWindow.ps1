@@ -108,53 +108,252 @@ function Get-InboxDeferredReason([string]$Action) {
     }
 }
 
+function Get-InboxFileSig([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    try { $fi = [IO.FileInfo]::new($Path); '{0}|{1}' -f $fi.Length, $fi.LastWriteTimeUtc.Ticks } catch { '' }
+}
+
+function Sync-InboxTip($Ctx, $Ctl, [string]$Text) {
+    if ($Ctl -and $Ctx.Tip -and $Ctx.Tip.GetToolTip($Ctl) -ne $Text) { $Ctx.Tip.SetToolTip($Ctl, $Text) }
+}
+
+function Get-InboxDateTick($Val) {
+    if ($null -eq $Val -or "$Val" -eq '') { return [long]0 }
+    try {
+        $dt = [datetime]$Val
+        if ($dt.Kind -eq [DateTimeKind]::Unspecified) { $dt = [DateTime]::SpecifyKind($dt, [DateTimeKind]::Local) }
+        $dt.ToUniversalTime().Ticks
+    } catch { [long]0 }
+}
+
 function Invoke-InboxSafe($Ctx, [scriptblock]$Action) {
     try { & $Action } catch {
         $Ctx.BannerText = 'Warning: Could not complete that action.'
         $Ctx.BannerTone = 'Neutral'
-        if ($Ctx.Ctl -and $Ctx.Ctl.LblDetail2) { $Ctx.Ctl.LblDetail2.Text = $Ctx.BannerText }
         if ($Ctx.Ctl -and $Ctx.Ctl.BtnAddFiles) { $Ctx.Ctl.BtnAddFiles.Enabled = $true }
         if ($Ctx.Ctl -and $Ctx.Ctl.BtnMore) { $Ctx.Ctl.BtnMore.Enabled = $true }
+        if ($Ctx.Ctl -and $Ctx.Ctl.LblDetail2) { Sync-InboxDetail $Ctx }
     }
+}
+
+function Sync-InboxBgRunspace($Ctx) {
+    if ($Ctx.BgRs -or $Ctx.NoAutoStart) { return }
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($fn in 'Get-InboxLocalFile', 'Read-InboxDecisionMap', 'Read-QraInboxState', 'Get-InboxFileSig') {
+        $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn, (Get-Item -LiteralPath "function:$fn").ScriptBlock.ToString())))
+    }
+    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+    $Ctx.BgRs = $rs
+    $rs.OpenAsync()
+}
+
+function Invoke-InboxBgWork($Ctx, [scriptblock]$Script, [hashtable]$Variables = @{}) {
+    if (-not $Ctx.BgRs -or $Ctx.BgRs.RunspaceStateInfo.State -ne 'Opened' -or $Ctx.BgRs.RunspaceAvailability -ne 'Available') { return $null }
+    foreach ($k in $Variables.Keys) { $Ctx.BgRs.SessionStateProxy.SetVariable([string]$k, $Variables[$k]) }
+    $ps = [powershell]::Create(); $ps.Runspace = $Ctx.BgRs
+    [void]$ps.AddScript($Script.ToString(), $true)
+    [pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke(); Disposed = $false; Result = $null; Shared = $true }
+}
+
+function Complete-InboxAnyWork($Work) {
+    if (-not $Work) { return [pscustomobject]@{ Output = @(); Error = $null } }
+    if (-not $Work.PSObject.Properties['Shared']) { return (Complete-QraWork $Work) }
+    $out = @(); $err = $null
+    try { $out = @($Work.PowerShell.EndInvoke($Work.Handle)) } catch { $err = $_.Exception.Message }
+    if (-not $err -and $Work.PowerShell.Streams.Error.Count -gt 0) { $err = [string]$Work.PowerShell.Streams.Error[0] }
+    try { $Work.PowerShell.Dispose() } catch { $null = $_ }
+    $Work.Disposed = $true
+    [pscustomobject]@{ Output = $out; Error = $err }
 }
 
 function Sync-InboxHashResult($Ctx) {
-    if (-not $Ctx.HashWork -or -not (Test-QraWork $Ctx.HashWork)) { return }
-    $res = Complete-QraWork $Ctx.HashWork
+    if (-not $Ctx.HashWork -or -not (Test-QraWork $Ctx.HashWork)) { return $false }
+    $res = Complete-InboxAnyWork $Ctx.HashWork
     $Ctx.HashWork = $null
-    if ($res.Error) { return }
-    $map = @{}
-    foreach ($o in @($res.Output)) { if ($o -and $o.Path -and $o.Hash) { $map[[string]$o.Path] = ([string]$o.Hash).ToLowerInvariant() } }
-    if ($Ctx.HashKey -and $Ctx.HashKey -eq $Ctx.ExpectedHashKey) { $Ctx.IncomingHashes = $map }
+    $retryAt = [DateTime]::UtcNow.AddMilliseconds(1500)
+    $changed = $false
+    if ($res.Error) {
+        foreach ($item in @($Ctx.HashBatchKeys)) { if ($item -and $item.Key) { $Ctx.HashRetryAt[$item.Key] = $retryAt } }
+        $Ctx.HashBatchKeys = @()
+        return $false
+    }
+    foreach ($o in @($res.Output)) {
+        if (-not $o -or -not $o.Key) { continue }
+        $k = [string]$o.Key
+        if ($o.Failed -or -not $o.Hash) { $Ctx.HashRetryAt[$k] = $retryAt; continue }
+        $prev = $Ctx.FileHashes[$k]
+        if (-not $prev -or $prev.Sig -ne $o.Sig -or $prev.Hash -ne $o.Hash) {
+            $Ctx.FileHashes[$k] = @{ Sig = [string]$o.Sig; Hash = [string]$o.Hash }
+            $changed = $true
+        }
+        $Ctx.HashRetryAt.Remove($k)
+    }
+    $Ctx.HashBatchKeys = @()
+    $changed
+}
+
+function Invoke-InboxPendingHash($Ctx) {
+    if ($Ctx.HashWork -or $Ctx.NoAutoStart) { return }
+    $now = [DateTime]::UtcNow
+    $live = @{}; $batch = New-Object System.Collections.Generic.List[object]
+    foreach ($f in @($Ctx.LocalFiles)) {
+        $k = ([string]$f.FullName).ToLowerInvariant(); $sig = '{0}|{1}' -f $f.Length, $f.LastWriteTimeUtc.Ticks
+        $live[$k] = $true
+        $have = $Ctx.FileHashes[$k]
+        if ($have -and $have.Sig -eq $sig) { continue }
+        $retry = $Ctx.HashRetryAt[$k]
+        if ($retry -and $now -lt $retry) { continue }
+        $batch.Add([pscustomobject]@{ Key = $k; Path = [string]$f.FullName; Sig = $sig })
+    }
+    foreach ($k in @($Ctx.FileHashes.Keys)) { if (-not $live.ContainsKey($k)) { $Ctx.FileHashes.Remove($k) } }
+    foreach ($k in @($Ctx.HashRetryAt.Keys)) { if (-not $live.ContainsKey($k)) { $Ctx.HashRetryAt.Remove($k) } }
+    if ($batch.Count -eq 0) { return }
+    $Ctx.HashBatchKeys = $batch.ToArray()
+    try {
+        $Ctx.HashWork = Invoke-InboxBgWork -Ctx $Ctx -Script {
+            foreach ($item in $hashBatch) {
+                try {
+                    $h = (Get-FileHash -LiteralPath $item.Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                    [pscustomobject]@{ Key = $item.Key; Sig = $item.Sig; Hash = $h; Failed = $false }
+                } catch {
+                    [pscustomobject]@{ Key = $item.Key; Sig = $item.Sig; Hash = ''; Failed = $true }
+                }
+            }
+        } -Variables @{ hashBatch = $Ctx.HashBatchKeys }
+    } catch {
+        $Ctx.HashWork = $null
+        $when = [DateTime]::UtcNow.AddMilliseconds(1500)
+        foreach ($item in $Ctx.HashBatchKeys) { $Ctx.HashRetryAt[$item.Key] = $when }
+    }
+}
+
+function Build-InboxLocalItem($Ctx) {
+    @(foreach ($f in @($Ctx.LocalFiles)) {
+        $k = ([string]$f.FullName).ToLowerInvariant(); $sig = '{0}|{1}' -f $f.Length, $f.LastWriteTimeUtc.Ticks
+        $entry = $Ctx.FileHashes[$k]
+        $sha = if ($entry -and $entry.Sig -eq $sig) { [string]$entry.Hash }
+               elseif ($Ctx.IncomingHashes -and $Ctx.IncomingHashes.ContainsKey([string]$f.FullName)) { [string]$Ctx.IncomingHashes[[string]$f.FullName] }
+               else { '' }
+        [pscustomobject]@{ Name = [string]$f.Name; FullName = [string]$f.FullName; Length = $f.Length; LastWriteTime = $f.LastWriteTime; LastWriteTimeUtc = $f.LastWriteTimeUtc; Sha256 = $sha }
+    })
+}
+
+function Get-InboxSortedRow($Ctx, [object[]]$Rows) {
+    $list = @($Rows | Where-Object { $_ })
+    if ($list.Count -le 1) { return $list }
+    $col = $Ctx.SortCol; $desc = [bool]$Ctx.SortDesc
+    $expr = switch ($col) {
+        'Received' { { Get-InboxDateTick $_.Received } }
+        'Expires'  { { if (-not $_.Expires) { if ($desc) { [long]0 } else { [long]::MaxValue } } else { Get-InboxDateTick $_.Expires } } }
+        'Headers'  { { [string]$_.HeaderChip.Label } }
+        default    { { ([string]$_.$col).ToLowerInvariant() } }
+    }
+    @($list | Sort-Object -Property @{ Expression = $expr; Descending = $desc }, @{ Expression = { [string]$_.Key }; Descending = $false })
+}
+
+function Sync-InboxSortHeader($Ctx) {
+    $cols = @('Received', 'Sender', 'Subject', 'Type', 'Expires', 'Headers', 'Status')
+    $arrow = if ($Ctx.SortDesc) { [char]0x25BC } else { [char]0x25B2 }
+    for ($i = 0; $i -lt $cols.Count; $i++) {
+        $txt = if ($cols[$i] -eq $Ctx.SortCol) { "$($cols[$i]) $arrow" } else { $cols[$i] }
+        if ($Ctx.Ctl.List.Columns[$i].Text -ne $txt) { $Ctx.Ctl.List.Columns[$i].Text = $txt }
+    }
+}
+
+function Sync-InboxRow($Ctx) {
+    $Ctx.LocalItems = Build-InboxLocalItem $Ctx
+    $merged = @(Merge-QraInboxRow -Requests @($Ctx.RemoteRows) -LocalFiles $Ctx.LocalItems -Decisions $Ctx.DecisionMap -InboxState @($Ctx.InboxState) -QueueState @{} -ExportOn $true -ConfigPath $Ctx.ConfigFile)
+    $Ctx.Rows = @(Get-InboxSortedRow $Ctx $merged)
+    Sync-InboxView $Ctx
 }
 
 function Sync-InboxLocal($Ctx) {
-    $files = @(Get-InboxLocalFile $Ctx.Incoming)
-    $Ctx.LocalFiles = $files
+    $Ctx.LocalFiles = @(Get-InboxLocalFile $Ctx.Incoming)
     $Ctx.DecisionMap = Read-InboxDecisionMap $Ctx.Reports $Ctx.DecisionCache
-    $key = (@($files | Sort-Object FullName | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName, $_.Length, $_.LastWriteTimeUtc.Ticks }) -join ';')
-    if ($key -ne $Ctx.ExpectedHashKey) {
-        $Ctx.ExpectedHashKey = $key
-        $Ctx.IncomingHashes = @{}
-        if ($files.Count -gt 0 -and -not $Ctx.HashWork -and -not $Ctx.NoAutoStart) {
-            try {
-                $Ctx.HashKey = $key
-                $paths = @($files | ForEach-Object { [string]$_.FullName })
-                $Ctx.HashWork = Start-QraWork {
-                    foreach ($p in $packagePaths) {
-                        [pscustomobject]@{ Path = $p; Hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash }
-                    }
-                } -Variables @{ packagePaths = $paths }
-            } catch { $Ctx.HashWork = $null }
-        }
+    $Ctx.InboxState = @(Read-QraInboxState -Path (Join-Path $Ctx.StateDir 'inbox.json'))
+    $Ctx.InboxStateSig = Get-InboxFileSig (Join-Path $Ctx.StateDir 'inbox.json')
+    $Ctx.ConfigSig = Get-InboxFileSig $Ctx.ConfigFile
+    Invoke-InboxPendingHash $Ctx
+    Sync-InboxRow $Ctx
+}
+
+function Sync-InboxWatcher($Ctx) {
+    if ($Ctx.NoAutoStart -or -not $Ctx.Form.IsHandleCreated) { return }
+    $dirs = @($Ctx.Incoming, $Ctx.Reports, $Ctx.StateDir, $(if ($Ctx.ConfigFile) { Split-Path -Parent $Ctx.ConfigFile } else { '' }))
+    foreach ($d in $dirs) {
+        if (-not $d -or $Ctx.Watchers.ContainsKey($d) -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+        try {
+            $w = New-Object System.IO.FileSystemWatcher($d)
+            $w.IncludeSubdirectories = $false
+            $w.NotifyFilter = [IO.NotifyFilters]'FileName, LastWrite, Size'
+            $w.SynchronizingObject = $Ctx.Form
+            $onDirty = { $Ctx.LocalDirty = $true }.GetNewClosure()
+            $w.Add_Created($onDirty); $w.Add_Changed($onDirty); $w.Add_Deleted($onDirty); $w.Add_Renamed($onDirty); $w.Add_Error($onDirty)
+            $w.EnableRaisingEvents = $true
+            $Ctx.Watchers[$d] = $w
+        } catch { $null = $_ }
     }
-    $enriched = @(foreach ($f in $files) {
-        $sha = if ($Ctx.IncomingHashes.ContainsKey([string]$f.FullName)) { [string]$Ctx.IncomingHashes[[string]$f.FullName] } else { '' }
-        [pscustomobject]@{ Name = [string]$f.Name; LastWriteTime = $f.LastWriteTime; Sha256 = $sha }
-    })
-    $Ctx.LocalItems = $enriched
-    $inboxState = @(Read-QraInboxState -Path (Join-Path $Ctx.StateDir 'inbox.json'))
-    $Ctx.Rows = @(Merge-QraInboxRow -Requests @($Ctx.RemoteRows) -LocalFiles $enriched -Decisions $Ctx.DecisionMap -InboxState $inboxState -QueueState @{} -ExportOn $true -ConfigPath $Ctx.ConfigFile)
+}
+
+function Invoke-InboxScan($Ctx) {
+    if ($Ctx.ScanWork -or $Ctx.NoAutoStart) { return }
+    $cacheCopy = @{}
+    foreach ($k in @($Ctx.DecisionCache.Keys)) { $cacheCopy[$k] = $Ctx.DecisionCache[$k] }
+    $vars = @{
+        ScanInc = $Ctx.Incoming; ScanRep = $Ctx.Reports; ScanState = (Join-Path $Ctx.StateDir 'inbox.json')
+        ScanCfg = $Ctx.ConfigFile; ScanCache = $cacheCopy; PrevStateSig = $Ctx.InboxStateSig; PrevCfgSig = $Ctx.ConfigSig
+    }
+    try {
+        $Ctx.ScanWork = Invoke-InboxBgWork -Ctx $Ctx -Script {
+            $files = @(Get-InboxLocalFile $ScanInc)
+            $decMap = Read-InboxDecisionMap $ScanRep $ScanCache
+            $stSig = Get-InboxFileSig $ScanState
+            $stChanged = ($stSig -ne $PrevStateSig)
+            $stItems = if ($stChanged) { @(Read-QraInboxState -Path $ScanState) } else { $null }
+            $cfgSig = Get-InboxFileSig $ScanCfg
+            $fSig = (@($files | Sort-Object FullName | ForEach-Object { '{0}|{1}|{2}' -f $_.Name, $_.Length, $_.LastWriteTimeUtc.Ticks }) -join ';')
+            $dSig = (@($decMap.Keys | Sort-Object | ForEach-Object { '{0}={1}' -f $_, $decMap[$_].final_decision }) -join ';')
+            [pscustomobject]@{ Files = $files; DecMap = $decMap; DecCache = $ScanCache; StateSig = $stSig; StateChanged = $stChanged; StateItems = $stItems; CfgSig = $cfgSig; CfgChanged = ($cfgSig -ne $PrevCfgSig); AllSig = "$fSig#$dSig#$stSig#$cfgSig" }
+        } -Variables $vars
+    } catch { $Ctx.ScanWork = $null }
+}
+
+function Step-InboxScanResult($Ctx) {
+    if (-not $Ctx.ScanWork -or -not (Test-QraWork $Ctx.ScanWork)) { return $false }
+    $res = Complete-InboxAnyWork $Ctx.ScanWork
+    $Ctx.ScanWork = $null
+    if ($res.Error) { return $false }
+    $out = @($res.Output | Where-Object { $_ -and $_.PSObject.Properties['Files'] }) | Select-Object -Last 1
+    if (-not $out) { return $false }
+    $Ctx.LocalFiles = @($out.Files)
+    $Ctx.DecisionMap = $out.DecMap
+    $Ctx.DecisionCache = $out.DecCache
+    if ($out.StateChanged) { $Ctx.InboxState = @($out.StateItems); $Ctx.InboxStateSig = [string]$out.StateSig }
+    $cfgChanged = [bool]$out.CfgChanged
+    $Ctx.ConfigSig = [string]$out.CfgSig
+    if ([string]$out.AllSig -eq $Ctx.ScanSig -and -not $cfgChanged) { return $false }
+    $Ctx.ScanSig = [string]$out.AllSig
+    $true
+}
+
+function Step-InboxLiveTick($Ctx) {
+    Sync-InboxBgRunspace $Ctx
+    Sync-InboxWatcher $Ctx
+    $needUpdate = [bool](Sync-InboxHashResult $Ctx)
+    if (Step-InboxScanResult $Ctx) { $needUpdate = $true }
+    $now = [DateTime]::UtcNow
+    if ($now -ge $Ctx.NextPollAt) {
+        $Ctx.NextPollAt = $now.AddMilliseconds(2500)
+        $dirs = @($Ctx.Incoming, $Ctx.Reports, $Ctx.StateDir, $(if ($Ctx.ConfigFile) { Split-Path -Parent $Ctx.ConfigFile } else { '' }))
+        foreach ($d in $dirs) { if ($d -and -not $Ctx.Watchers.ContainsKey($d) -and (Test-Path -LiteralPath $d -PathType Container)) { $Ctx.LocalDirty = $true } }
+    }
+    if ($Ctx.LocalDirty -and -not $Ctx.ScanWork -and -not $Ctx.HashWork) {
+        Invoke-InboxScan $Ctx
+        if ($Ctx.ScanWork) { $Ctx.LocalDirty = $false }
+    }
+    if (-not $Ctx.HashWork -and -not $Ctx.ScanWork) { Invoke-InboxPendingHash $Ctx }
+    if ($needUpdate) { Sync-InboxRow $Ctx }
 }
 
 function Sync-InboxLayout($Ctx) {
@@ -196,7 +395,8 @@ function Sync-InboxLayout($Ctx) {
     $areaBottom = $ch - $footH - (S 6)
     if ($k.EmptyCard.Visible) {
         $ecW = [Math]::Min((S 500), ($cw - 2 * $pad))
-        $ecH = S 184
+        $errH = if ($k.LblEmptyErr.Visible -and $k.LblEmptyErr.Text) { [Math]::Max((S 20), (Measure-Wrapped $k.LblEmptyErr.Text $k.LblEmptyErr.Font ($ecW - (S 48))) + (S 2)) } else { 0 }
+        $ecH = if ($errH -gt 0) { (S 162) + $errH } else { S 184 }
         $k.EmptyCard.SetBounds([int](($cw - $ecW) / 2), ($contentTop + [Math]::Max((S 12), [int](($areaBottom - $contentTop - $ecH) / 2))), $ecW, $ecH)
         $k.LblEmpty.SetBounds((S 24), (S 36), ($ecW - (S 48)), (S 44))
         $ebW1 = S 124; $ebW2 = S 116
@@ -204,6 +404,7 @@ function Sync-InboxLayout($Ctx) {
         $startX = [int](($ecW - $(if ($k.BtnEmptySec.Visible) { $ebW1 + $gap + $ebW2 } else { $ebW1 })) / 2)
         $k.BtnEmptyPri.SetBounds($startX, (S 108), $ebW1, (S 38))
         $k.BtnEmptySec.SetBounds(($k.BtnEmptyPri.Right + $gap), (S 108), $ebW2, (S 38))
+        if ($errH -gt 0) { $k.LblEmptyErr.SetBounds((S 24), (S 154), ($ecW - (S 48)), $errH) }
         return
     }
 
@@ -252,60 +453,84 @@ function Invoke-InboxSort($Ctx, [int]$ColIndex) {
     if ($ColIndex -lt 0 -or $ColIndex -ge $cols.Count) { return }
     $name = $cols[$ColIndex]
     if ($Ctx.SortCol -eq $name) { $Ctx.SortDesc = -not $Ctx.SortDesc } else { $Ctx.SortCol = $name; $Ctx.SortDesc = $false }
-    $prop = @{ Received = 'Received'; Sender = 'Sender'; Subject = 'Subject'; Type = 'Type'; Expires = 'ExpiresText'; Headers = 'HeaderText'; Status = 'Status' }[$name]
-    $rows = @($Ctx.Rows | Where-Object { $_ })
-    if ($rows.Count -gt 1) {
-        $Ctx.Rows = @($rows | Sort-Object -Property @{ Expression = { if ($prop -eq 'HeaderText') { $_.HeaderChip.Label } else { $_.$prop } }; Descending = [bool]$Ctx.SortDesc })
-    }
-    $arrow = if ($Ctx.SortDesc) { [char]0x25BC } else { [char]0x25B2 }
-    for ($i = 0; $i -lt $cols.Count; $i++) { $Ctx.Ctl.List.Columns[$i].Text = if ($cols[$i] -eq $name) { "$($cols[$i]) $arrow" } else { $cols[$i] } }
-    Invoke-InboxListFill $Ctx
+    $Ctx.Rows = @(Get-InboxSortedRow $Ctx $Ctx.Rows)
+    Sync-InboxSortHeader $Ctx
+    Sync-InboxList $Ctx
 }
 
-function Invoke-InboxListFill($Ctx) {
+function Get-InboxRowSig([object[]]$Rows) {
+    (@($Rows | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}' -f $_.Key, $_.ReceivedText, $_.Sender, $_.Subject, $_.Type, $_.ExpiresText, $_.HeaderChip.Label, $_.HeaderChip.Tone, $_.Status, $_.Decision, $_.CanCopyBlock }) -join "`n")
+}
+
+function Sync-InboxListItem($It, $Row) {
+    $hdr = Format-InboxChipText $Row.HeaderChip
+    $vals = @([string]$Row.ReceivedText, [string]$Row.Sender, [string]$Row.Subject, [string]$Row.Type, [string]$Row.ExpiresText, $hdr, [string]$Row.Status)
+    for ($col = 0; $col -lt 7; $col++) { if ($It.SubItems[$col].Text -ne $vals[$col]) { $It.SubItems[$col].Text = $vals[$col] } }
+    $hc = if ($Row.HeaderChip.Tone -eq 'Danger') { $C.Danger } elseif ($Row.HeaderChip.Tone -eq 'Warning') { $C.Warning } else { $C.Text }
+    $sc = if ($Row.Status -eq 'Not reviewed') { $C.Warning } else { $C.Text }
+    if ($It.SubItems[5].ForeColor -ne $hc) { $It.SubItems[5].ForeColor = $hc }
+    if ($It.SubItems[6].ForeColor -ne $sc) { $It.SubItems[6].ForeColor = $sc }
+    $It.Tag = $Row
+}
+
+function Sync-InboxList($Ctx) {
     $lv = $Ctx.Ctl.List
-    $keep = @{}
-    foreach ($sel in $Ctx.SelectedKeys) { $keep[[string]$sel] = $true }
+    $rows = @($Ctx.Rows | Where-Object { $_ })
+    $sig = Get-InboxRowSig $rows
+    if ($sig -eq $Ctx.RowSig -and $lv.Items.Count -eq $rows.Count) { return }
+    $Ctx.RowSig = $sig
+    $Ctx.ListRefillCount++
+    $keep = @{}; foreach ($s in @($Ctx.SelectedKeys)) { if ($s) { $keep[[string]$s] = $true } }
+    $focusKey = if ($lv.FocusedItem -and $lv.FocusedItem.Tag) { [string]$lv.FocusedItem.Tag.Key } else { '' }
+    $topIdx = if ($lv.Items.Count -gt 0 -and $lv.TopItem) { $lv.TopItem.Index } else { -1 }
+    $topKey = if ($topIdx -ge 0 -and $lv.TopItem.Tag) { [string]$lv.TopItem.Tag.Key } else { '' }
+    $newKeys = @{}; foreach ($r in $rows) { $newKeys[[string]$r.Key] = $true }
+    $existing = @{}
     $Ctx.Populating = $true
     $lv.BeginUpdate()
     try {
-        $lv.Items.Clear()
-        foreach ($r in @($Ctx.Rows)) {
-            $it = New-Object System.Windows.Forms.ListViewItem -ArgumentList ([string]$r.ReceivedText)
-            $hdrText = Format-InboxChipText $r.HeaderChip
-            foreach ($cell in @($r.Sender, $r.Subject, $r.Type, $r.ExpiresText, $hdrText, $r.Status)) {
-                [void]$it.SubItems.Add([string]$cell)
-            }
-            $it.UseItemStyleForSubItems = $false
-            if ($r.HeaderChip.Tone -eq 'Danger') { $it.SubItems[5].ForeColor = $C.Danger }
-            elseif ($r.HeaderChip.Tone -eq 'Warning') { $it.SubItems[5].ForeColor = $C.Warning }
-            if ($r.Status -eq 'Not reviewed') { $it.SubItems[6].ForeColor = $C.Warning }
-            $it.Tag = $r
-            if ($keep.ContainsKey([string]$r.Key)) { $it.Selected = $true }
-            [void]$lv.Items.Add($it)
+        for ($i = $lv.Items.Count - 1; $i -ge 0; $i--) {
+            $it = $lv.Items[$i]; $k = if ($it.Tag) { [string]$it.Tag.Key } else { '' }
+            if (-not $k -or -not $newKeys.ContainsKey($k)) { $lv.Items.RemoveAt($i) } else { $existing[$k] = $it }
         }
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            $r = $rows[$i]; $k = [string]$r.Key
+            if ($existing.ContainsKey($k)) {
+                $it = $existing[$k]; Sync-InboxListItem $it $r
+                if ($it.Index -ne $i) { $lv.Items.RemoveAt($it.Index); [void]$lv.Items.Insert($i, $it) }
+            } else {
+                $it = New-Object System.Windows.Forms.ListViewItem -ArgumentList ([string]$r.ReceivedText)
+                for ($sub = 0; $sub -lt 6; $sub++) { [void]$it.SubItems.Add('') }
+                $it.UseItemStyleForSubItems = $false; Sync-InboxListItem $it $r
+                [void]$lv.Items.Insert($i, $it); $existing[$k] = $it
+            }
+            $wantSel = $keep.ContainsKey($k)
+            if ($it.Selected -ne $wantSel) { $it.Selected = $wantSel }
+        }
+        if ($focusKey -and $existing.ContainsKey($focusKey)) { $lv.FocusedItem = $existing[$focusKey] }
     } finally {
         $lv.EndUpdate()
         $Ctx.Populating = $false
     }
-}
-
-function Sync-InboxActionBtn($Ctx, $Btn, [string]$Text, [bool]$Visible) {
-    $Btn.Visible = $Visible
-    $Btn.Text = $Text
-    if (-not $Visible) { $Ctx.Tip.SetToolTip($Btn, ''); return }
-    $Btn.AccessibleName = $Text
-    $reason = Get-InboxDeferredReason $Text
-    if ($reason) {
-        $Btn.Enabled = $false
-        $Ctx.Tip.SetToolTip($Btn, $reason)
-    } else {
-        $Btn.Enabled = $true
-        $Ctx.Tip.SetToolTip($Btn, '')
+    $Ctx.SelectedKeys = @($rows | Where-Object { $keep.ContainsKey([string]$_.Key) } | ForEach-Object { [string]$_.Key })
+    if ($lv.Items.Count -gt 0 -and $topIdx -ge 0) {
+        $targetTop = if ($topKey -and $existing.ContainsKey($topKey)) { $existing[$topKey] } elseif ($topIdx -lt $lv.Items.Count) { $lv.Items[$topIdx] } else { $null }
+        if ($targetTop) { try { $lv.TopItem = $targetTop } catch { $null = $_ } }
     }
 }
 
-function Sync-InboxView($Ctx) {
+function Sync-InboxActionBtn($Ctx, $Btn, [string]$Text, [bool]$Visible) {
+    if ($Btn.Visible -ne $Visible) { $Btn.Visible = $Visible }
+    if ($Btn.Text -ne $Text) { $Btn.Text = $Text }
+    if (-not $Visible) { Sync-InboxTip -Ctx $Ctx -Ctl $Btn -Text ''; return }
+    if ($Btn.AccessibleName -ne $Text) { $Btn.AccessibleName = $Text }
+    $reason = Get-InboxDeferredReason $Text
+    $wantOn = (-not [bool]$reason)
+    if ($Btn.Enabled -ne $wantOn) { $Btn.Enabled = $wantOn }
+    Sync-InboxTip -Ctx $Ctx -Ctl $Btn -Text $reason
+}
+
+function Sync-InboxDetail($Ctx) {
     $k = $Ctx.Ctl
     $view = Get-QraInboxViewState -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days
     $Ctx.LastView = $view
@@ -331,13 +556,14 @@ function Sync-InboxView($Ctx) {
     $k.DetailCard.Visible = (-not $emptyMode)
     if ($emptyMode) {
         $k.LblEmpty.Text = ($view.DetailLines -join ' ')
-        Sync-InboxActionBtn $Ctx $k.BtnEmptyPri $view.PrimaryAction ([bool]$view.PrimaryAction)
-        $hasSec = ($view.SecondaryActions -contains 'Add files')
-        Sync-InboxActionBtn $Ctx $k.BtnEmptySec 'Add files' $hasSec
+        $k.LblEmptyErr.Text = [string]$Ctx.BannerText
+        $k.LblEmptyErr.Visible = [bool]$Ctx.BannerText
+        Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnEmptyPri -Text $view.PrimaryAction -Visible ([bool]$view.PrimaryAction)
+        Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnEmptySec -Text 'Add files' -Visible ($view.SecondaryActions -contains 'Add files')
         Sync-InboxLayout $Ctx
         return
     }
-    Invoke-InboxListFill $Ctx
+    $k.LblEmptyErr.Visible = $false
     if ($sel.Count -eq 1) {
         $r = $sel[0]
         $k.LblDetTitle.Text = if ($r.Subject) { [string]$r.Subject } else { [string]$r.FileName }
@@ -351,13 +577,21 @@ function Sync-InboxView($Ctx) {
         $k.LblDetSub.Text = ''
     }
     $lines = @($view.DetailLines | Where-Object { $_ -and (-not $noListBar -or $_ -ne 'Your role cannot list messages here.') })
-    $k.LblDetail1.Text = if ($lines.Count -ge 1) { [string]$lines[0] } else { '' }
-    $k.LblDetail2.Text = if ($lines.Count -ge 2) { [string]$lines[1] } else { '' }
+    $d1 = if ($lines.Count -ge 1) { [string]$lines[0] } else { '' }
+    $d2 = if ($lines.Count -ge 2) { [string]$lines[1] } else { '' }
+    if ($Ctx.BannerText) { if ($d1) { $d2 = [string]$Ctx.BannerText } else { $d1 = [string]$Ctx.BannerText } }
+    $k.LblDetail1.Text = $d1; $k.LblDetail2.Text = $d2
+    Sync-InboxTip -Ctx $Ctx -Ctl $k.LblDetail1 -Text ([string]$view.DetailTooltip)
     $showDetPri = [bool]$view.PrimaryAction -and (-not ($noListBar -and $sel.Count -eq 0 -and $view.PrimaryAction -eq 'Open Defender quarantine'))
-    Sync-InboxActionBtn $Ctx $k.BtnPrimary $view.PrimaryAction $showDetPri
+    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnPrimary -Text $view.PrimaryAction -Visible $showDetPri
     $secBtnText = @($view.SecondaryActions | Where-Object { $_ -ne 'Add files' -and (-not $noListBar -or $_ -ne 'Open Defender quarantine') }) | Select-Object -First 1
-    Sync-InboxActionBtn $Ctx $k.BtnSec1 ([string]$secBtnText) ([bool]$secBtnText)
+    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnSec1 -Text ([string]$secBtnText) -Visible ([bool]$secBtnText)
     Sync-InboxLayout $Ctx
+}
+
+function Sync-InboxView($Ctx) {
+    Sync-InboxList $Ctx
+    Sync-InboxDetail $Ctx
 }
 
 function Initialize-InboxWindow {
@@ -397,9 +631,10 @@ function Initialize-InboxWindow {
 
     $emptyCard = New-QraCard; $emptyCard.Visible = $false
     $lblEmpty = New-Object System.Windows.Forms.Label; $lblEmpty.Font = New-Font 11 'Bold'; $lblEmpty.ForeColor = $C.Text; $lblEmpty.BackColor = $C.Card; $lblEmpty.TextAlign = 'MiddleCenter'
+    $lblEmptyErr = New-Object System.Windows.Forms.Label; $lblEmptyErr.Font = New-Font 9.5; $lblEmptyErr.ForeColor = $C.Danger; $lblEmptyErr.BackColor = $C.Card; $lblEmptyErr.TextAlign = 'MiddleCenter'; $lblEmptyErr.Tag = 'wrap'; $lblEmptyErr.Visible = $false
     $btnEmptyPri = New-QraButton 'Sign in' 'Primary'; $btnEmptyPri.Font = New-Font 9.5 'Bold'; $btnEmptyPri.AccessibleName = 'Sign in'
     $btnEmptySec = New-QraButton 'Add files' 'Secondary' $QraGlyph.Folder; $btnEmptySec.Font = New-Font 9.5; $btnEmptySec.AccessibleName = 'Add files'
-    $emptyCard.Controls.AddRange(@($lblEmpty, $btnEmptyPri, $btnEmptySec))
+    $emptyCard.Controls.AddRange(@($lblEmpty, $lblEmptyErr, $btnEmptyPri, $btnEmptySec))
 
     $lv = New-Object System.Windows.Forms.ListView
     $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.HideSelection = $false; $lv.MultiSelect = $true; $lv.BorderStyle = 'FixedSingle'
@@ -426,40 +661,48 @@ function Initialize-InboxWindow {
         Capabilities = [pscustomobject]@{ List = $false; Header = $false; Export = $false; AcceptedDomains = $false }
         Phase = 'Ready'; Days = 16; Rows = @(); RemoteRows = @(); LocalFiles = @(); LocalItems = @()
         SelectedKeys = @(); DecisionMap = @{}; DecisionCache = @{}; IncomingHashes = @{}
-        ExpectedHashKey = ''; HashKey = ''; HashWork = $null; LastView = $null; Populating = $false
+        FileHashes = @{}; HashRetryAt = @{}; HashBatchKeys = @(); HashWork = $null; ScanWork = $null; BgRs = $null
+        InboxState = @(); InboxStateSig = ''; ConfigSig = ''; ScanSig = ''; RowSig = ''; ListRefillCount = 0
+        Watchers = @{}; LocalDirty = $true; NextPollAt = [DateTime]::UtcNow; LastView = $null; Populating = $false
         SortCol = 'Received'; SortDesc = $true; LocalTimer = $null
         Session = $null; Work = $null; WorkKind = ''; BannerText = ''; BannerTone = 'Neutral'
         Ctl = @{
             Header = $header; Title = $title; LblAuth = $lblAuth; BtnHdrSignIn = $btnHdrSignIn; LinkSetup = $linkSetup
             BtnRefresh = $btnRefresh; BtnAddFiles = $btnAddFiles; BtnMore = $btnMore; MenuSignOut = $miSignOut
             NoticeBar = $noticeBar; LblNotice = $lblNotice; BtnNotice = $btnNotice
-            EmptyCard = $emptyCard; LblEmpty = $lblEmpty; BtnEmptyPri = $btnEmptyPri; BtnEmptySec = $btnEmptySec
+            EmptyCard = $emptyCard; LblEmpty = $lblEmpty; LblEmptyErr = $lblEmptyErr; BtnEmptyPri = $btnEmptyPri; BtnEmptySec = $btnEmptySec
             List = $lv; DetailCard = $detCard; LblDetTitle = $lblDetTitle; LblDetSub = $lblDetSub
             LblDetail1 = $lblDet1; LblDetail2 = $lblDet2; BtnPrimary = $btnPri; BtnSec1 = $btnSec1; BtnSec2 = $btnSec2
             LblFooter = $lblFooter
         }
     }
-    $lv.Add_ColumnClick({ param($s, $e); $null = $s; $col = $e.Column; Invoke-InboxSafe $ctx { Invoke-InboxSort $ctx $col } }.GetNewClosure())
+    Sync-InboxSortHeader $ctx
+    $lv.Add_ColumnClick({ param($s, $e); $null = $s; $col = $e.Column; Invoke-InboxSafe $ctx { $ctx.BannerText = ''; Invoke-InboxSort $ctx $col } }.GetNewClosure())
     $lv.Add_SelectedIndexChanged({
         if ($ctx.Populating) { return }
-        $ctx.SelectedKeys = @($lv.SelectedItems | ForEach-Object { [string]$_.Tag.Key })
-        Invoke-InboxSafe $ctx { Sync-InboxView $ctx }
+        $newSel = @($lv.SelectedItems | ForEach-Object { [string]$_.Tag.Key })
+        if (($newSel -join "`n") -eq (@($ctx.SelectedKeys) -join "`n")) { return }
+        $ctx.SelectedKeys = $newSel
+        $ctx.BannerText = ''
+        Invoke-InboxSafe $ctx { Sync-InboxDetail $ctx }
     }.GetNewClosure())
-    $btnAddFiles.Add_Click({ Invoke-InboxSafe $ctx { New-Item -ItemType Directory -Force -Path $ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $ctx.Incoming + '"') } }.GetNewClosure())
-    $btnEmptySec.Add_Click({ Invoke-InboxSafe $ctx { New-Item -ItemType Directory -Force -Path $ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $ctx.Incoming + '"') } }.GetNewClosure())
+    $btnAddFiles.Add_Click({ Invoke-InboxSafe $ctx { $ctx.BannerText = ''; New-Item -ItemType Directory -Force -Path $ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $ctx.Incoming + '"') } }.GetNewClosure())
+    $btnEmptySec.Add_Click({ Invoke-InboxSafe $ctx { $ctx.BannerText = ''; New-Item -ItemType Directory -Force -Path $ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $ctx.Incoming + '"') } }.GetNewClosure())
     $btnMore.Add_Click({ $ctx.MoreMenu.Show($btnMore, 0, $btnMore.Height) }.GetNewClosure())
-    $btnNotice.Add_Click({ Invoke-InboxSafe $ctx { Start-Process $script:InboxQuarantineUrl } }.GetNewClosure())
-    $btnPri.Add_Click({ Invoke-InboxSafe $ctx { if ($btnPri.Text -eq 'Open Defender quarantine') { Start-Process $script:InboxQuarantineUrl } } }.GetNewClosure())
+    $btnNotice.Add_Click({ Invoke-InboxSafe $ctx { $ctx.BannerText = ''; Start-Process $script:InboxQuarantineUrl } }.GetNewClosure())
+    $btnPri.Add_Click({ Invoke-InboxSafe $ctx { if ($btnPri.Text -eq 'Open Defender quarantine') { $ctx.BannerText = ''; Start-Process $script:InboxQuarantineUrl } } }.GetNewClosure())
     $form.Add_Resize({ Sync-InboxLayout $ctx }.GetNewClosure())
     $form.Add_KeyDown({
         param($s, $e)
         $null = $s
         if ($e.KeyCode -eq 'Escape' -and $ctx.MoreMenu.Visible) { $ctx.MoreMenu.Close(); $e.Handled = $true }
-        elseif ($e.KeyCode -eq 'Enter' -and $ctx.Ctl.BtnPrimary.Visible -and $ctx.Ctl.BtnPrimary.Enabled) { $ctx.Ctl.BtnPrimary.PerformClick(); $e.Handled = $true }
+        elseif ($e.KeyCode -eq 'F5' -and $ctx.Ctl.BtnRefresh.Enabled) { $ctx.Ctl.BtnRefresh.PerformClick(); $e.Handled = $true }
+        elseif ($e.KeyCode -eq 'Enter' -and $ctx.Form.ActiveControl -eq $ctx.Ctl.List -and $ctx.Ctl.BtnPrimary.Visible -and $ctx.Ctl.BtnPrimary.Enabled) { $ctx.Ctl.BtnPrimary.PerformClick(); $e.Handled = $true }
     }.GetNewClosure())
     if (-not $NoAutoStart) {
+        Sync-InboxBgRunspace $ctx
         $tm = New-Object System.Windows.Forms.Timer; $tm.Interval = 500
-        $tm.Add_Tick({ Invoke-InboxSafe $ctx { Sync-InboxHashResult $ctx; Sync-InboxLocal $ctx; Sync-InboxView $ctx } }.GetNewClosure())
+        $tm.Add_Tick({ Invoke-InboxSafe $ctx { Step-InboxLiveTick $ctx } }.GetNewClosure())
         $ctx.LocalTimer = $tm; $tm.Start()
     }
     Sync-InboxView $ctx
@@ -469,7 +712,30 @@ function Initialize-InboxWindow {
 function Close-InboxContext($Ctx) {
     if (-not $Ctx) { return }
     if ($Ctx.LocalTimer) { try { $Ctx.LocalTimer.Stop(); $Ctx.LocalTimer.Dispose() } catch { $null = $_ }; $Ctx.LocalTimer = $null }
-    if ($Ctx.HashWork) { try { Stop-QraWork $Ctx.HashWork } catch { $null = $_ }; $Ctx.HashWork = $null }
+    if ($Ctx.Watchers) {
+        foreach ($w in @($Ctx.Watchers.Values)) { try { $w.EnableRaisingEvents = $false; $w.SynchronizingObject = $null; $w.Dispose() } catch { $null = $_ } }
+        $Ctx.Watchers.Clear()
+    }
+    $clean = $true
+    foreach ($wk in @('HashWork', 'ScanWork')) {
+        $w = $Ctx.$wk
+        if (-not $w) { continue }
+        try {
+            if ($w.PSObject.Properties['Shared']) {
+                if (-not $w.Disposed -and -not $w.Handle.IsCompleted) {
+                    if (-not $w.PowerShell.BeginStop($null, $null).AsyncWaitHandle.WaitOne(1500)) { $clean = $false }
+                }
+                if ($clean) { $w.PowerShell.Dispose() }
+            } else { Stop-QraWork $w }
+        } catch { $clean = $false }
+        $Ctx.$wk = $null
+    }
+    if ($Ctx.BgRs) {
+        try {
+            if ($clean) { $Ctx.BgRs.Close(); $Ctx.BgRs.Dispose() } else { $Ctx.BgRs.CloseAsync() }
+        } catch { $null = $_ }
+        $Ctx.BgRs = $null
+    }
     if ($Ctx.Session) { try { Close-RrSession $Ctx.Session } catch { $null = $_ }; $Ctx.Session = $null }
     if ($Ctx.MoreMenu) { try { $Ctx.MoreMenu.Dispose() } catch { $null = $_ } }
     if ($Ctx.Tip) { try { $Ctx.Tip.Dispose() } catch { $null = $_ } }

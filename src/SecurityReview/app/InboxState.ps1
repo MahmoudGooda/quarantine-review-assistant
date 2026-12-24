@@ -221,6 +221,7 @@ function Merge-QraInboxRow {
             IsLocal      = $false
             Received     = $req.Received
             ReceivedText = Format-QraInboxDate $req.Received
+            Expires      = $req.Expires
             ExpiresText  = Format-QraInboxDate $req.Expires -DateOnly
             Sender       = [string]$req.Sender
             Subject      = [string]$req.Subject
@@ -264,6 +265,7 @@ function Merge-QraInboxRow {
             IsLocal      = $true
             Received     = $lf.LastWriteTime
             ReceivedText = Format-QraInboxDate $lf.LastWriteTime
+            Expires      = $null
             ExpiresText  = ''
             Sender       = ''
             Subject      = $nm
@@ -283,6 +285,12 @@ function Merge-QraInboxRow {
 function Measure-QraWordCount([string]$Text) {
     if ([string]::IsNullOrWhiteSpace($Text)) { return 0 }
     @($Text -split '\s+' | Where-Object { $_ -match '[A-Za-z0-9]' }).Count
+}
+
+function Format-QraShortReason([string]$Text, [int]$MaxWords = 20) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return [pscustomobject]@{ Text = ''; Full = '' } }
+    if ((Measure-QraWordCount $Text) -le $MaxWords) { return [pscustomobject]@{ Text = $Text; Full = '' } }
+    [pscustomobject]@{ Text = 'No block entries available for this message.'; Full = $Text }
 }
 
 function Get-QraQueueableSelection {
@@ -336,6 +344,7 @@ function Get-QraInboxViewState {
     $secondary = New-Object System.Collections.Generic.List[string]
     $details = New-Object System.Collections.Generic.List[string]
     $heading = ''
+    $detailTip = ''
     $hideHeaderSignIn = $false
     $headerCheckEnabled = [bool]($SignedIn -and $ModuleInstalled -and $caps.Header)
     $localEnabled = $true
@@ -433,7 +442,10 @@ function Get-QraInboxViewState {
             if ($row.Decision -eq 'Delete and block') {
                 if ($row.PSObject.Properties['CanCopyBlock'] -and -not $row.CanCopyBlock) {
                     $primary = 'Open Defender quarantine'
-                    $details.Add($(if ($row.BlockReason) { [string]$row.BlockReason } else { 'No blockable values (all protected or none found).' }))
+                    $rawReason = if ($row.BlockReason) { [string]$row.BlockReason } else { 'No blockable values (all protected or none found).' }
+                    $short = Format-QraShortReason $rawReason
+                    $details.Add($short.Text)
+                    if ($short.Full) { $detailTip = $short.Full }
                 } else {
                     $primary = 'Copy block list'
                 }
@@ -527,6 +539,7 @@ function Get-QraInboxViewState {
         PrimaryAction      = $primary
         SecondaryActions   = $secondary.ToArray()
         DetailLines        = $details.ToArray()
+        DetailTooltip      = $detailTip
         HideHeaderSignIn   = $hideHeaderSignIn
         HeaderCheckEnabled = $headerCheckEnabled
         LocalFilesEnabled  = $localEnabled

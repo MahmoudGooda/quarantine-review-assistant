@@ -298,3 +298,375 @@ Close-InboxContext `$ctx
         [int]$data.Major | Should -BeGreaterOrEqual 7
     }
 }
+
+Describe 'InboxWindow: live timer, sorting, hashing, errors, keyboard, and scale' {
+    It 'keeps selection, multi-selection, focus, scroll, sort, and tooltips across live ticks and handles file/lock/decision updates' {
+        $work = Join-Path $TestDrive ('iw-live-' + [guid]::NewGuid().ToString('N'))
+        $inc = Join-Path $work 'Incoming'
+        $rep = Join-Path $work 'Reports'
+        $st = Join-Path $work 'State'
+        $cfg = Join-Path $work 'config\organization.json'
+        New-Item -ItemType Directory -Force -Path $inc, $rep, $st, (Split-Path -Parent $cfg) | Out-Null
+        [IO.File]::WriteAllText($cfg, '{"org_domains":["corp.example"]}', (New-Object Text.UTF8Encoding($false)))
+        for ($i = 1; $i -le 22; $i++) {
+            $fp = Join-Path $inc ('msg-{0:D2}.eml' -f $i)
+            [IO.File]::WriteAllText($fp, "From: s$i@x.example`r`nSubject: Local $i", (New-Object Text.UTF8Encoding($false)))
+            [IO.File]::SetLastWriteTime($fp, ([datetime]'2026-12-20 08:00').AddHours($i * 2))
+        }
+        $lockPath = Join-Path $inc 'locked-sample.eml'
+        [IO.File]::WriteAllText($lockPath, 'From: lock@x.example', (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::SetLastWriteTime($lockPath, [datetime]'2026-12-24 07:00')
+        $goodPath = Join-Path $inc 'good-sample.eml'
+        [IO.File]::WriteAllText($goodPath, 'From: good@x.example', (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::SetLastWriteTime($goodPath, [datetime]'2026-12-24 09:00')
+        $goodSha = (Get-FileHash -LiteralPath $goodPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $lockSha = (Get-FileHash -LiteralPath $lockPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $mkDec = {
+            param([string]$Sha, [string]$DecName)
+            $d = @{ record_complete = $true; input_sha256 = $Sha; final_decision = 'Release'; iocs = @{ sender = 'a@b.example'; sender_domain = 'b.example'; domains = @(); urls = @(); sha256 = @() } } | ConvertTo-Json -Depth 4
+            [IO.File]::WriteAllText((Join-Path $rep $DecName), $d, (New-Object Text.UTF8Encoding($false)))
+        }
+        & $mkDec $goodSha 'Decision-good.json'
+        & $mkDec $lockSha 'Decision-lock.json'
+
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+
+function Pump-Ms([int]`$Ms) {
+    `$sw = [Diagnostics.Stopwatch]::StartNew()
+    while (`$sw.ElapsedMilliseconds -lt `$Ms) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 25
+    }
+}
+
+`$lockStream = [IO.File]::Open('$lockPath', [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    `$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st' -ConfigFile '$cfg'
+    `$f = `$ctx.Form
+    `$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+    `$f.ClientSize = New-Object System.Drawing.Size(1120, 460)
+    # Seed 2 remote rows crossing the year boundary and interleaved with local dates
+    `$rOld = [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-23 12:00'; Expires = [datetime]'2026-12-24'; Sender = 'exp-soon@x.example'; Subject = 'Expires soon'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
+    `$rNew = [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'exp-later@x.example'; Subject = 'Expires later'; QuarantineTypes = 'Phish'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
+    `$ctx.RemoteRows = @(`$rOld, `$rNew)
+    `$f.Show()
+    Sync-InboxLocal `$ctx
+    Sync-InboxView `$ctx
+    Pump-Ms 1800
+
+    `$lv = `$ctx.Ctl.List
+    `$defaultFirst = [string]`$lv.Items[0].Tag.Key
+    `$defaultArrow = [string]`$lv.Columns[0].Text
+    `$goodStatusWhileLocked = [string](@(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'good-sample.eml' })[0].Tag.Status)
+    `$lockStatusWhileLocked = [string](@(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'locked-sample.eml' })[0].Tag.Status)
+
+    # Sort by Expires ascending: 2026-12-24 (24-12) must come before 2027-01-08 (08-01)
+    Invoke-InboxSort `$ctx 4
+    `$expRows = @(`$lv.Items | Where-Object { -not `$_.Tag.IsLocal } | ForEach-Object { [string]`$_.Tag.ExpiresText })
+    `$expHeaderBefore = [string]`$lv.Columns[4].Text
+
+    # Multi-select 2 rows, focus one, scroll TopItem down, then measure refills over idle ticks and selection change
+    `$lv.SelectedItems.Clear()
+    `$lv.Items[10].Selected = `$true
+    `$lv.Items[12].Selected = `$true
+    `$lv.FocusedItem = `$lv.Items[12]
+    `$lv.TopItem = `$lv.Items[8]
+    Pump-Ms 120
+    `$selBefore = @(`$lv.SelectedItems | ForEach-Object { [string]`$_.Tag.Key } | Sort-Object)
+    `$focusBefore = [string]`$lv.FocusedItem.Tag.Key
+    `$topBefore = [int]`$lv.TopItem.Index
+    `$refills0 = [int]`$ctx.ListRefillCount
+    `$tipBefore = `$ctx.Tip.GetToolTip(`$ctx.Ctl.LinkSetup)
+
+    # Selection change must not refill list
+    `$lv.Items[14].Selected = `$true
+    Pump-Ms 100
+    `$lv.Items[14].Selected = `$false
+    Pump-Ms 1600
+    `$refillsAfterIdle = [int]`$ctx.ListRefillCount
+    `$selAfterIdle = @(`$lv.SelectedItems | ForEach-Object { [string]`$_.Tag.Key } | Sort-Object)
+    `$focusAfterIdle = [string]`$lv.FocusedItem.Tag.Key
+    `$topAfterIdle = [int]`$lv.TopItem.Index
+    `$expHeaderAfter = [string]`$lv.Columns[4].Text
+    `$tipAfter = `$ctx.Tip.GetToolTip(`$ctx.Ctl.LinkSetup)
+
+    # Add a new file + decision, modify a file, remove a file, and release the lock
+    `$addedPath = Join-Path '$inc' 'added-mid.eml'
+    [IO.File]::WriteAllText(`$addedPath, 'From: mid@x.example', (New-Object Text.UTF8Encoding(`$false)))
+    `$addedSha = (Get-FileHash -LiteralPath `$addedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    `$midDec = @{ record_complete = `$true; input_sha256 = `$addedSha; final_decision = 'Release'; iocs = @{ sender = 'a@b.example'; sender_domain = 'b.example'; domains = @(); urls = @(); sha256 = @() } } | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path '$rep' 'Decision-mid.json'), `$midDec, (New-Object Text.UTF8Encoding(`$false)))
+    [IO.File]::WriteAllText((Join-Path '$inc' 'msg-01.eml'), 'From: changed@x.example', (New-Object Text.UTF8Encoding(`$false)))
+    Remove-Item -LiteralPath (Join-Path '$inc' 'msg-02.eml') -Force
+    `$lockStream.Dispose()
+    `$lockStream = `$null
+    `$swWait = [Diagnostics.Stopwatch]::StartNew()
+    while (`$swWait.ElapsedMilliseconds -lt 5000) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 30
+        `$aRow = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'added-mid.eml' })[0]
+        `$lRow = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'locked-sample.eml' })[0]
+        if (`$aRow -and `$aRow.Tag.Status -eq 'Decided' -and `$lRow -and `$lRow.Tag.Status -eq 'Decided') { break }
+    }
+
+    `$addedRow = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'added-mid.eml' })[0]
+    `$lockRowAfter = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'locked-sample.eml' })[0]
+    `$removedCount = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'msg-02.eml' }).Count
+
+    Close-InboxContext `$ctx
+    `$f.Dispose()
+    [pscustomobject]@{
+        DefaultFirst = `$defaultFirst
+        DefaultArrow = `$defaultArrow
+        GoodLocked = `$goodStatusWhileLocked
+        LockLocked = `$lockStatusWhileLocked
+        ExpRows = `$expRows
+        ExpHeaderBefore = `$expHeaderBefore
+        ExpHeaderAfter = `$expHeaderAfter
+        RefillsDelta = (`$refillsAfterIdle - `$refills0)
+        SelMatch = ((`$selBefore -join ',') -eq (`$selAfterIdle -join ','))
+        FocusMatch = (`$focusBefore -eq `$focusAfterIdle)
+        TopMatch = (`$topBefore -eq `$topAfterIdle)
+        TopBefore = `$topBefore
+        TipMatch = (`$tipBefore -eq `$tipAfter -and [bool]`$tipAfter)
+        AddedStatus = if (`$addedRow) { [string]`$addedRow.Tag.Status } else { '' }
+        LockAfter = if (`$lockRowAfter) { [string]`$lockRowAfter.Tag.Status } else { '' }
+        RemovedCount = `$removedCount
+    } | ConvertTo-Json -Compress
+} finally {
+    if (`$lockStream) { `$lockStream.Dispose() }
+}
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.DefaultFirst | Should -Be '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        $r.DefaultArrow | Should -Match '^Received '
+        $r.GoodLocked | Should -Be 'Decided'
+        $r.LockLocked | Should -Be 'New'
+        $r.ExpRows | Should -Be @('24-12', '08-01')
+        $r.ExpHeaderBefore | Should -Match '^Expires '
+        $r.ExpHeaderAfter | Should -Be $r.ExpHeaderBefore
+        $r.RefillsDelta | Should -Be 0
+        $r.SelMatch | Should -BeTrue
+        $r.FocusMatch | Should -BeTrue
+        $r.TopBefore | Should -BeGreaterThan 0
+        $r.TopMatch | Should -BeTrue
+        $r.TipMatch | Should -BeTrue
+        $r.AddedStatus | Should -Be 'Decided'
+        $r.LockAfter | Should -Be 'Decided'
+        $r.RemovedCount | Should -Be 0
+    }
+
+    It 'keeps hashing when a file is added while HashWork is already running' {
+        $work = Join-Path $TestDrive ('iw-midhash-' + [guid]::NewGuid().ToString('N'))
+        $inc = Join-Path $work 'Incoming'
+        $rep = Join-Path $work 'Reports'
+        $st = Join-Path $work 'State'
+        New-Item -ItemType Directory -Force -Path $inc, $rep, $st | Out-Null
+        $f1 = Join-Path $inc 'first.eml'
+        $f2 = Join-Path $inc 'second.eml'
+        [IO.File]::WriteAllText($f1, 'From: one@x.example', (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($f2, 'From: two@x.example', (New-Object Text.UTF8Encoding($false)))
+        $sha2 = (Get-FileHash -LiteralPath $f2 -Algorithm SHA256).Hash.ToLowerInvariant()
+        $d2 = @{ record_complete = $true; input_sha256 = $sha2; final_decision = 'Release'; iocs = @{ sender = 'a@b.example'; sender_domain = 'b.example'; domains = @(); urls = @(); sha256 = @() } } | ConvertTo-Json -Depth 4
+        [IO.File]::WriteAllText((Join-Path $rep 'Decision-two.json'), $d2, (New-Object Text.UTF8Encoding($false)))
+
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st'
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+# Inject an in-flight HashWork to simulate a change arriving mid-run
+`$ctx.HashWork = Start-QraWork { Start-Sleep -Milliseconds 350 }
+`$f.Show()
+`$sw = [Diagnostics.Stopwatch]::StartNew()
+`$status2 = ''
+while (`$sw.ElapsedMilliseconds -lt 4000) {
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 30
+    `$row = @(`$ctx.Rows | Where-Object { `$_.FileName -eq 'second.eml' })[0]
+    if (`$row -and `$row.Status -eq 'Decided') { `$status2 = 'Decided'; break }
+}
+Close-InboxContext `$ctx
+`$f.Dispose()
+[pscustomobject]@{ Status2 = `$status2 } | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Status2 | Should -Be 'Decided'
+    }
+
+    It 'handles 500 decision files off the UI thread without stalling ticks' {
+        $work = Join-Path $TestDrive ('iw-500-' + [guid]::NewGuid().ToString('N'))
+        $inc = Join-Path $work 'Incoming'
+        $rep = Join-Path $work 'Reports'
+        $st = Join-Path $work 'State'
+        New-Item -ItemType Directory -Force -Path $inc, $rep, $st | Out-Null
+        $sample = Join-Path $inc 'target.eml'
+        [IO.File]::WriteAllText($sample, 'From: target@x.example', (New-Object Text.UTF8Encoding($false)))
+        $sha = (Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash.ToLowerInvariant()
+        for ($i = 1; $i -le 499; $i++) {
+            $fakeSha = ('{0:x64}' -f $i)
+            $d = '{"record_complete":true,"input_sha256":"' + $fakeSha + '","final_decision":"Release","iocs":{}}'
+            [IO.File]::WriteAllText((Join-Path $rep ('Decision-{0:D4}.json' -f $i)), $d, (New-Object Text.UTF8Encoding($false)))
+        }
+        $dHit = '{"record_complete":true,"input_sha256":"' + $sha + '","final_decision":"Release","iocs":{}}'
+        [IO.File]::WriteAllText((Join-Path $rep 'Decision-0500.json'), $dHit, (New-Object Text.UTF8Encoding($false)))
+
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st'
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$f.Show()
+`$maxGap = 0
+`$status = ''
+`$total = [Diagnostics.Stopwatch]::StartNew()
+while (`$total.ElapsedMilliseconds -lt 6000) {
+    `$t0 = [Diagnostics.Stopwatch]::StartNew()
+    [System.Windows.Forms.Application]::DoEvents()
+    `$t0.Stop()
+    if (`$t0.ElapsedMilliseconds -gt `$maxGap) { `$maxGap = `$t0.ElapsedMilliseconds }
+    `$row = @(`$ctx.Rows | Where-Object { `$_.FileName -eq 'target.eml' })[0]
+    if (`$row -and `$row.Status -eq 'Decided') { `$status = 'Decided'; break }
+    Start-Sleep -Milliseconds 15
+}
+Close-InboxContext `$ctx
+`$f.Dispose()
+[pscustomobject]@{ Status = `$status; MaxGapMs = [int]`$maxGap } | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Status | Should -Be 'Decided'
+        $r.MaxGapMs | Should -BeLessThan 250
+    }
+
+    It 'persists error text across timer ticks in both list and empty-card layouts until cleared' {
+        $work = Join-Path $TestDrive ('iw-err-' + [guid]::NewGuid().ToString('N'))
+        $inc = Join-Path $work 'Incoming'
+        $rep = Join-Path $work 'Reports'
+        $st = Join-Path $work 'State'
+        New-Item -ItemType Directory -Force -Path $inc, $rep, $st | Out-Null
+
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st'
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$f.Show()
+# Empty-card mode error persistence
+Invoke-InboxSafe `$ctx { throw 'boom-empty' }
+`$sw = [Diagnostics.Stopwatch]::StartNew()
+while (`$sw.ElapsedMilliseconds -lt 1200) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 25 }
+`$emptyErr = [string]`$ctx.Ctl.LblEmptyErr.Text
+`$emptyErrVis = [bool]`$ctx.Ctl.LblEmptyErr.Visible
+# Switch to list mode with 2 rows and test error persistence + clear on selection change
+`$ctx.RemoteRows = @(
+    [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 09:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@x.example'; Subject = 'One'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
+    [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 08:00'; Expires = [datetime]'2027-01-08'; Sender = 'b@x.example'; Subject = 'Two'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
+)
+Sync-InboxRow `$ctx
+Invoke-InboxSafe `$ctx { throw 'boom-list' }
+`$sw.Restart()
+while (`$sw.ElapsedMilliseconds -lt 1200) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 25 }
+`$listErr = [string]`$ctx.Ctl.LblDetail2.Text
+# User selection change clears banner error
+`$ctx.Ctl.List.Items[0].Selected = `$true
+[System.Windows.Forms.Application]::DoEvents()
+`$listErrAfterSel = [string]`$ctx.Ctl.LblDetail2.Text
+Close-InboxContext `$ctx
+`$f.Dispose()
+[pscustomobject]@{ EmptyErr = `$emptyErr; EmptyErrVis = `$emptyErrVis; ListErr = `$listErr; ListErrAfterSel = `$listErrAfterSel } | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.EmptyErrVis | Should -BeTrue
+        $r.EmptyErr | Should -Match 'Could not complete'
+        $r.ListErr | Should -Match 'Could not complete'
+        $r.ListErrAfterSel | Should -Not -Match 'Could not complete'
+    }
+
+    It 'routes Enter to a focused button instead of Primary, and to Primary when List is focused' {
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming (Join-Path `$env:TEMP 'qra-iw-none') -Reports (Join-Path `$env:TEMP 'qra-iw-none') -StateDir (Join-Path `$env:TEMP 'qra-iw-none') -NoAutoStart
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+Sync-InboxDemoState `$ctx 'no-export'
+`$f.Show()
+`$script:priHits = 0; `$script:otherHits = 0
+`$btnOther = New-QraButton 'Test' 'Secondary'
+`$btnOther.SetBounds(10, 10, 80, 30)
+`$btnOther.Add_Click({ `$script:otherHits++ })
+`$f.Controls.Add(`$btnOther)
+`$btnOther.BringToFront()
+`$ctx.Ctl.BtnPrimary.Add_Click({ `$script:priHits++ })
+`$onKey = [System.Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic,Instance')
+`$procKey = [System.Windows.Forms.Control].GetMethod('ProcessDialogKey', [Reflection.BindingFlags]'NonPublic,Instance')
+# Focus non-primary button and press Enter
+`$null = `$btnOther.Focus()
+`$ke1 = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Enter)
+[void]`$onKey.Invoke(`$f, @(`$ke1))
+[void]`$procKey.Invoke(`$btnOther, @([System.Windows.Forms.Keys]::Enter))
+`$afterBtn = [pscustomobject]@{ Pri = `$script:priHits; Other = `$script:otherHits }
+# Focus list and press Enter
+`$null = `$ctx.Ctl.List.Focus()
+`$ke2 = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Enter)
+[void]`$onKey.Invoke(`$f, @(`$ke2))
+`$afterList = [pscustomobject]@{ Pri = `$script:priHits; Other = `$script:otherHits }
+Close-InboxContext `$ctx
+`$f.Dispose()
+[pscustomobject]@{ BtnPri = `$afterBtn.Pri; BtnOther = `$afterBtn.Other; ListPri = `$afterList.Pri; ListOther = `$afterList.Other } | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.BtnPri | Should -Be 0
+        $r.BtnOther | Should -Be 1
+        $r.ListPri | Should -Be 1
+        $r.ListOther | Should -Be 1
+    }
+
+    It 'displays shortened BlockReason under 20 words with full reason in tooltip' {
+        $longReason = 'No block entries could be built because all candidate sender domains and attachment hashes matched protected internal rules in the configured host policy file today.'
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming (Join-Path `$env:TEMP 'qra-iw-none') -Reports (Join-Path `$env:TEMP 'qra-iw-none') -StateDir (Join-Path `$env:TEMP 'qra-iw-none') -NoAutoStart
+`$l1 = [pscustomobject]@{ Name = 'blk.eml'; LastWriteTime = [datetime]'2026-12-24 09:00'; Sha256 = ('a' * 64) }
+`$dec = @{ ('a' * 64) = [pscustomobject]@{ final_decision = 'Delete and block' } }
+`$ctx.Rows = @(Merge-QraInboxRow -LocalFiles @(`$l1) -Decisions `$dec)
+`$ctx.Rows[0].CanCopyBlock = `$false
+`$ctx.Rows[0].BlockReason = '$longReason'
+`$ctx.SelectedKeys = @(`$ctx.Rows[0].Key)
+Sync-InboxView `$ctx
+`$shown = [string]`$ctx.Ctl.LblDetail1.Text
+`$words = Measure-QraWordCount `$shown
+`$tip = [string]`$ctx.Tip.GetToolTip(`$ctx.Ctl.LblDetail1)
+Close-InboxContext `$ctx
+`$ctx.Form.Dispose()
+[pscustomobject]@{ Shown = `$shown; Words = `$words; Tip = `$tip } | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Words | Should -BeLessOrEqual 20
+        $r.Tip | Should -Be $longReason
+    }
+}

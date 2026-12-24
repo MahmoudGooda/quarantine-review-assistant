@@ -501,4 +501,30 @@ Describe 'InboxState: merging rows and single-row view states' {
         $vOwn.DetailLines | Should -Contain 'No blockable values (all protected or none found).'
         $vOwn.WordCount | Should -BeLessOrEqual 70
     }
+
+    It 'exposes raw Expires datetime on request rows and null on local rows' {
+        $rows = @(Merge-QraInboxRow -Requests @($script:Req1) -LocalFiles @($script:Local1))
+        $reqRow = @($rows | Where-Object { -not $_.IsLocal })[0]
+        $locRow = @($rows | Where-Object { $_.IsLocal })[0]
+        $reqRow.PSObject.Properties['Expires'] | Should -Not -BeNullOrEmpty
+        [datetime]$reqRow.Expires | Should -Be ([datetime]$script:Req1.Expires)
+        $locRow.PSObject.Properties['Expires'] | Should -Not -BeNullOrEmpty
+        $locRow.Expires | Should -BeNullOrEmpty
+    }
+
+    It 'shortens a BlockReason over 20 words and exposes full text in DetailTooltip' {
+        $longReason = 'No block entries could be built because all candidate sender domains and attachment hashes matched protected internal rules in the configured host policy file today.'
+        (Measure-UiWord $longReason) | Should -BeGreaterThan 20
+        $rows = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions @{ $script:HashB = [pscustomobject]@{ final_decision = 'Delete and block' } })
+        $rows[0].CanCopyBlock = $false
+        $rows[0].BlockReason = $longReason
+        $v = Get-QraInboxViewState -SignedIn $false -Rows $rows -SelectedKeys @($rows[0].Key)
+        $v.PrimaryAction | Should -Be 'Open Defender quarantine'
+        ($v.DetailLines | Measure-Object).Count | Should -BeGreaterOrEqual 1
+        foreach ($line in @($v.DetailLines | Where-Object { $_ })) {
+            (Measure-UiWord $line) | Should -BeLessOrEqual 20 -Because "line '$line' exceeded 20 words"
+        }
+        $v.PSObject.Properties['DetailTooltip'] | Should -Not -BeNullOrEmpty
+        $v.DetailTooltip | Should -Be $longReason
+    }
 }
