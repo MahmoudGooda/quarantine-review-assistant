@@ -12,21 +12,74 @@ param(
 
 # ================================================================= pure functions (no Exchange, no window)
 
+if (-not (Get-Command Get-QraPowerShellEngine -ErrorAction SilentlyContinue)) {
+    . (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
+}
+$script:RrMinModuleVersion = [version]'3.7.0'
+
 function Get-RrInstallCommand {
-    "Install-Module ExchangeOnlineManagement -Scope CurrentUser; if (Get-Module -ListAvailable ExchangeOnlineManagement) { Write-Host ''; Write-Host 'Installed. Close this window to return to Quarantine Review Assistant.' -ForegroundColor Green } else { Write-Host ''; Write-Host 'The install did not finish. Read the message above, then close this window.' -ForegroundColor Yellow }"
+    $min = [string]$script:RrMinModuleVersion
+    "Install-Module ExchangeOnlineManagement -MinimumVersion $min -Scope CurrentUser; if (Get-Module -ListAvailable ExchangeOnlineManagement | Where-Object { `$_.Version -ge [version]'$min' }) { Write-Host ''; Write-Host 'Installed. Close this window to return to Quarantine Review Assistant.' -ForegroundColor Green } else { Write-Host ''; Write-Host 'The install did not finish. Read the message above, then close this window.' -ForegroundColor Yellow }"
+}
+
+function Find-RrOtherEngineModule {
+    param(
+        [string]$CurrentEngine = $(if ($PSVersionTable.PSVersion.Major -ge 6) { 'PowerShell7' } else { 'WindowsPowerShell' }),
+        [string[]]$SearchRoots = $null
+    )
+    $otherLabel = if ($CurrentEngine -eq 'PowerShell7') { 'Windows PowerShell 5.1' } else { 'PowerShell 7' }
+    if ($null -eq $SearchRoots) {
+        $docs = [Environment]::GetFolderPath('MyDocuments')
+        $roots = New-Object System.Collections.Generic.List[string]
+        if ($CurrentEngine -eq 'PowerShell7') {
+            if ($docs) { $roots.Add((Join-Path $docs 'WindowsPowerShell\Modules')) }
+            if ($env:ProgramFiles) { $roots.Add((Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')) }
+        } else {
+            if ($docs) { $roots.Add((Join-Path $docs 'PowerShell\Modules')) }
+            if ($env:ProgramFiles) { $roots.Add((Join-Path $env:ProgramFiles 'PowerShell\Modules')) }
+        }
+        $SearchRoots = @($roots)
+    }
+    foreach ($root in @($SearchRoots)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $modDir = Join-Path $root 'ExchangeOnlineManagement'
+        if (-not (Test-Path -LiteralPath $modDir)) { continue }
+        $hasManifest = @(Get-ChildItem -LiteralPath $modDir -Filter 'ExchangeOnlineManagement.psd1' -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0
+        if ($hasManifest) { return $otherLabel }
+    }
+    return ''
 }
 
 function Get-RrModuleState {
+    $min = $script:RrMinModuleVersion
     $mod = Get-Module -ListAvailable -Name ExchangeOnlineManagement -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
     $ver = ''
-    if ($mod) { $ver = [string]$mod.Version }
-    [pscustomobject]@{ Installed = [bool]$mod; Version = $ver; InstallCommand = (Get-RrInstallCommand) }
+    $installed = $false
+    $outdated = $false
+    $other = ''
+    if ($mod) {
+        $ver = [string]$mod.Version
+        if ($mod.Version -ge $min) { $installed = $true } else { $outdated = $true }
+    } else {
+        $other = Find-RrOtherEngineModule
+    }
+    [pscustomobject]@{
+        Installed      = $installed
+        Outdated       = $outdated
+        OtherEngine    = $other
+        Version        = $ver
+        MinVersion     = [string]$min
+        InstallCommand = (Get-RrInstallCommand)
+    }
 }
 
 function Start-RrModuleInstall {
-    # A visible Windows PowerShell 5.1 window: the user answers the prompts. The caller watches for the process to exit (never waits).
-    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    Start-Process -FilePath $exe -ArgumentList '-NoProfile', '-NoExit', '-Command', (Get-RrInstallCommand) -PassThru
+    # A visible PowerShell window using the engine QRA runs on: the user answers the prompts. The caller watches for the process to exit (never waits).
+    $engine = Get-QraPowerShellEngine
+    if (-not $engine.Supported -or -not $engine.HostExe) {
+        throw ([string]$(if ($engine.ErrorMessage) { $engine.ErrorMessage } else { 'No supported PowerShell engine was found.' }))
+    }
+    Start-Process -FilePath $engine.HostExe -ArgumentList '-NoProfile', '-NoExit', '-Command', (Get-RrInstallCommand) -PassThru
 }
 
 function Get-RrWindowDays([int]$days) {
@@ -691,7 +744,7 @@ function Show-RrSignIn($d) {
 
 function Get-RrConnectScript {
     {
-        if (-not (Get-Command Connect-ExchangeOnline -ErrorAction SilentlyContinue)) { Import-Module ExchangeOnlineManagement -ErrorAction Stop }
+        if (-not (Get-Command Connect-ExchangeOnline -ErrorAction SilentlyContinue)) { Import-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -ErrorAction Stop }
         Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
     }
 }
@@ -801,6 +854,13 @@ function Update-RrView($d) {
         # ---- step summaries
         if ($null -eq $d.Module) { $d.Steps[0].Sum.Text = 'Checking whether the module is installed...' }
         elseif ($installed) { $d.Steps[0].Sum.Text = "ExchangeOnlineManagement $($d.Module.Version) is installed." }
+        elseif ($d.Module.PSObject.Properties['Outdated'] -and $d.Module.Outdated) {
+            $minVer = if ($d.Module.PSObject.Properties['MinVersion'] -and $d.Module.MinVersion) { $d.Module.MinVersion } else { '3.7.0' }
+            $d.Steps[0].Sum.Text = "ExchangeOnlineManagement $($d.Module.Version) is installed, but $minVer or later is required."
+        }
+        elseif ($d.Module.PSObject.Properties['OtherEngine'] -and $d.Module.OtherEngine) {
+            $d.Steps[0].Sum.Text = "Installed for $($d.Module.OtherEngine) only. Install it for this PowerShell engine (your account only, no admin rights)."
+        }
         else { $d.Steps[0].Sum.Text = 'Not installed yet. It installs for your Windows account only, without administrator rights.' }
         if ($connected) { $d.Steps[1].Sum.Text = 'Signed in. This window signs out again when you close it.' }
         elseif ($installed) { $d.Steps[1].Sum.Text = 'Sign in with your work account. This tool only reads the release requests.' }

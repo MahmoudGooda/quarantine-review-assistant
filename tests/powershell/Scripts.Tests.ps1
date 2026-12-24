@@ -86,7 +86,7 @@ Describe 'build-release.ps1' {
         try { $names = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object) } finally { $zip.Dispose() }
         $expected = @('SecurityReview/Start-Here.cmd', 'SecurityReview/Start-Review.cmd', 'SecurityReview/README.md',
             'SecurityReview/LICENSE', 'SecurityReview/THIRD_PARTY_NOTICES.md',
-            'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1',
+            'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1', 'SecurityReview/app/PowerShellEngine.ps1',
             'SecurityReview/app/inspect_eml.py', 'SecurityReview/app/attachment_explain.py', 'SecurityReview/app/header_analysis.py', 'SecurityReview/app/HeaderAnalysis.ps1', 'SecurityReview/app/assets/splash.jpg', 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt') | Sort-Object
         $names | Should -Be $expected
     }
@@ -111,7 +111,7 @@ Describe 'Start-Here.cmd' {
     BeforeAll {
         $script:CmdPath = Join-Path $script:Src 'Start-Here.cmd'
         $script:CmdText = [System.IO.File]::ReadAllText($script:CmdPath)
-        $script:StartLine = 'start "" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0app\Launcher.ps1"'
+        $script:StartLine = 'start "" /min "%QRA_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0app\Launcher.ps1"'
     }
     It 'starts the launcher with the exact minimised start line' {
         @($script:CmdText -split '\r?\n' | Where-Object { $_ -eq $script:StartLine }).Count | Should -Be 1

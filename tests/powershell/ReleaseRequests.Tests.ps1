@@ -785,33 +785,71 @@ Describe 'ReleaseRequests: password handling' {
 Describe 'ReleaseRequests: module state and install' {
     It 'reports a missing module with the install command' {
         Mock Get-Module { $null }
+        Mock Find-RrOtherEngineModule { '' }
         $s = Get-RrModuleState
         $s.Installed | Should -BeFalse
+        $s.Outdated | Should -BeFalse
+        $s.OtherEngine | Should -Be ''
+        $s.MinVersion | Should -Be '3.7.0'
         $s.Version | Should -Be ''
         $s.InstallCommand | Should -Be (Get-RrInstallCommand)
-        $s.InstallCommand | Should -Match '^Install-Module ExchangeOnlineManagement -Scope CurrentUser;'
+        $s.InstallCommand | Should -Match '^Install-Module ExchangeOnlineManagement -MinimumVersion 3\.7\.0 -Scope CurrentUser;'
+        $s.InstallCommand | Should -Match '3\.7\.0'
         $s.InstallCommand | Should -Match 'Installed\. Close this window to return to Quarantine Review Assistant\.'
         $s.InstallCommand | Should -Match 'The install did not finish\. Read the message above, then close this window\.'
     }
-    It 'reports the highest installed version' {
+    It 'treats a module older than 3.7.0 as not installed and reports it as outdated' {
+        Mock Get-Module { [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.6.9' } }
+        Mock Find-RrOtherEngineModule { '' }
+        $s = Get-RrModuleState
+        $s.Installed | Should -BeFalse
+        $s.Outdated | Should -BeTrue
+        $s.Version | Should -Be '3.6.9'
+        $s.MinVersion | Should -Be '3.7.0'
+    }
+    It 'reports the highest installed version when 3.7.0 or later is present' {
         Mock Get-Module {
-            [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.1.0' }
+            [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.7.0' }
             [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.11.1' }
         }
         $s = Get-RrModuleState
         $s.Installed | Should -BeTrue
+        $s.Outdated | Should -BeFalse
         $s.Version | Should -Be '3.11.1'
+        (Get-RrConnectScript).ToString() | Should -Match '-MinimumVersion 3\.7\.0'
     }
-    It 'starts a visible Windows PowerShell 5.1 window with the exact arguments and without waiting' {
-        Mock Start-Process { [pscustomobject]@{ Id = 1; HasExited = $false } }
-        $proc = Start-RrModuleInstall
-        $proc.Id | Should -Be 1
-        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
-            $FilePath -eq $exe -and $PassThru -and -not $Wait -and $ArgumentList.Count -eq 4 -and
-            $ArgumentList[0] -eq '-NoProfile' -and $ArgumentList[1] -eq '-NoExit' -and $ArgumentList[2] -eq '-Command' -and $ArgumentList[3] -eq (Get-RrInstallCommand)
+    It 'accepts exactly version 3.7.0' {
+        Mock Get-Module { [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.7.0' } }
+        $s = Get-RrModuleState
+        $s.Installed | Should -BeTrue
+        $s.Outdated | Should -BeFalse
+        $s.Version | Should -Be '3.7.0'
+    }
+    It 'detects ExchangeOnlineManagement installed only for the other PowerShell engine' {
+        $otherRoot = Join-Path $TestDrive 'other-modules'
+        $modDir = Join-Path $otherRoot 'ExchangeOnlineManagement\3.7.0'
+        New-Item -ItemType Directory -Force -Path $modDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $modDir 'ExchangeOnlineManagement.psd1') -Value "@{ ModuleVersion = '3.7.0' }"
+        Find-RrOtherEngineModule -CurrentEngine 'WindowsPowerShell' -SearchRoots @($otherRoot) | Should -Be 'PowerShell 7'
+        Find-RrOtherEngineModule -CurrentEngine 'PowerShell7' -SearchRoots @($otherRoot) | Should -Be 'Windows PowerShell 5.1'
+        Find-RrOtherEngineModule -CurrentEngine 'PowerShell7' -SearchRoots @(Join-Path $TestDrive 'empty-modules') | Should -Be ''
+    }
+    It 'starts a visible window using the engine returned by Get-QraPowerShellEngine without waiting' {
+        foreach ($exe in @(
+            'C:\Program Files\PowerShell\7\pwsh.exe',
+            (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
+        )) {
+            $script:MockEngineExe = $exe
+            Mock Get-QraPowerShellEngine { [pscustomobject]@{ Supported = $true; HostExe = $script:MockEngineExe; Engine = 'Test'; ErrorMessage = '' } }
+            Mock Start-Process { [pscustomobject]@{ Id = 1; HasExited = $false } }
+            $proc = Start-RrModuleInstall
+            $proc.Id | Should -Be 1
+            Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
+                $FilePath -eq $exe -and $PassThru -and -not $Wait -and $ArgumentList.Count -eq 4 -and
+                $ArgumentList[0] -eq '-NoProfile' -and $ArgumentList[1] -eq '-NoExit' -and $ArgumentList[2] -eq '-Command' -and $ArgumentList[3] -eq (Get-RrInstallCommand)
+            }
+            Should -Invoke Start-Process -Times 0 -ParameterFilter { $WindowStyle -or $Verb }
         }
-        Should -Invoke Start-Process -Times 0 -ParameterFilter { $WindowStyle -or $Verb }
     }
     It 'the install command and the script carry no forbidden switch' {
         $cmd = Get-RrInstallCommand
@@ -978,6 +1016,23 @@ $d.Form.Close()
         $r.ProcNullAfterClose | Should -BeTrue
         $r.P2Disposed | Should -BeTrue
         $r.PollOn | Should -BeFalse
+    }
+    It 'shows one-line Step 1 summaries for other-engine-only and outdated module states' {
+        $body = $script:ChildHead + @'
+$d = New-RrDialog -Incoming (Join-Path $env:TEMP 'qra-rr-none') -NoAutoStart
+Show-Offscreen $d.Form
+$d.Module = [pscustomobject]@{ Installed = $false; Outdated = $false; OtherEngine = 'Windows PowerShell 5.1'; Version = ''; MinVersion = '3.7.0'; InstallCommand = 'x' }
+Update-RrView $d
+$otherText = $d.Steps[0].Sum.Text
+$d.Module = [pscustomobject]@{ Installed = $false; Outdated = $true; OtherEngine = ''; Version = '3.6.9'; MinVersion = '3.7.0'; InstallCommand = 'x' }
+Update-RrView $d
+$outdatedText = $d.Steps[0].Sum.Text
+$d.Form.Close()
+[pscustomobject]@{ Other = $otherText; Outdated = $outdatedText } | ConvertTo-Json -Compress
+'@
+        $r = Get-ChildJson (Invoke-ChildPs $body)
+        $r.Other | Should -Be 'Installed for Windows PowerShell 5.1 only. Install it for this PowerShell engine (your account only, no admin rights).'
+        $r.Outdated | Should -Be 'ExchangeOnlineManagement 3.6.9 is installed, but 3.7.0 or later is required.'
     }
     It 'a failed sign-in shows the error and a Retry button and never lists' {
         $body = $script:ChildHead + @'
