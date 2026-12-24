@@ -442,7 +442,7 @@ Describe 'Review window: decision publication' {
         $tokens = $null; $parseErrors = $null
         $launcher = [Management.Automation.Language.Parser]::ParseFile($launcherPath,[ref]$tokens,[ref]$parseErrors)
         foreach ($fn in $launcher.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in 'Get-CopyBlockState','Test-DecisionHasIocs','Get-BlockListText'},$true)) {
+            $node.Name -in 'Get-CopyBlockState','Test-DecisionHasIocs','Format-BlockListText','Get-BlockListText'},$true)) {
             . ([scriptblock]::Create($fn.Extent.Text))
         }
         $ConfigFile = Join-Path $Work 'organization.json'
