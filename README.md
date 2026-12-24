@@ -157,12 +157,17 @@ You answer the prompts in that window. It installs for your account only and nee
 ### Permissions
 
 Per [Microsoft Learn](https://learn.microsoft.com/defender-office-365/quarantine-admin-manage-messages-files), previewing and
-downloading quarantined messages for all users needs **Global Reader**, **Security Reader** or **Security Operator**. No release
-rights are needed. Verify this in your tenant, because roles and quarantine policies differ.
+downloading quarantined messages in the Defender portal covers Global Reader, Security Reader and Security Operator. However,
+portal rights and PowerShell cmdlets differ. In our test (a tenant without Defender for Office 365, PowerShell 7.6.11; Security Reader
+also tested on Windows PowerShell 5.1 with the same results), Security Reader could run `Get-QuarantineMessage`,
+`Get-QuarantineMessageHeader` and `Get-AcceptedDomain`, but `Export-QuarantineMessage` was not available; Security Operator could not
+run `Get-QuarantineMessage`. Both roles could preview and download in the Defender portal. Without export rights, download the
+message in Defender and choose **Add files** in QRA. **No release rights are needed.** Verify this in your tenant, because roles and
+quarantine policies differ.
 
 Manual check before you rely on it:
 
-- [ ] Confirm with a least-privileged reviewer account (for example Security Reader) that listing and export work.
+- [ ] Confirm with your least-privileged reviewer account which PowerShell cmdlets are available (list, headers, export).
 
 The one-page description for an approver, with the full list of network calls, is in [docs/for-security-teams.md](docs/for-security-teams.md).
 

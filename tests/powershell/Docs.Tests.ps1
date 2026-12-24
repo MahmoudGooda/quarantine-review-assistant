@@ -96,4 +96,17 @@ Describe 'Security-team documentation' {
             $text | Should -Match $term -Because "README.md should document $term"
         }
     }
+
+    It 'README.md and docs/for-security-teams.md document portal vs PowerShell permission differences accurately' {
+        foreach ($path in (Join-Path $script:Repo 'README.md'), $script:Doc) {
+            $text = ([System.IO.File]::ReadAllText($path) -replace '\s+', ' ')
+            $text | Should -Match 'No release rights are needed\.' -Because "$path must keep the no-release-rights statement"
+            $text | Should -Match 'portal rights and PowerShell cmdlets differ' -Because "$path must explain that portal rights differ from PowerShell cmdlets"
+            $text | Should -Match 'Security Reader' -Because "$path must report the Security Reader test result"
+            $text | Should -Match 'Export-QuarantineMessage' -Because "$path must note that Export-QuarantineMessage was unavailable for Security Reader in the test"
+            $text | Should -Match 'Add files' -Because "$path must explain the Defender download and Add files fallback"
+            $text | Should -Not -Match 'downloading quarantined messages for all users needs.*Global Reader.*Security Reader.*Security Operator' -Because "$path must not claim those roles can all export via PowerShell"
+            $text | Should -Not -Match 'View-Only Organization Management|Organization Management|Data Loss Prevention' -Because "$path must not name an unverified export role group"
+        }
+    }
 }

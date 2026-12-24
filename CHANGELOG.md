@@ -15,11 +15,14 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - One invalid org_domains entry now makes sender ownership unknown in the Sandbox too, as it already did for block targets on the host. A From header that is not exactly one mailbox is also unknown.
 - A non-ASCII sender domain is reported as unknown ownership instead of external. Block protection compares exact ASCII (ordinal) names and punycode (A-label) equivalents against org_domains, so an organization's internationalized domain written in Unicode is never proposed as a block target, and Get-QraConfiguredDomain rejects non-ASCII entries.
 - Copy block list applies the Tenant Allow/Block List entry syntax: URLs are listed without protocol or fragment; values with ports, credentials, quotes, spaces, wildcard characters, non-ASCII text or more than 250 characters, and anything that is not a SHA256 hash, are left out and listed with the reason.
+- Exchange Online sign-in now passes `-CommandName` with only `Get-QuarantineMessage`, `Get-QuarantineMessageHeader`, `Export-QuarantineMessage` and `Get-AcceptedDomain` (never `Get-MessageTraceV2`), checks live cmdlet availability instead of role names, guards header and export calls to `GUID\GUID` identities with in-memory header caps, and disables only the affected action on a runtime access error.
+- Permission docs (`README.md`, `docs/for-security-teams.md`) now reflect tenant role tests: portal rights and PowerShell cmdlets differ; Security Reader could list and read headers but not export in the test, with Defender download and Add files as the fallback.
 
 ### Internal
 - Header rules moved to app/header_analysis.py, with the matching host module app/HeaderAnalysis.ps1 (not used by a window yet). Both are tested on tests/vectors/headers.
 - Pester runs its window tests on the engine under test, so PowerShell 7 and 5.1 are both covered.
 - Shared PowerShell engine selection (`app/PowerShellEngine.ps1`): prefers PowerShell 7.6+ (mapping MSI read-only into Sandbox as `C:\Pwsh`), falls back to Windows PowerShell 5.1 (including for older 7.x, Store installs with a readiness notice, and one-session `QRA_USE_PS51=1`), enforces `ExchangeOnlineManagement` 3.7.0+ in the active engine, and checks UTF-8 BOM + CRLF on all `.ps1` files.
+- Pure inbox state model and `State\inbox.json` persistence (`app/InboxState.ps1`, not used by a window yet), with word-budget, 20-word line-limit, and static Exchange cmdlet allow-list tests.
 
 ## [2.3.5] - 2026-11-30
 
