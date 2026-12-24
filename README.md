@@ -205,6 +205,7 @@ The same Python file also runs on Linux and macOS for testing. See [CONTRIBUTING
 ## Troubleshooting
 
 - **Sandbox will not start:** untick *Protected Client*, then try *Compatibility mode* (weaker isolation).
+- **Sandbox window looks blurry after moving to another monitor:** Windows Sandbox keeps the display scaling of the monitor it opened on and scales the image on monitors with a different scale; use it on the monitor where it opened or match both monitors' scaling.
 - **Review window did not appear:** in the Sandbox, run `C:\Review\Start-Review.cmd`.
 - **"Wrong password":** use the password typed in Defender's *Download message* dialog. Check Caps Lock, or download the message again.
 - **PowerShell scripts blocked by policy:** ask IT security to allow the tool folder. Do not weaken policy globally.

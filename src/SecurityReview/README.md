@@ -189,6 +189,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 ## Troubleshooting
 
 * **Sandbox will not start:** untick *Protected Client*, then try *Compatibility mode*.
+* **Sandbox window looks blurry after moving to another monitor:** Windows Sandbox keeps the display scaling of the monitor it opened on and scales the image on monitors with a different scale; use it on the monitor where it opened or match both monitors' scaling.
 * **Review window did not appear:** in the Sandbox, run `C:\Review\Start-Review.cmd`.
 * **"Wrong password":** the password is the one typed in Defender's *Download message* dialog. Check Caps Lock,
   or download the message again with a new password.
