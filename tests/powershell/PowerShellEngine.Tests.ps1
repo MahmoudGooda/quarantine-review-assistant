@@ -49,6 +49,11 @@ Describe 'PowerShellEngine: Get-QraPowerShellEngine' {
         $script:Store76 = [pscustomobject]@{ Path = 'C:\Users\alice\AppData\Local\Microsoft\WindowsApps\pwsh.exe'; Version = [version]'7.6.11'; InstallKind = 'Store' }
     }
 
+    It 'discovers installed PowerShell 7 candidates without throwing on either engine' {
+        { $null = @(Get-QraInstalledPowerShell7Candidates) } | Should -Not -Throw
+        { $null = Get-QraPowerShellEngine } | Should -Not -Throw
+    }
+
     It 'selects MSI PowerShell 7.6+ on both host and Sandbox' {
         $e = Get-QraPowerShellEngine -Candidates @($script:Msi76) -WindowsPowerShellAvailable $true -OverrideValue ''
         $e.Supported | Should -BeTrue

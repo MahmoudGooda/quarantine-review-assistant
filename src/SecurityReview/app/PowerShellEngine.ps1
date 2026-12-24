@@ -132,7 +132,7 @@ function Get-QraInstalledPowerShell7Candidates {
             }
         } catch { $null = $_ } # AppX lookup is best effort
     }
-    return @($candidates)
+    return $candidates.ToArray()
 }
 
 <#

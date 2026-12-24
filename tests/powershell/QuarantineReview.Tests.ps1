@@ -793,7 +793,13 @@ $form.Dispose(); exit 0
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         $idx | Should -BeGreaterThan 0
         [IO.File]::WriteAllText($script:ContScript, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script:ContScript 2>&1 | ForEach-Object { "$_" })
+        $prevOverride = $env:QRA_USE_PS51
+        if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+        try {
+            $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script:ContScript 2>&1 | ForEach-Object { "$_" })
+        } finally {
+            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+        }
         $script:ContOut = $out -join "`n"
         $json = @($out | Where-Object { $_ -like '{*' }) | Select-Object -Last 1
         if ($json) { $script:ContR = $json | ConvertFrom-Json }
@@ -891,7 +897,13 @@ $form.Dispose(); exit 0
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         $idx | Should -BeGreaterThan 0
         [IO.File]::WriteAllText($script, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script 2>&1 | ForEach-Object { "$_" })
+        $prevOverride = $env:QRA_USE_PS51
+        if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+        try {
+            $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script 2>&1 | ForEach-Object { "$_" })
+        } finally {
+            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+        }
         $all = $out -join "`n"
         function Get-Probe([string]$key) { [int](($out | Where-Object { $_ -like "$key=*" } | Select-Object -First 1) -replace '^[^=]+=', '') }
         $w = Get-Probe 'width'; $d = Get-Probe 'dist'
@@ -941,7 +953,13 @@ $form.Dispose(); exit 0
 '@
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         [IO.File]::WriteAllText($file, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
+        $prevOverride = $env:QRA_USE_PS51
+        if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+        try {
+            $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
+        } finally {
+            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+        }
         $script:RecOut = $out -join "`n"
         $json = @($out | Where-Object { $_ -like '{*' }) | Select-Object -Last 1
         if ($json) { $script:RecR = $json | ConvertFrom-Json }

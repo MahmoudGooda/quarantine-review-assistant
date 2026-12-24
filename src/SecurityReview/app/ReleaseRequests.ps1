@@ -38,7 +38,7 @@ function Find-RrOtherEngineModule {
             if ($docs) { $roots.Add((Join-Path $docs 'PowerShell\Modules')) }
             if ($env:ProgramFiles) { $roots.Add((Join-Path $env:ProgramFiles 'PowerShell\Modules')) }
         }
-        $SearchRoots = @($roots)
+        $SearchRoots = $roots.ToArray()
     }
     foreach ($root in @($SearchRoots)) {
         if ([string]::IsNullOrWhiteSpace($root)) { continue }

@@ -10,7 +10,7 @@ if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSp
 }
 
 . (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
-if ((-not $Screenshot) -and (-not $NoGui) -and ($env:USERNAME -ne 'WDAGUtilityAccount')) {
+if ((-not $Screenshot) -and (-not $NoGui) -and (-not $env:QRA_SPLASH_SHOT) -and ($env:USERNAME -ne 'WDAGUtilityAccount')) {
     $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath
     if (-not $handoff.Continue) { exit $handoff.ExitCode }
 }
