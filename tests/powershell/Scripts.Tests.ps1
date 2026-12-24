@@ -185,9 +185,9 @@ Describe 'Runtime files: no dynamic P/Invoke or assembly emission' {
 }
 Describe 'Exchange cmdlet allow-list across all runtime scripts' {
     BeforeAll {
-        $script:AllowedExchange = @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
+        $script:AllowedExchange = @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Get-ConnectionInformation', 'Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
         $script:MutatingPattern = '\b(Release|Delete|Remove|New|Set|Enable|Disable|Add|Update)-(Quarantine|Tenant|Mailbox|Transport|Hosted|Exchange|AcceptedDomain|MessageTrace)[A-Za-z0-9]*\b'
-        $script:ExchangePattern = '\b[A-Za-z]+-(QuarantineMessage[A-Za-z0-9]*|ExchangeOnline[A-Za-z0-9]*|AcceptedDomain[A-Za-z0-9]*|MessageTrace[A-Za-z0-9]*|TenantAllowBlock[A-Za-z0-9]*)\b'
+        $script:ExchangePattern = '\b[A-Za-z]+-(QuarantineMessage[A-Za-z0-9]*|ExchangeOnline[A-Za-z0-9]*|AcceptedDomain[A-Za-z0-9]*|MessageTrace[A-Za-z0-9]*|TenantAllowBlock[A-Za-z0-9]*|ConnectionInformation[A-Za-z0-9]*)\b'
     }
     It '<Name> uses only allow-listed Exchange cmdlets and no tenant-mutating cmdlets' -ForEach (Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\SecurityReview') -Recurse -File -Filter '*.ps1' | ForEach-Object { @{ Name = $_.Name; Path = $_.FullName } }) {
         $tokens = $null; $errs = $null

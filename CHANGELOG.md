@@ -8,6 +8,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ### Fixed
 - Review window: after a wrong or missing download password, typing a new one and pressing Continue or Enter now moves to Analyze again.
 - Review window: the Decision tab now scrolls to its last line and wraps on small screens.
+- Inbox window (`app/InboxWindow.ps1`, Step 4b-1b): live timer ticks now scan `Incoming`, `Reports`, `State\inbox.json`, and `organization.json` off the UI thread with `FileSystemWatcher` + reusable async `Runspace` (`BgRs`), update the `ListView` in place by `Key` (preserving selection, multi-selection, focus, scroll position, and tooltips), sort `Received`/`Expires` by date value across requests and local files together, hash per file with retry and mid-run continuation, persist error text in both list and empty-card layouts, route `Enter` only to a focused button or to Primary when the list is focused, and cap `Get-QraBlockReason` lines at 20 words with full text in tooltip.
 - PowerShell 7: the UI kit now builds, so both windows look as they do on Windows PowerShell 5.1 instead of falling back to plain controls.
 
 ### Changed
@@ -22,7 +23,8 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Header analysis (`app/HeaderAnalysis.ps1`, `app/header_analysis.py`): a shortened (`Truncated`) header now preserves `HEADER_CUT` and always reaches `Look closer` (or `Problems`), never `No header flags`.
 
 ### Added
-- Step 4b-1 review inbox window (`src/SecurityReview/app/InboxWindow.ps1`, behind temporary `Launcher.ps1 -Inbox` switch that survives the Windows PowerShell 5.1 to PowerShell 7.6 handoff and shares the single-instance lock with the current launcher). Live Exchange sign-in and list loading wait for Step 4b-2.
+- Step 4b-1 review inbox window (`src/SecurityReview/app/InboxWindow.ps1`, behind temporary `Launcher.ps1 -Inbox` switch that survives the Windows PowerShell 5.1 to PowerShell 7.6 handoff and shares the single-instance lock with the current launcher).
+- Step 4b-2 live Exchange session in `app/InboxWindow.ps1`: `Sign in`, live capability check, cancellable list load (`Cancel`/`Esc`), `Refresh`/`F5`, tenant domain via local `Get-ConnectionInformation` (never user name), tenant-switch clearing, `Sign out`, narrowed `Test-RrSessionError` (so policy blocks like `AADSTS53003` map to `SignInFailed` instead of `SessionExpired`), user-cancel detection (`Test-RrSignInCancel`), and late-result discarding via session/list generations.
 - `tools/build-release.ps1` now blocks release builds while temporary `-Inbox` or Step 4b/4c/5/6 placeholder markers exist; pass `-TestBuild` to build a `-test.zip`.
 
 ### Internal

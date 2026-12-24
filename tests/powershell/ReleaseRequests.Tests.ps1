@@ -2123,6 +2123,32 @@ Describe 'ReleaseRequests: capability check and runtime access errors' {
         Test-RrSessionError 'Access denied: insufficient permissions for this cmdlet.' | Should -BeFalse
         Test-RrSessionError 'Unauthorized: RBAC role does not allow this command.' | Should -BeFalse
         Test-RrSessionError 'The remote server timed out after 30 seconds.' | Should -BeFalse
+        # Policy/access blocks are sign-in failures, never expired sessions
+        foreach ($pb in @('AADSTS53003: Access has been blocked by Conditional Access policies.', 'AADSTS50105: Your administrator has configured the application to block users.', 'AADSTS53000: Device is not in required device state.', 'Authentication failed due to policy.')) {
+            Test-RrSessionError $pb | Should -BeFalse -Because "policy block must not look like session expiry: $pb"
+        }
+    }
+    It 'detects user-cancelled sign-in separately from failures' {
+        foreach ($c in @('authentication_canceled: The user canceled authentication.', 'User canceled sign-in.', 'AADSTS65004: User declined to consent.', 'System.OperationCanceledException')) {
+            Test-RrSignInCancel $c | Should -BeTrue -Because "should detect cancel: $c"
+        }
+        Test-RrSignInCancel 'AADSTS53003: Blocked by policy.' | Should -BeFalse
+        Test-RrSignInCancel 'Network connection failed.' | Should -BeFalse
+    }
+    It 'extracts tenant domain and key from Get-ConnectionInformation without exposing user name' {
+        function Get-ConnectionInformation { @([pscustomobject]@{ Organization = 'contoso.example'; UserPrincipalName = 'analyst@other.example'; TenantID = '11111111-1111-4111-8111-111111111111'; State = 'Connected' }) }
+        $t1 = Get-RrConnectionTenant
+        $t1.TenantDomain | Should -Be 'contoso.example'
+        $t1.TenantKey | Should -Be '11111111-1111-4111-8111-111111111111'
+        function Get-ConnectionInformation { @([pscustomobject]@{ Organization = ''; UserPrincipalName = 'secret-user@corp.example'; TenantID = '22222222-2222-4222-8222-222222222222'; State = 'Connected' }) }
+        $t2 = Get-RrConnectionTenant
+        $t2.TenantDomain | Should -Be 'corp.example'
+        $t2.TenantDomain | Should -Not -Match 'secret-user'
+        $t2.TenantKey | Should -Be '22222222-2222-4222-8222-222222222222'
+        function Get-ConnectionInformation { @() }
+        $t3 = Get-RrConnectionTenant
+        $t3.TenantDomain | Should -Be ''
+        $t3.TenantKey | Should -Be ''
     }
     It 'asks to sign in again instead of disabling capabilities on an expired or lost session' {
         $caps = [pscustomobject]@{ List = $true; Header = $true; Export = $true; AcceptedDomains = $true }

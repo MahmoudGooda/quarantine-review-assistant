@@ -773,7 +773,29 @@ function Test-RrSessionError($ErrorRecord) {
     } else {
         [string]$ErrorRecord
     }
-    [bool]($msg -match '(?i)(session\s+(has\s+)?(expired|closed|ended|broken|lost|is\s+closed|is\s+not\s+active)|token\s+(has\s+)?(expired|invalid|revoked)|expired\s+.*token|401\b|invalid_grant|interaction_required|login_required|AADSTS[0-9]+|not\s+connected\s+to\s+exchange|connect-exchangeonline|connection\s+(has\s+been\s+|is\s+|was\s+)?(closed|lost|expired|dropped|broken|terminated)|no\s+active\s+.*connection|create\s+a\s+new\s+.*session|sign[- ]?in\s+again|re-?authenticat|authentication\s+(expired|required|failed))')
+    [bool]($msg -match '(?i)(session\s+(has\s+)?(expired|closed|ended|broken|lost|is\s+closed|is\s+not\s+active)|token\s+(has\s+)?(expired|invalid|revoked)|expired\s+.*token|401\b|invalid_grant|interaction_required|login_required|AADSTS(?:50173|50078|70008\d*|70043)\b|not\s+connected\s+to\s+exchange|connect-exchangeonline|connection\s+(has\s+been\s+|is\s+|was\s+)?(closed|lost|expired|dropped|broken|terminated)|no\s+active\s+.*connection|create\s+a\s+new\s+.*session|sign[- ]?in\s+again|re-?authenticat|authentication\s+(expired|required))')
+}
+
+function Test-RrSignInCancel($ErrorRecord) {
+    if ($null -eq $ErrorRecord) { return $false }
+    $msg = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) { Get-RrErrorText $ErrorRecord } else { [string]$ErrorRecord }
+    [bool]($msg -match '(?i)(authentication_canceled|user\s+cancel(l?ed)|AADSTS65004\b|OperationCanceledException)')
+}
+
+function Get-RrConnectionTenant {
+    # Reads local Exchange REST session metadata only (no network call); never exposes user local-part.
+    $domain = ''; $tenantKey = ''
+    try {
+        $info = @(Get-ConnectionInformation -ErrorAction Stop | Where-Object { $_ -and (-not $_.State -or $_.State -eq 'Connected') }) | Select-Object -First 1
+        if ($info) {
+            if ($info.TenantID) { $tenantKey = ([string]$info.TenantID).Trim() }
+            if ($info.Organization) { $domain = ([string]$info.Organization).Trim() }
+            elseif ($info.UserPrincipalName -and ([string]$info.UserPrincipalName).Contains('@')) {
+                $domain = (([string]$info.UserPrincipalName).Split('@')[-1]).Trim()
+            }
+        }
+    } catch { $null = $_ }
+    [pscustomobject]@{ TenantDomain = $domain; TenantKey = $tenantKey }
 }
 
 function Test-RrAccessError($ErrorRecord) {
@@ -899,7 +921,7 @@ function Get-RrConnectScript {
 }
 
 function Get-RrSessionFunctionNames {
-    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrSessionError', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
+    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrSessionError', 'Test-RrSignInCancel', 'Get-RrConnectionTenant', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
         'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
         'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport')

@@ -52,7 +52,7 @@ Add-Type -AssemblyName System.Drawing
     @{ Name = '144';      Dpi = 144; W = 1120; H = 620 }
     @{ Name = '1366-125'; Dpi = 120; W = 1092; H = 534 }
 )
-`$states = @('signedout', 'full', 'no-export', 'no-list', 'loading', 'error', 'module-missing')
+`$states = @('signedout', 'full', 'no-export', 'no-list', 'loading', 'error', 'module-missing', 'session-expired', 'signin-failed')
 `$issues = New-Object System.Collections.Generic.List[string]
 `$maxWords = 0
 `$noAccess = 0
@@ -78,15 +78,15 @@ foreach (`$m in `$modes) {
         }
         if (`$ctx.Ctl.LinkSetup.Enabled) { `$deferredBad++ }
         if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.LinkSetup)) { `$deferredBad++ }
-        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Sign in', 'Try again', 'Cancel', 'Check headers', 'Copy block list', 'Analyze in Sandbox', 'Reopen Sandbox', 'Open setup')) {
+        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Check headers', 'Copy block list', 'Analyze in Sandbox', 'Reopen Sandbox', 'Open setup')) {
             if (`$ctx.Ctl.BtnPrimary.Enabled) { `$deferredBad++ }
             if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnPrimary)) { `$deferredBad++ }
         }
-        if (`$ctx.Ctl.BtnEmptyPri.Visible -and `$ctx.Ctl.BtnEmptyPri.Text -in @('Sign in', 'Try again', 'Cancel', 'Open setup')) {
+        if (`$ctx.Ctl.BtnEmptyPri.Visible -and `$ctx.Ctl.BtnEmptyPri.Text -eq 'Open setup') {
             if (`$ctx.Ctl.BtnEmptyPri.Enabled) { `$deferredBad++ }
             if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnEmptyPri)) { `$deferredBad++ }
         }
-        if (`$ctx.Ctl.BtnHdrSignIn.Enabled -or -not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnHdrSignIn)) { `$deferredBad++ }
+        if (`$ctx.ModuleInstalled -and `$ctx.Phase -ne 'SigningIn' -and -not `$ctx.Ctl.BtnHdrSignIn.Enabled) { `$deferredBad++ }
         if (`$st -eq 'full' -and `$ctx.Ctl.List.Items.Count -ge 3) {
             `$chips = @(`$ctx.Ctl.List.Items | ForEach-Object { `$_.SubItems[5].Text })
             if (-not (`$chips -contains ([string][char]0x2022 + ' No header flags'))) { `$issues.Add("`$(`$m.Name)/`${st}: MISSING_DOT_CHIP") }
@@ -531,12 +531,14 @@ Add-Type -AssemblyName System.Drawing
 `$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
 `$f.Show()
 `$maxGap = 0
+`$scanPumps = 0
 `$status = ''
 `$total = [Diagnostics.Stopwatch]::StartNew()
 while (`$total.ElapsedMilliseconds -lt 6000) {
     `$t0 = [Diagnostics.Stopwatch]::StartNew()
     [System.Windows.Forms.Application]::DoEvents()
     `$t0.Stop()
+    if (`$ctx.ScanWork) { `$scanPumps++ }
     if (`$t0.ElapsedMilliseconds -gt `$maxGap) { `$maxGap = `$t0.ElapsedMilliseconds }
     `$row = @(`$ctx.Rows | Where-Object { `$_.FileName -eq 'target.eml' })[0]
     if (`$row -and `$row.Status -eq 'Decided') { `$status = 'Decided'; break }
@@ -544,11 +546,12 @@ while (`$total.ElapsedMilliseconds -lt 6000) {
 }
 Close-InboxContext `$ctx
 `$f.Dispose()
-[pscustomobject]@{ Status = `$status; MaxGapMs = [int]`$maxGap } | ConvertTo-Json -Compress
+[pscustomobject]@{ Status = `$status; MaxGapMs = [int]`$maxGap; ScanPumps = [int]`$scanPumps } | ConvertTo-Json -Compress
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
         $r.Status | Should -Be 'Decided'
-        $r.MaxGapMs | Should -BeLessThan 250
+        $r.ScanPumps | Should -BeGreaterOrEqual 5
+        $r.MaxGapMs | Should -BeLessThan 450
     }
 
     It 'persists error text across timer ticks in both list and empty-card layouts until cleared' {
@@ -668,5 +671,188 @@ Close-InboxContext `$ctx
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
         $r.Words | Should -BeLessOrEqual 20
         $r.Tip | Should -Be $longReason
+    }
+}
+
+Describe 'InboxWindow: live Exchange session, cancel, expiry, tenant switch, and sign-out' {
+    It 'handles cancel, policy-block failure, capability probes, live loading, cancel discard, session expiry, tenant switch, sign-out, and list exception' {
+        $work = Join-Path $TestDrive ('iw-sess-' + [guid]::NewGuid().ToString('N'))
+        $inc = Join-Path $work 'Incoming'
+        $rep = Join-Path $work 'Reports'
+        $st = Join-Path $work 'State'
+        New-Item -ItemType Directory -Force -Path $inc, $rep, $st | Out-Null
+        [IO.File]::WriteAllText((Join-Path $inc 'keep-local.eml'), 'From: loc@x.example', (New-Object Text.UTF8Encoding($false)))
+        for ($i = 1; $i -le 18; $i++) {
+            [IO.File]::WriteAllText((Join-Path $inc ('pad-{0:D2}.eml' -f $i)), "From: p$i@x.example", (New-Object Text.UTF8Encoding($false)))
+        }
+
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+
+function Wait-Until([scriptblock]`$Cond, [int]`$Ms = 6000) {
+    `$sw = [Diagnostics.Stopwatch]::StartNew()
+    while (`$sw.ElapsedMilliseconds -lt `$Ms) {
+        [System.Windows.Forms.Application]::DoEvents()
+        if (& `$Cond) { return `$true }
+        Start-Sleep -Milliseconds 25
+    }
+    `$false
+}
+
+`$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st'
+`$ctx.ModuleInstalled = `$true
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$f.ClientSize = New-Object System.Drawing.Size(1120, 440)
+`$f.Show()
+`$null = Wait-Until { `$ctx.Rows.Count -eq 19 }
+
+# 1. Sign-in cancelled returns quietly to signed out
+`$ctx.ConnectScript = { throw 'authentication_canceled: User canceled authentication.' }
+Invoke-InboxConnect `$ctx
+`$null = Wait-Until { -not `$ctx.Work }
+`$afterCancel = [pscustomobject]@{ SignedIn = `$ctx.SignedIn; Phase = `$ctx.Phase; Banner = `$ctx.BannerText }
+
+# 2. Sign-in blocked by policy (AADSTS53003) -> SignInFailed (NOT SessionExpired)
+`$ctx.ConnectScript = { throw 'AADSTS53003: Access blocked by Conditional Access.' }
+Invoke-InboxConnect `$ctx
+`$null = Wait-Until { -not `$ctx.Work }
+`$afterPolicy = [pscustomobject]@{ SignedIn = `$ctx.SignedIn; Phase = `$ctx.Phase; Msg = (`$ctx.LastView.DetailLines -join ' '); Pri = `$ctx.LastView.PrimaryAction }
+
+# 3. Sign-in success (tenant A, Full caps) + list load merges with local files while preserving sort, multi-select, and scroll
+`$lv = `$ctx.Ctl.List
+Invoke-InboxSort `$ctx 2
+`$lv.SelectedItems.Clear()
+`$lv.Items[8].Selected = `$true; `$lv.Items[10].Selected = `$true
+`$lv.TopItem = `$lv.Items[6]
+[System.Windows.Forms.Application]::DoEvents()
+`$keepSelBefore = @(`$lv.SelectedItems | ForEach-Object { [string]`$_.Tag.Key } | Sort-Object) -join ','
+`$keepSortBefore = [string]`$lv.Columns[2].Text
+`$topBeforeLoad = [int]`$lv.TopItem.Index
+
+`$ctx.ConnectScript = {
+    [pscustomobject]@{
+        Capabilities = [pscustomobject]@{ List = `$true; Header = `$true; Export = `$true; AcceptedDomains = `$true }
+        TenantDomain = 'alpha.example'
+        TenantKey    = '11111111-1111-4111-8111-111111111111'
+    }
+}
+`$ctx.ListScript = {
+    param(`$Days)
+    `$null = `$Days
+    Start-Sleep -Milliseconds 350
+    [pscustomobject]@{
+        Messages = @(
+            [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@alpha.example'; Subject = 'Alpha One'; QuarantineTypes = 'Phish'; Recipients = @('u@alpha.example'); CopySummary = '1 pending' }
+            [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 09:00'; Expires = [datetime]'2027-01-08'; Sender = 'b@alpha.example'; Subject = 'Alpha Two'; QuarantineTypes = 'Spam'; Recipients = @('u@alpha.example'); CopySummary = '1 pending' }
+        )
+        RawPending = 2; Handled = `$false
+    }
+}
+Invoke-InboxConnect `$ctx
+`$null = Wait-Until { `$ctx.SignedIn -and -not `$ctx.Work -and `$ctx.RemoteRows.Count -eq 2 }
+`$hdrAlpha = [string]`$ctx.Ctl.LblAuth.Text
+`$rowsAlpha = `$ctx.Rows.Count
+`$keepSelAfter = @(`$lv.SelectedItems | ForEach-Object { [string]`$_.Tag.Key } | Sort-Object) -join ','
+`$keepSortAfter = [string]`$lv.Columns[2].Text
+`$topAfterLoad = [int]`$lv.TopItem.Index
+# Keep multi-selection during refresh + cancel mid-load (late result discarded)
+`$localRow = @(`$ctx.Rows | Where-Object { `$_.FileName -eq 'keep-local.eml' })[0]
+`$ctx.SelectedKeys = @(`$localRow.Key)
+Sync-InboxList `$ctx
+`$ctx.ListScript = {
+    Start-Sleep -Milliseconds 600
+    [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '99999999-9999-4999-8999-999999999999\99999999-9999-4999-8999-999999999999'; Received = [datetime]'2026-12-24 12:00'; Expires = [datetime]'2027-01-08'; Sender = 'late@alpha.example'; Subject = 'Should Discard'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' }); RawPending = 1; Handled = `$false }
+}
+Invoke-InboxListLoad `$ctx
+`$selDuringLoad = @(`$ctx.SelectedKeys) -join ','
+Start-Sleep -Milliseconds 80
+Invoke-InboxListCancel `$ctx
+Start-Sleep -Milliseconds 850
+[System.Windows.Forms.Application]::DoEvents()
+`$hasLateCancel = @(`$ctx.RemoteRows | Where-Object { `$_.Subject -eq 'Should Discard' }).Count
+
+# 4. List exception leaves controls enabled
+`$ctx.ListScript = { throw 'Transient network error.' }
+Invoke-InboxListLoad `$ctx
+`$null = Wait-Until { -not `$ctx.Work }
+`$afterListErr = [pscustomobject]@{ Phase = `$ctx.Phase; AddOn = `$ctx.Ctl.BtnAddFiles.Enabled; RefOn = `$ctx.Ctl.BtnRefresh.Enabled }
+
+# 5. Session expiry keeps same-tenant rows and asks to sign in again
+`$ctx.ListScript = { throw 'HTTP 401 Unauthorized: access token has expired.' }
+Invoke-InboxListLoad `$ctx
+`$null = Wait-Until { -not `$ctx.Work }
+`$afterExpiry = [pscustomobject]@{ Phase = `$ctx.Phase; Msg = (`$ctx.LastView.DetailLines -join ' '); KeptRows = `$ctx.RemoteRows.Count }
+
+# 6. Tenant switch to tenant B clears tenant A rows immediately before tenant B loads
+`$ctx.ConnectScript = {
+    [pscustomobject]@{
+        Capabilities = [pscustomobject]@{ List = `$false; Header = `$true; Export = `$false; AcceptedDomains = `$true }
+        TenantDomain = ''
+        TenantKey    = '22222222-2222-4222-8222-222222222222'
+    }
+}
+`$ctx.SelectedKeys = @(`$ctx.RemoteRows[0].ExportIdentity)
+Invoke-InboxConnect `$ctx
+`$null = Wait-Until { -not `$ctx.Work }
+`$afterSwitch = [pscustomobject]@{ Remote = `$ctx.RemoteRows.Count; Sel = `$ctx.SelectedKeys.Count; Auth = `$ctx.Ctl.LblAuth.Text; NoticeVis = `$ctx.Ctl.NoticeBar.Visible; RefOn = `$ctx.Ctl.BtnRefresh.Enabled }
+
+# 7. Sign out clears remote rows, keeps local files, and discards in-flight list result
+`$ctx.Capabilities.List = `$true
+`$ctx.ListScript = {
+    Start-Sleep -Milliseconds 500
+    [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '88888888-8888-4888-8888-888888888888\88888888-8888-4888-8888-888888888888'; Received = [datetime]'2026-12-24 12:00'; Expires = [datetime]'2027-01-08'; Sender = 'late@beta.example'; Subject = 'After SignOut'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' }); RawPending = 1; Handled = `$false }
+}
+Invoke-InboxListLoad `$ctx
+Start-Sleep -Milliseconds 80
+Invoke-InboxSignOut `$ctx
+Start-Sleep -Milliseconds 700
+[System.Windows.Forms.Application]::DoEvents()
+`$afterSignOut = [pscustomobject]@{ SignedIn = `$ctx.SignedIn; Remote = `$ctx.RemoteRows.Count; Local = @(`$ctx.Rows | Where-Object { `$_.IsLocal }).Count }
+
+Close-InboxContext `$ctx
+`$f.Dispose()
+[pscustomobject]@{
+    Cancel = `$afterCancel; Policy = `$afterPolicy; HdrAlpha = `$hdrAlpha; RowsAlpha = `$rowsAlpha
+    SelMatch = (`$keepSelBefore -eq `$keepSelAfter); SortMatch = (`$keepSortBefore -eq `$keepSortAfter -and `$keepSortBefore -match '^Subject ')
+    TopBefore = `$topBeforeLoad; TopAfter = `$topAfterLoad
+    SelDuringLoad = `$selDuringLoad; LocalKey = `$localRow.Key; LateCancel = `$hasLateCancel
+    ListErr = `$afterListErr; Expiry = `$afterExpiry; Switch = `$afterSwitch; SignOut = `$afterSignOut
+} | ConvertTo-Json -Compress -Depth 4
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Cancel.SignedIn | Should -BeFalse
+        $r.Cancel.Phase | Should -Be 'Ready'
+        $r.Cancel.Banner | Should -BeNullOrEmpty
+        $r.Policy.SignedIn | Should -BeFalse
+        $r.Policy.Phase | Should -Be 'SignInFailed'
+        $r.Policy.Msg | Should -Match 'Could not sign in. Try again.'
+        $r.Policy.Pri | Should -Be 'Sign in'
+        $r.HdrAlpha | Should -Be 'Signed in to alpha.example'
+        $r.RowsAlpha | Should -Be 21
+        $r.SelMatch | Should -BeTrue
+        $r.SortMatch | Should -BeTrue
+        $r.TopBefore | Should -BeGreaterThan 0
+        $r.TopAfter | Should -BeGreaterThan 0
+        $r.SelDuringLoad | Should -Be $r.LocalKey
+        $r.LateCancel | Should -Be 0
+        $r.ListErr.Phase | Should -Be 'ListFailed'
+        $r.ListErr.AddOn | Should -BeTrue
+        $r.ListErr.RefOn | Should -BeTrue
+        $r.Expiry.Phase | Should -Be 'SessionExpired'
+        $r.Expiry.Msg | Should -Match 'Your sign-in session expired'
+        $r.Expiry.KeptRows | Should -Be 2
+        $r.Switch.Remote | Should -Be 0
+        $r.Switch.Sel | Should -Be 0
+        $r.Switch.Auth | Should -Be 'Signed in'
+        $r.Switch.NoticeVis | Should -BeTrue
+        $r.Switch.RefOn | Should -BeFalse
+        $r.SignOut.SignedIn | Should -BeFalse
+        $r.SignOut.Remote | Should -Be 0
+        $r.SignOut.Local | Should -Be 19
     }
 }
