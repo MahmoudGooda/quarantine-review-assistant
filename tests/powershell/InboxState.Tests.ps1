@@ -3,7 +3,10 @@
 
 BeforeAll {
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $script:UiPath = Join-Path $script:Repo 'src\SecurityReview\app\QraUi.ps1'
     $script:InboxPath = Join-Path $script:Repo 'src\SecurityReview\app\InboxState.ps1'
+    Add-Type -AssemblyName System.Drawing
+    . $script:UiPath
     . $script:InboxPath
 
     function Measure-UiWord([string]$Text) {
@@ -189,8 +192,12 @@ Describe 'InboxState: merging rows and single-row view states' {
 
         $allStates = @(
             @{ Name = 'signedout-local';  View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $localRow -SelectedKeys @($localRow[0].Key)); Primary = 'Analyze in Sandbox' }
-            @{ Name = 'signedout-empty';  View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows @()); Primary = 'Sign in' }
+            @{ Name = 'signedout-empty';  View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Rows @()); Primary = 'Sign in' }
+            @{ Name = 'no-module-empty';  View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows @()); Primary = 'Open setup' }
+            @{ Name = 'no-module-local-unsel'; View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $localRow -SelectedKeys @()); Primary = 'Open setup' }
             @{ Name = 'no-module-local';  View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $localRow -SelectedKeys @($localRow[0].Key)); Primary = 'Analyze in Sandbox' }
+            @{ Name = 'signing-in';       View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SigningIn' -Rows @()); Primary = '' }
+            @{ Name = 'signin-failed';    View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SignInFailed' -Rows @()); Primary = 'Sign in' }
             @{ Name = 'no-list';          View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoListCaps -Rows $localRow -SelectedKeys @()); Primary = 'Open Defender quarantine' }
             @{ Name = 'no-export';        View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoExportCaps -Rows $reqRows -SelectedKeys @($reqRows[0].Key)); Primary = 'Open Defender quarantine' }
             @{ Name = 'no-header';        View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoHeaderCaps -Rows $reqRows -SelectedKeys @($reqRows[0].Key)); Primary = 'Analyze in Sandbox' }
@@ -223,8 +230,28 @@ Describe 'InboxState: merging rows and single-row view states' {
         }
 
         # Specific exact wording & capability checks
-        $empty = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows @()
+        $empty = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Rows @()
         $empty.HideHeaderSignIn | Should -BeTrue
+
+        $noModEmpty = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows @()
+        $noModEmpty.HideHeaderSignIn | Should -BeTrue
+        $noModEmpty.PrimaryAction | Should -Be 'Open setup'
+        $noModEmpty.SecondaryActions | Should -Contain 'Add files'
+        $noModEmpty.DetailLines | Should -Contain 'Signing in needs the Exchange module. Install it in Setup.'
+
+        $noModLocalUnsel = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $localRow -SelectedKeys @()
+        $noModLocalUnsel.PrimaryAction | Should -Be 'Open setup'
+        $noModLocalUnsel.DetailLines | Should -Contain 'Signing in needs the Exchange module. Install it in Setup.'
+
+        $signInFail = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SignInFailed' -Rows @()
+        $signInFail.HideHeaderSignIn | Should -BeTrue
+        $signInFail.PrimaryAction | Should -Be 'Sign in'
+        $signInFail.SecondaryActions | Should -Contain 'Add files'
+        $signInFail.DetailLines | Should -Contain 'Could not sign in. Try again.'
+
+        $signingIn = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SigningIn' -Rows @()
+        $signingIn.PrimaryAction | Should -Be ''
+        $signingIn.DetailLines | Should -Contain 'Waiting for you to sign in...'
 
         $noList = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoListCaps -Rows $localRow
         $noList.DetailLines | Should -Contain 'Your role cannot list messages here.'
@@ -431,5 +458,47 @@ Describe 'InboxState: merging rows and single-row view states' {
         (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 30).DetailLines | Should -Contain 'No release requests in the last 30 days.'
         (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 0).DetailLines | Should -Contain 'No release requests in the last 16 days.'
         (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 45).DetailLines | Should -Contain 'No release requests in the last 30 days.'
+    }
+
+    It 'follows Get-QraBlockTargetSet for Delete and block decisions' {
+        $cfgCorp = Join-Path $TestDrive 'org-corp.json'
+        [IO.File]::WriteAllText($cfgCorp, '{"org_domains":["corp.example"]}', (New-Object Text.UTF8Encoding($false)))
+        $cfgPlaceholder = Join-Path $TestDrive 'org-placeholder.json'
+        [IO.File]::WriteAllText($cfgPlaceholder, '{"org_domains":["example.com"]}', (New-Object Text.UTF8Encoding($false)))
+        $cfgMissing = Join-Path $TestDrive 'org-missing.json'
+
+        $extDec = @{
+            $script:HashB = [pscustomobject]@{
+                final_decision = 'Delete and block'
+                iocs           = [pscustomobject]@{ sender = 'billing@invoice-pay.example'; sender_domain = 'invoice-pay.example'; domains = @('invoice-pay.example'); urls = @(); sha256 = @() }
+            }
+        }
+        $ownDec = @{
+            $script:HashB = [pscustomobject]@{
+                final_decision = 'Delete and block'
+                iocs           = [pscustomobject]@{ sender = 'user@corp.example'; sender_domain = 'corp.example'; domains = @('corp.example'); urls = @(); sha256 = @() }
+            }
+        }
+
+        $rowExt = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions $extDec -ConfigPath $cfgCorp)
+        $rowExt[0].CanCopyBlock | Should -BeTrue
+        $vExt = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $rowExt -SelectedKeys @($rowExt[0].Key)
+        $vExt.PrimaryAction | Should -Be 'Copy block list'
+
+        foreach ($badCfg in @($cfgPlaceholder, $cfgMissing)) {
+            $rowUnc = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions $extDec -ConfigPath $badCfg)
+            $rowUnc[0].CanCopyBlock | Should -BeFalse
+            $vUnc = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $rowUnc -SelectedKeys @($rowUnc[0].Key)
+            $vUnc.PrimaryAction | Should -Be 'Open Defender quarantine'
+            ($vUnc.DetailLines -join ' ') | Should -Match 'organization domains not configured'
+            $vUnc.WordCount | Should -BeLessOrEqual 70
+        }
+
+        $rowOwn = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions $ownDec -ConfigPath $cfgCorp)
+        $rowOwn[0].CanCopyBlock | Should -BeFalse
+        $vOwn = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $rowOwn -SelectedKeys @($rowOwn[0].Key)
+        $vOwn.PrimaryAction | Should -Be 'Open Defender quarantine'
+        $vOwn.DetailLines | Should -Contain 'No blockable values (all protected or none found).'
+        $vOwn.WordCount | Should -BeLessOrEqual 70
     }
 }

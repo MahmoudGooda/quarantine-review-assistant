@@ -71,12 +71,21 @@ Describe 'Version numbers' {
 Describe 'build-release.ps1' {
     BeforeAll {
         $script:Out = Join-Path ([System.IO.Path]::GetTempPath()) ('qra-build-' + [guid]::NewGuid().ToString('N'))
-        $script:Result = & (Join-Path $script:Repo 'tools\build-release.ps1') -OutDir $script:Out
+        $script:OutProd = Join-Path ([System.IO.Path]::GetTempPath()) ('qra-build-prod-' + [guid]::NewGuid().ToString('N'))
+        $script:Result = & (Join-Path $script:Repo 'tools\build-release.ps1') -OutDir $script:Out -TestBuild
     }
-    AfterAll { Remove-Item -LiteralPath $script:Out -Recurse -Force -ErrorAction SilentlyContinue }
+    AfterAll {
+        Remove-Item -LiteralPath $script:Out -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:OutProd -Recurse -Force -ErrorAction SilentlyContinue
+    }
 
-    It 'writes the ZIP and its SHA256 file' {
+    It 'refuses a release build while temporary -Inbox or Step markers exist' {
+        { & (Join-Path $script:Repo 'tools\build-release.ps1') -OutDir $script:OutProd } | Should -Throw '*temporary*'
+        Test-Path -LiteralPath $script:OutProd | Should -BeFalse
+    }
+    It 'writes a test-marked ZIP and its SHA256 file when -TestBuild is passed' {
         $script:Result.Zip | Should -Exist
+        (Split-Path -Leaf $script:Result.Zip) | Should -Match '-test\.zip$'
         ($script:Result.Zip + '.sha256') | Should -Exist
         (Get-Content -LiteralPath ($script:Result.Zip + '.sha256') -Raw) | Should -Match $script:Result.Sha256
     }
@@ -86,7 +95,7 @@ Describe 'build-release.ps1' {
         try { $names = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object) } finally { $zip.Dispose() }
         $expected = @('SecurityReview/Start-Here.cmd', 'SecurityReview/Start-Review.cmd', 'SecurityReview/README.md',
             'SecurityReview/LICENSE', 'SecurityReview/THIRD_PARTY_NOTICES.md',
-            'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1', 'SecurityReview/app/PowerShellEngine.ps1', 'SecurityReview/app/InboxState.ps1',
+            'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1', 'SecurityReview/app/PowerShellEngine.ps1', 'SecurityReview/app/InboxState.ps1', 'SecurityReview/app/InboxWindow.ps1',
             'SecurityReview/app/inspect_eml.py', 'SecurityReview/app/attachment_explain.py', 'SecurityReview/app/header_analysis.py', 'SecurityReview/app/HeaderAnalysis.ps1', 'SecurityReview/app/assets/splash.jpg', 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt') | Sort-Object
         $names | Should -Be $expected
     }

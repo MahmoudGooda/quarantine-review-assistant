@@ -152,7 +152,8 @@ function Merge-QraInboxRow {
         [hashtable]$Decisions = @{},
         [object[]]$InboxState = @(),
         [hashtable]$QueueState = @{},
-        [bool]$ExportOn = $true
+        [bool]$ExportOn = $true,
+        [string]$ConfigPath = ''
     )
     $stateById = @{}
     foreach ($s in @($InboxState)) {
@@ -193,8 +194,18 @@ function Merge-QraInboxRow {
             $fileName = [string]$localMatch.Name
         }
         $decision = ''
+        $decRec = $null
         if ($ExportOn -and $sha -and $Decisions -and $Decisions.ContainsKey($sha)) {
-            $decision = [string]$Decisions[$sha].final_decision
+            $decRec = $Decisions[$sha]
+            $decision = [string]$decRec.final_decision
+        }
+        $canBlock = ($decision -eq 'Delete and block')
+        $blockReason = ''
+        if ($canBlock -and $ConfigPath -and (Get-Command Get-QraBlockTargetSet -ErrorAction SilentlyContinue)) {
+            $canBlock = [bool](Get-QraBlockTargetSet $decRec.iocs $ConfigPath)
+            if (-not $canBlock -and (Get-Command Get-QraBlockReason -ErrorAction SilentlyContinue)) {
+                $blockReason = [string](Get-QraBlockReason $decRec $ConfigPath)
+            }
         }
         $verdict = if ($stEntry -and $stEntry.header_verdict) { [string]$stEntry.header_verdict } else { 'not_checked' }
         $qState = if ($id -and $QueueState -and $QueueState.ContainsKey($id)) { [string]$QueueState[$id] }
@@ -219,6 +230,8 @@ function Merge-QraInboxRow {
             HeaderChip   = Get-QraInboxHeaderChip $verdict
             Status       = $status
             Decision     = $decision
+            CanCopyBlock = $canBlock
+            BlockReason  = $blockReason
         })
     }
 
@@ -227,8 +240,18 @@ function Merge-QraInboxRow {
         if ($matchedLocal.ContainsKey($nm.ToLowerInvariant())) { continue }
         $sha = if ($lf.Sha256) { ([string]$lf.Sha256).ToLowerInvariant() } else { '' }
         $decision = ''
+        $decRec = $null
         if ($ExportOn -and $sha -and $Decisions -and $Decisions.ContainsKey($sha)) {
-            $decision = [string]$Decisions[$sha].final_decision
+            $decRec = $Decisions[$sha]
+            $decision = [string]$decRec.final_decision
+        }
+        $canBlock = ($decision -eq 'Delete and block')
+        $blockReason = ''
+        if ($canBlock -and $ConfigPath -and (Get-Command Get-QraBlockTargetSet -ErrorAction SilentlyContinue)) {
+            $canBlock = [bool](Get-QraBlockTargetSet $decRec.iocs $ConfigPath)
+            if (-not $canBlock -and (Get-Command Get-QraBlockReason -ErrorAction SilentlyContinue)) {
+                $blockReason = [string](Get-QraBlockReason $decRec $ConfigPath)
+            }
         }
         $qState = if ($QueueState -and $QueueState.ContainsKey($nm)) { [string]$QueueState[$nm] } else { '' }
         $status = Get-QraInboxRowStatus -QueueStatus $qState -Decision $decision -HeaderChecked $false -ExportOn $ExportOn
@@ -250,6 +273,8 @@ function Merge-QraInboxRow {
             HeaderChip   = Get-QraInboxHeaderChip 'sandbox_only'
             Status       = $status
             Decision     = $decision
+            CanCopyBlock = $canBlock
+            BlockReason  = $blockReason
         })
     }
     $rows.ToArray()
@@ -333,6 +358,13 @@ function Get-QraInboxViewState {
     } elseif ($Phase -eq 'SessionExpired') {
         $primary = 'Sign in'
         $details.Add('Your sign-in session expired. Sign in again.')
+    } elseif ($Phase -eq 'SigningIn') {
+        $details.Add('Waiting for you to sign in...')
+        if ($rowList.Count -eq 0) { $hideHeaderSignIn = $true; $showColumns = $false }
+    } elseif ($Phase -eq 'SignInFailed') {
+        $primary = 'Sign in'
+        $details.Add('Could not sign in. Try again.')
+        if ($rowList.Count -eq 0) { $hideHeaderSignIn = $true; $secondary.Add('Add files'); $showColumns = $false }
     } elseif ($selected.Count -gt 1) {
         $canExport = [bool]($SignedIn -and $caps.Export)
         $split = Get-QraQueueableSelection -SelectedRows $selected -CanExport $canExport
@@ -399,7 +431,12 @@ function Get-QraInboxViewState {
             $details.Add('Record your decision in the Sandbox.')
         } elseif ($row.Status -eq 'Decided') {
             if ($row.Decision -eq 'Delete and block') {
-                $primary = 'Copy block list'
+                if ($row.PSObject.Properties['CanCopyBlock'] -and -not $row.CanCopyBlock) {
+                    $primary = 'Open Defender quarantine'
+                    $details.Add($(if ($row.BlockReason) { [string]$row.BlockReason } else { 'No blockable values (all protected or none found).' }))
+                } else {
+                    $primary = 'Copy block list'
+                }
             } else {
                 $primary = 'Open Defender quarantine'
                 $details.Add('Act on this message in Defender.')
@@ -433,7 +470,17 @@ function Get-QraInboxViewState {
             if ($secondary -notcontains 'Add files') { $secondary.Add('Add files') }
         }
     } elseif (-not $SignedIn) {
-        if ($rowList.Count -eq 0) {
+        if (-not $ModuleInstalled) {
+            $primary = 'Open setup'
+            $details.Add('Signing in needs the Exchange module. Install it in Setup.')
+            if ($rowList.Count -eq 0) {
+                $hideHeaderSignIn = $true
+                $secondary.Add('Add files')
+                $showColumns = $false
+            } else {
+                $details.Add('Local files are checked only in the Sandbox.')
+            }
+        } elseif ($rowList.Count -eq 0) {
             $hideHeaderSignIn = $true
             $primary = 'Sign in'
             $secondary.Add('Add files')

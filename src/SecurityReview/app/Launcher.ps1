@@ -2,7 +2,7 @@
 # Checks that this PC can run Windows Sandbox, prepares the portable Python runtime,
 # guides the Defender download, and launches the isolated review session.
 # It hashes opaque package bytes on the host. Extraction and message parsing run in the Sandbox.
-param([switch]$NoGui, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotSize)
+param([switch]$NoGui, [switch]$Inbox, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotSize)
 
 if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSpace($Screenshot) -or $Screenshot.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Screenshot -match '[\x00-\x1F"<>|*?]' )) {
     [Console]::Error.WriteLine("Invalid -Screenshot path: '$Screenshot'. Pass a folder path, not a boolean.")
@@ -11,8 +11,17 @@ if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSp
 
 . (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
 if ((-not $Screenshot) -and (-not $NoGui) -and (-not $env:QRA_SPLASH_SHOT) -and ($env:USERNAME -ne 'WDAGUtilityAccount')) {
-    $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath
+    $handoffArgs = if ($Inbox) { @('-Inbox') } else { @() }
+    $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath -ScriptArgs $handoffArgs
     if (-not $handoff.Continue) { exit $handoff.ExitCode }
+}
+if ($Inbox) {
+    $iwArgs = @{}
+    if ($Screenshot) { $iwArgs['Screenshot'] = $Screenshot }
+    if ($ScreenshotDpi -gt 0) { $iwArgs['ScreenshotDpi'] = $ScreenshotDpi }
+    if ($ScreenshotSize) { $iwArgs['ScreenshotSize'] = $ScreenshotSize }
+    & (Join-Path $PSScriptRoot 'InboxWindow.ps1') @iwArgs
+    exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 })
 }
 
 $ErrorActionPreference = 'Stop'
@@ -335,7 +344,7 @@ if ($startGui) {
     if (-not $mutexMine) {
         # Another launcher is running: bring its window forward and leave without building anything.
         try {
-            $other = @(Get-Process -Name 'powershell', 'pwsh' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.MainWindowTitle -like 'Quarantine Review Assistant * - Host Launcher' })[0]
+            $other = @(Get-Process -Name 'powershell', 'pwsh' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and ($_.MainWindowTitle -like 'Quarantine Review Assistant * - Host Launcher' -or $_.MainWindowTitle -like 'Quarantine Review Assistant * - Inbox') })[0]
             if ($other -and $other.MainWindowHandle -ne [IntPtr]::Zero -and [string]$ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
                 if (-not ('QRA.Wake' -as [type])) {
                     Add-Type -Namespace QRA -Name Wake -ErrorAction Stop -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'

@@ -21,8 +21,13 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Exchange session errors (expired token or lost connection) are now separated from missing permissions via `Test-RrSessionError`, keeping capabilities intact and asking the reviewer to sign in again (`SessionExpired` phase) instead of showing "Your role cannot...".
 - Header analysis (`app/HeaderAnalysis.ps1`, `app/header_analysis.py`): a shortened (`Truncated`) header now preserves `HEADER_CUT` and always reaches `Look closer` (or `Problems`), never `No header flags`.
 
+### Added
+- Step 4b-1 review inbox window (`src/SecurityReview/app/InboxWindow.ps1`, behind temporary `Launcher.ps1 -Inbox` switch that survives the Windows PowerShell 5.1 to PowerShell 7.6 handoff and shares the single-instance lock with the current launcher). Live Exchange sign-in and list loading wait for Step 4b-2.
+- `tools/build-release.ps1` now blocks release builds while temporary `-Inbox` or Step 4b/4c/5/6 placeholder markers exist; pass `-TestBuild` to build a `-test.zip`.
+
 ### Internal
 - Header rules moved to app/header_analysis.py, with the matching host module app/HeaderAnalysis.ps1 (not used by a window yet). Both are tested on tests/vectors/headers.
+- `app/InboxState.ps1`: added `ModuleInstalled=$false` (`Open setup` with Exchange module notice), `SigningIn` and `SignInFailed` phases, and `Get-QraBlockTargetSet`/`Get-QraBlockReason` checks on decided `Delete and block` rows via `-ConfigPath`.
 - Pester runs its window tests on the engine under test, so PowerShell 7 and 5.1 are both covered.
 - Shared PowerShell engine selection (`app/PowerShellEngine.ps1`): prefers PowerShell 7.6+ (mapping MSI read-only into Sandbox as `C:\Pwsh`), falls back to Windows PowerShell 5.1 (including for older 7.x, Store installs with a readiness notice, and one-session `QRA_USE_PS51=1`), enforces `ExchangeOnlineManagement` 3.7.0+ in the active engine, and checks UTF-8 BOM + CRLF on all `.ps1` files.
 - Pure inbox state model and `State\inbox.json` persistence (`app/InboxState.ps1`, not used by a window yet), with word-budget, 20-word line-limit, and static Exchange cmdlet allow-list tests.

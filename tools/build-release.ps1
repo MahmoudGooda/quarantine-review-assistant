@@ -4,7 +4,8 @@
 # so the same sources give the same ZIP when built with the same PowerShell version.
 [CmdletBinding()]
 param(
-    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist')
+    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'),
+    [switch]$TestBuild
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($OutDir) -or $OutDir.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $OutDir -match '[\x00-\x1F"<>|*?]') {
@@ -19,7 +20,7 @@ $src = Join-Path $repo 'src\SecurityReview'
 # The release allow-list: nothing else is ever packed (no reports, profiles, tools, samples or caches).
 $runtimeFiles = @(
     'Start-Here.cmd', 'Start-Review.cmd', 'README.md',
-    'app\Launcher.ps1', 'app\QuarantineReview.ps1', 'app\Enable-Sandbox.ps1', 'app\QraUi.ps1', 'app\ReleaseRequests.ps1', 'app\PowerShellEngine.ps1', 'app\InboxState.ps1',
+    'app\Launcher.ps1', 'app\QuarantineReview.ps1', 'app\Enable-Sandbox.ps1', 'app\QraUi.ps1', 'app\ReleaseRequests.ps1', 'app\PowerShellEngine.ps1', 'app\InboxState.ps1', 'app\InboxWindow.ps1',
     'app\inspect_eml.py', 'app\attachment_explain.py', 'app\header_analysis.py', 'app\HeaderAnalysis.ps1', 'app\assets\splash.jpg',
     'Incoming\PLACE_ZIP_HERE.txt'
 )
@@ -49,8 +50,22 @@ foreach ($rel in $releaseFiles.Keys) {
     }
 }
 
+# Block release builds while temporary Step 4b scaffolding (-Inbox switch or placeholder step labels) exists.
+if (-not $TestBuild) {
+    $tempHits = New-Object System.Collections.Generic.List[string]
+    foreach ($rel in $runtimeFiles | Where-Object { $_ -match '\.ps1$' }) {
+        $content = [System.IO.File]::ReadAllText((Join-Path $src $rel), [System.Text.Encoding]::UTF8)
+        if ($rel -eq 'app\Launcher.ps1' -and $content -match '\[switch\]\$Inbox\b') { $tempHits.Add("$rel (-Inbox switch)") }
+        if ($content -match '\bStep 4[bc]\b|\bStep 5\b|\bStep 6\b') { $tempHits.Add("$rel (temporary Step label)") }
+    }
+    if ($tempHits.Count -gt 0) {
+        throw ("Release build blocked: temporary scaffolding remains (" + ($tempHits -join ', ') + "). Pass -TestBuild for a test-marked ZIP.")
+    }
+}
+
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$zipPath = Join-Path $OutDir "QuarantineReviewAssistant-$version.zip"
+$zipName = if ($TestBuild) { "QuarantineReviewAssistant-$version-test.zip" } else { "QuarantineReviewAssistant-$version.zip" }
+$zipPath = Join-Path $OutDir $zipName
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 
 $stamp = New-Object System.DateTimeOffset(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
