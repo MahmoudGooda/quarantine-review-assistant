@@ -21,6 +21,7 @@ extracted to disk.
    | Pending restart | **Restart now** button |
    | Analysis runtime | **Download** button: official Python embeddable package from python.org, SHA256-verified, no install |
    | Tool folder | Warns if the folder is cloud-synced or on a network share |
+   | PowerShell engine | Uses PowerShell 7.6+ (MSI in Sandbox) or Windows PowerShell 5.1; warns on Store installs with a **How?** guide |
 
 3. Follow the five steps in the rail on the left of the launcher. The current step opens by itself, a green check marks
    each finished step, and you can click any step to look back at it:
@@ -202,6 +203,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\Launcher.ps1` | Host GUI |
 | `app\Enable-Sandbox.ps1` | Elevated helper, only used for the Install button |
 | `app\QraUi.ps1` | Shared UI kit for both windows (scaling, colours, fonts, painted controls) |
+| `app\PowerShellEngine.ps1` | Shared PowerShell 7.6+ / 5.1 engine selection and relaunch guard |
 | `app\QuarantineReview.ps1` | Review GUI (Sandbox) |
 | `app\inspect_eml.py` | Offline analyzer (standard library only) |
 | `app\attachment_explain.py` | Static attachment evidence and explanation formatting (standard library only) |

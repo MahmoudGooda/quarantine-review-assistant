@@ -18,6 +18,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ### Internal
 - Header rules moved to app/header_analysis.py, with the matching host module app/HeaderAnalysis.ps1 (not used by a window yet). Both are tested on tests/vectors/headers.
 - Pester runs its window tests on the engine under test, so PowerShell 7 and 5.1 are both covered.
+- Shared PowerShell engine selection (`app/PowerShellEngine.ps1`): prefers PowerShell 7.6+ (mapping MSI read-only into Sandbox as `C:\Pwsh`), falls back to Windows PowerShell 5.1 (including for older 7.x, Store installs with a readiness notice, and one-session `QRA_USE_PS51=1`), enforces `ExchangeOnlineManagement` 3.7.0+ in the active engine, and checks UTF-8 BOM + CRLF on all `.ps1` files.
 
 ## [2.3.5] - 2026-11-30
 

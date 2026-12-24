@@ -82,4 +82,18 @@ Describe 'Security-team documentation' {
         $m.Success | Should -BeTrue
         (Get-NetworkSection ([System.IO.File]::ReadAllText($script:Doc))).Contains($m.Groups[1].Value) | Should -BeTrue
     }
+
+    It 'docs/for-security-teams.md documents PowerShell engines, Sandbox mapping, module minimum, and one-session override' {
+        $text = [System.IO.File]::ReadAllText($script:Doc)
+        foreach ($term in '7\.6', '5\.1', 'C:\\Pwsh', 'Microsoft Store', 'MSI', '\.NET 8/10', 'ExchangeOnlineManagement', '3\.7\.0', 'QRA_USE_PS51', 'one session') {
+            $text | Should -Match $term -Because "docs/for-security-teams.md should document $term"
+        }
+    }
+
+    It 'README.md documents PowerShell engines, Store/MSI note, and one-session override' {
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:Repo 'README.md'))
+        foreach ($term in '7\.6', '5\.1', 'Microsoft Store', 'MSI', 'QRA_USE_PS51', '3\.7\.0') {
+            $text | Should -Match $term -Because "README.md should document $term"
+        }
+    }
 }

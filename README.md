@@ -85,7 +85,7 @@ The full diagram and a description of each step are in [docs/architecture.md](do
 ## Requirements and quick start
 
 **Requirements:** Windows 10 (1903 or later) or Windows 11, **Pro, Enterprise or Education** (Home has no Windows Sandbox),
-CPU virtualization turned on, 4 GB RAM, and access to the Microsoft Defender quarantine page. The only download is the
+CPU virtualization turned on, 4 GB RAM, and access to the Microsoft Defender quarantine page. Supported engines: **Windows PowerShell 5.1** and **PowerShell 7.6+** (recommended, and required if 5.1 is removed; older 7.x counts as not installed and falls back to 5.1; not a breaking change). Windows 10 editions where Microsoft does not support .NET 8/10 stay on 5.1. PowerShell 7 from the Microsoft Store cannot run in Sandbox and requires the MSI installer. To test the 5.1 path on a PC with 7.6 installed, set `QRA_USE_PS51=1` (or `true`) for one session only (selects built-in 5.1 only). The only download is the
 official Python embeddable package from python.org, once, checked against a pinned SHA256. The optional release-request intake
 (below) is the only other network use.
 
@@ -146,11 +146,10 @@ exports the encrypted ZIPs. Release, deny and delete stay in Defender: the intak
 credentials, no app registration and no secrets. The tool disconnects when the dialog closes. The Windows account itself stays signed in to Windows, so a second sign-in
 in the same Windows session is usually faster.
 
-**The module.** The intake needs the `ExchangeOnlineManagement` PowerShell module. If it is missing, the dialog shows an install
-button. Nothing is installed unless you click it. It opens a visible Windows PowerShell 5.1 window that runs:
+**The module.** The intake needs `ExchangeOnlineManagement` **3.7.0 or later** in the engine QRA runs on. If missing or older, the dialog shows a button that opens a visible window in that engine and runs:
 
 ```powershell
-Install-Module ExchangeOnlineManagement -Scope CurrentUser
+Install-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -Scope CurrentUser
 ```
 
 You answer the prompts in that window. It installs for your account only and needs no admin rights.

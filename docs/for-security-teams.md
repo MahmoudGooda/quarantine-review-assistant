@@ -37,21 +37,19 @@ It never:
 
 | Part | Where | What it is |
 |---|---|---|
-| Launcher | Your PC (host) | Windows PowerShell 5.1 and WinForms. Checks the PC, downloads Python once, writes the Sandbox profile, starts the Sandbox. |
-| Review window | Inside Windows Sandbox | A PowerShell window that sends the password to the analyzer and shows its report. |
+| Launcher | Your PC (host) | PowerShell 7.6+ (preferred) or Windows PowerShell 5.1, and WinForms. Checks the PC, downloads Python once, writes the Sandbox profile, starts the Sandbox. |
+| Review window | Inside Windows Sandbox | PowerShell (`C:\Pwsh\pwsh.exe` mapped read-only from host MSI PowerShell 7.6+, or built-in `powershell.exe` 5.1) showing the analyzer report. |
 | Analyzer | Inside Windows Sandbox only | `inspect_eml.py` and `attachment_explain.py`, using the Python standard library. |
 
 **How PowerShell is started.** `Start-Here.cmd` contains this line:
 
 ```
-start "" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0app\Launcher.ps1"
+start "" /min "%QRA_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0app\Launcher.ps1"
 ```
 
 `/min` starts PowerShell minimised, so its console never appears on screen (the launcher then hides it from the taskbar too). The window
 style is not set to hidden. `-ExecutionPolicy Bypass` applies to that one PowerShell process only (process scope). It does not change any machine or user
-policy, and it ends when the launcher closes. `Start-Review.cmd` is a fallback that runs only inside the Sandbox, and it starts
-`QuarantineReview.ps1` the same way (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File`). The Sandbox profile starts the
-review window with that same command plus `-WindowStyle Hidden`.
+policy, and it ends when the launcher closes. `Start-Here.cmd` and `Start-Review.cmd` pick PowerShell 7.6+ when available (older 7.x counts as not installed, so 5.1 is used). PowerShell 7.6+ is recommended and is required if Windows PowerShell 5.1 is removed; Windows 10 editions where Microsoft does not support .NET 8/10 stay on Windows PowerShell 5.1. This is not a breaking change. A Microsoft Store (MSIX) install cannot be mapped into Windows Sandbox, so Sandbox reviews stay on built-in 5.1 with a one-line readiness notice suggesting the MSI. For `ExchangeOnlineManagement`, both engines require version `3.7.0` or later, installed visibly for the current user in the active engine. To test the 5.1 path on a PC with PowerShell 7.6 installed, set `QRA_USE_PS51=1` (or `true`) for one session only; it can only choose built-in Windows PowerShell 5.1, never another executable.
 
 **The Sandbox profile** (`Profiles\QuarantineReview.wsb`, written by the launcher):
 
@@ -63,6 +61,7 @@ review window with that same command plus `-WindowStyle Hidden`.
 | Audio input, video input, vGPU | Disabled | Windows Sandbox default |
 | Protected Client | Off unless the reviewer ticks it | Windows Sandbox default |
 | Tool folder (`C:\Review`) | Mapped read-only | Mapped read-only |
+| PowerShell 7 (`C:\Pwsh`) | Mapped read-only when host uses MSI PowerShell 7.6+; omitted otherwise | Same |
 | `Reports` folder (`C:\Reports`) | Writable, only if the reviewer allows it | Same |
 
 Compatibility mode exists for PCs where the Sandbox will not start. It is weaker: the clipboard and the other redirections keep
@@ -126,6 +125,7 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 ## What to allow if your policy blocks it
 
 - The tool folder, as a **path rule** (AppLocker or WDAC), so the scripts run there.
+- Host PowerShell engine: `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` for Windows PowerShell 5.1, or `C:\Program Files\PowerShell\7\pwsh.exe` for PowerShell 7.6+ (and `C:\Pwsh\pwsh.exe` inside the Sandbox when mapped read-only from the host MSI folder).
 - `https://www.python.org/ftp/python/3.14.8/python-3.14.8-embed-amd64.zip` once, or place the same Python embeddable package in `Tools\Python` yourself.
 - PowerShell script execution for that folder only.
 - For the optional intake: the Microsoft sign-in and Exchange Online hosts above, and the PowerShell Gallery only if you want the install button to work.
