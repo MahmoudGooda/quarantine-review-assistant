@@ -85,7 +85,7 @@ Describe 'Security-team documentation' {
 
     It 'docs/for-security-teams.md documents PowerShell engines, Sandbox mapping, module minimum, and one-session override' {
         $text = [System.IO.File]::ReadAllText($script:Doc)
-        foreach ($term in '7\.6', '5\.1', 'C:\\Pwsh', 'Microsoft Store', 'MSI', '\.NET 8/10', 'ExchangeOnlineManagement', '3\.7\.0', 'QRA_USE_PS51', 'one session') {
+        foreach ($term in '7\.6', '5\.1', 'C:\\Pwsh', 'Microsoft Store', 'MSI', '\.NET 8/10', 'ExchangeOnlineManagement', '3\.7\.0', 'QRA_USE_PS51', 'one session', 'WindowsApps\\pwsh\.exe', 'PATH') {
             $text | Should -Match $term -Because "docs/for-security-teams.md should document $term"
         }
     }

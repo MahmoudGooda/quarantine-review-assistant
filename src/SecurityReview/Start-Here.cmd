@@ -8,7 +8,7 @@ set "QRA_PS="
 if /i "%QRA_USE_PS51%"=="1" goto :use51
 if /i "%QRA_USE_PS51%"=="true" goto :use51
 if exist "%ProgramFiles%\PowerShell\7\pwsh.exe" set "QRA_PS=%ProgramFiles%\PowerShell\7\pwsh.exe"
-if not defined QRA_PS for /f "delims=" %%P in ('where pwsh.exe 2^>nul') do if not defined QRA_PS set "QRA_PS=%%P"
+if not defined QRA_PS if exist "%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe" set "QRA_PS=%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe"
 if defined QRA_PS goto :run
 :use51
 if exist "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" set "QRA_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"

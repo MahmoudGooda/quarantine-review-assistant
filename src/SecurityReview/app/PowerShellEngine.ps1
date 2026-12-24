@@ -94,19 +94,14 @@ function Get-QraPwshFileVersion {
 .SYNOPSIS
 Discovers installed PowerShell 7 candidates on this machine.
 .DESCRIPTION
-Checks the standard MSI folder first, then PATH entries, then the per-user Store alias so MSI installs are
-consistently discovered even when a Store alias also exists on PATH.
+Checks only fixed install locations (the standard MSI folder and the per-user Microsoft Store alias) so a
+pwsh.exe placed in the tool folder or in a writable PATH directory is never selected.
 #>
 function Get-QraInstalledPowerShell7Candidates {
     $seen = @{}
     $candidates = New-Object System.Collections.Generic.List[object]
     $paths = New-Object System.Collections.Generic.List[string]
     if ($env:ProgramFiles) { $paths.Add((Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe')) }
-    try {
-        foreach ($cmd in @(Get-Command 'pwsh.exe' -CommandType Application -All -ErrorAction SilentlyContinue)) {
-            if ($cmd -and $cmd.Source) { $paths.Add([string]$cmd.Source) }
-        }
-    } catch { $null = $_ } # PATH lookup is optional
     if ($env:LOCALAPPDATA) { $paths.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe')) }
     foreach ($p in $paths) {
         if ([string]::IsNullOrWhiteSpace($p)) { continue }

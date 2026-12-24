@@ -202,22 +202,94 @@ Describe 'Launch batch scripts: Start-Here.cmd and Start-Review.cmd' {
     BeforeAll {
         $script:StartHere = [System.IO.File]::ReadAllText((Join-Path $script:Src 'Start-Here.cmd'))
         $script:StartReview = [System.IO.File]::ReadAllText((Join-Path $script:Src 'Start-Review.cmd'))
+        $script:EngineSource = [System.IO.File]::ReadAllText($script:EnginePath)
     }
 
-    It 'Start-Here.cmd checks QRA_USE_PS51 (1 and true), MSI pwsh, PATH pwsh, then built-in 5.1' {
+    It 'Start-Here.cmd checks only fixed install locations and never uses where' {
         $script:StartHere | Should -Match 'QRA_USE_PS51'
         $script:StartHere | Should -Match 'ProgramFiles%\\PowerShell\\7\\pwsh\.exe'
-        $script:StartHere | Should -Match 'where pwsh\.exe'
+        $script:StartHere | Should -Match 'LOCALAPPDATA%\\Microsoft\\WindowsApps\\pwsh\.exe'
         $script:StartHere | Should -Match 'System32\\WindowsPowerShell\\v1\.0\\powershell\.exe'
+        $script:StartHere | Should -Not -Match '(?i)\bwhere(\.exe)?\b'
         $script:StartHere | Should -Not -Match '(?i)-WindowStyle'
         $script:StartHere | Should -Not -Match '(?i)\bhidden\b'
     }
 
-    It 'Start-Review.cmd checks QRA_USE_PS51, C:\Pwsh\pwsh.exe, MSI pwsh, PATH pwsh, then built-in 5.1' {
+    It 'Start-Review.cmd checks only fixed install locations and never uses where' {
         $script:StartReview | Should -Match 'QRA_USE_PS51'
         $script:StartReview | Should -Match 'C:\\Pwsh\\pwsh\.exe'
         $script:StartReview | Should -Match 'ProgramFiles%\\PowerShell\\7\\pwsh\.exe'
-        $script:StartReview | Should -Match 'where pwsh\.exe'
+        $script:StartReview | Should -Match 'LOCALAPPDATA%\\Microsoft\\WindowsApps\\pwsh\.exe'
         $script:StartReview | Should -Match 'System32\\WindowsPowerShell\\v1\.0\\powershell\.exe'
+        $script:StartReview | Should -Not -Match '(?i)\bwhere(\.exe)?\b'
+    }
+
+    It 'never selects a pwsh.exe planted in the tool folder or on PATH' {
+        $script:EngineSource | Should -Not -Match 'Get-Command\s+[''"]?pwsh'
+
+        $plantedCwd = Join-Path $TestDrive 'planted-cwd'
+        $plantedPath = Join-Path $TestDrive 'planted-path'
+        $emptyPf = Join-Path $TestDrive 'empty-pf'
+        $emptyLocal = Join-Path $TestDrive 'empty-local'
+        foreach ($d in $plantedCwd, $plantedPath, $emptyPf, $emptyLocal) {
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+        }
+        $realPwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+        foreach ($d in $plantedCwd, $plantedPath) {
+            $dst = Join-Path $d 'pwsh.exe'
+            if (Test-Path -LiteralPath $realPwsh) { Copy-Item -LiteralPath $realPwsh -Destination $dst -Force }
+            else { Set-Content -LiteralPath $dst -Value 'stub' -Encoding Ascii }
+        }
+        $winPsExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+        $prevPath = $env:PATH
+        $prevPf = $env:ProgramFiles
+        $prevLocal = $env:LOCALAPPDATA
+        $prevOverride = $env:QRA_USE_PS51
+        Push-Location -LiteralPath $plantedCwd
+        try {
+            $env:PATH = "$plantedPath;$prevPath"
+            $env:ProgramFiles = $emptyPf
+            $env:LOCALAPPDATA = $emptyLocal
+            Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue
+
+            $candidates = @(Get-QraInstalledPowerShell7Candidates)
+            foreach ($c in $candidates) {
+                $c.Path | Should -Not -BeLike "$plantedCwd*"
+                $c.Path | Should -Not -BeLike "$plantedPath*"
+            }
+
+            foreach ($pair in @(
+                @{ Name = 'Start-Here.cmd'; Text = $script:StartHere; Launch = '^start "" /min "%QRA_PS%"' },
+                @{ Name = 'Start-Review.cmd'; Text = $script:StartReview; Launch = '^"%QRA_PS%" -NoProfile' }
+            )) {
+                $lines = @($pair.Text -split '\r?\n')
+                $outLines = New-Object System.Collections.Generic.List[string]
+                foreach ($line in $lines) {
+                    if ($line -match $pair.Launch) {
+                        $outLines.Add('echo QRA_PS=%QRA_PS%')
+                        break
+                    }
+                    $outLines.Add($line)
+                    if ($line -eq 'setlocal') {
+                        # cmd.exe re-reads ProgramFiles from the registry at startup, so override it inside the probe batch.
+                        $outLines.Add(('set "ProgramFiles={0}"' -f $emptyPf))
+                        $outLines.Add(('set "LOCALAPPDATA={0}"' -f $emptyLocal))
+                    }
+                }
+                $outLines.Add('endlocal')
+                $probePath = Join-Path $plantedCwd ('probe-' + $pair.Name)
+                [System.IO.File]::WriteAllText($probePath, ($outLines -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
+                $cmdOut = @(& cmd.exe /c "`"$probePath`"" 2>&1 | ForEach-Object { "$_" })
+                $selected = (@($cmdOut | Where-Object { $_ -like 'QRA_PS=*' }) | Select-Object -Last 1) -replace '^QRA_PS=', ''
+                $selected | Should -Be $winPsExe -Because "$($pair.Name) must ignore pwsh.exe in CWD and PATH (output: $($cmdOut -join ' | '))"
+            }
+        } finally {
+            Pop-Location
+            $env:PATH = $prevPath
+            $env:ProgramFiles = $prevPf
+            $env:LOCALAPPDATA = $prevLocal
+            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+        }
     }
 }
