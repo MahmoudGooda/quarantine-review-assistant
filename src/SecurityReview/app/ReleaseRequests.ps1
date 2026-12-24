@@ -534,6 +534,9 @@ function Save-RrExport {
         [Parameter(Mandatory)][string]$Incoming
     )
     # Exports one message, checks the bytes in memory and writes them only when they are a password-protected ZIP.
+    if (-not (Test-RrIdentity $Identity)) {
+        return (New-RrResult 'Failed' '' 'Invalid quarantine message identity.' $null)
+    }
     if ([string]::IsNullOrWhiteSpace($Incoming) -or $Incoming.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Incoming -match '[\x00-\x1F"<>|*?]') {
         return (New-RrResult 'Failed' '' 'Invalid Incoming folder path.' $null)
     }
@@ -742,15 +745,146 @@ function Show-RrSignIn($d) {
     Invoke-RrBringToFront $target
 }
 
+function Get-RrAllowedCommand {
+    @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
+}
+
+function Test-RrIdentity([string]$Identity) {
+    if ([string]::IsNullOrWhiteSpace($Identity)) { return $false }
+    [bool]($Identity -cmatch '\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z')
+}
+
+function Get-RrCapabilitySet([scriptblock]$Probe = $null) {
+    # Checks which allowed Exchange cmdlets exist in the active session; never inspects role names.
+    $has = {
+        param([string]$Name)
+        if ($Probe) { return [bool](& $Probe $Name) }
+        [bool](Get-Command -Name $Name -ErrorAction SilentlyContinue)
+    }
+    [pscustomobject]@{
+        List            = & $has 'Get-QuarantineMessage'
+        Header          = & $has 'Get-QuarantineMessageHeader'
+        Export          = & $has 'Export-QuarantineMessage'
+        AcceptedDomains = & $has 'Get-AcceptedDomain'
+    }
+}
+
+function Test-RrAccessError($ErrorRecord) {
+    if ($null -eq $ErrorRecord) { return $false }
+    $msg = ''
+    if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
+        if ($ErrorRecord.Exception -is [System.Management.Automation.CommandNotFoundException]) { return $true }
+        $msg = Get-RrErrorText $ErrorRecord
+    } else {
+        $msg = [string]$ErrorRecord
+    }
+    [bool]($msg -match '(?i)(is not recognized|CommandNotFound|access denied|unauthorized|insufficient permissions|not authorized|rbac|does not have permission|not allowed to run|forbidden|you don''t have permissions)')
+}
+
+function Update-RrCapabilityOnError {
+    param(
+        [Parameter(Mandatory)]$Capabilities,
+        [Parameter(Mandatory)][ValidateSet('List', 'Header', 'Export', 'AcceptedDomains')][string]$Action,
+        $ErrorRecord
+    )
+    $next = [pscustomobject]@{
+        List            = [bool]$Capabilities.List
+        Header          = [bool]$Capabilities.Header
+        Export          = [bool]$Capabilities.Export
+        AcceptedDomains = [bool]$Capabilities.AcceptedDomains
+    }
+    if (-not (Test-RrAccessError $ErrorRecord)) {
+        return [pscustomobject]@{ Capabilities = $next; Disabled = $false; Message = '' }
+    }
+    $next.$Action = $false
+    $text = switch ($Action) {
+        'List'            { 'Your role cannot list messages here.' }
+        'Header'          { 'Your role cannot read message headers.' }
+        'Export'          { 'Your role cannot download here. Download it in Defender, then choose Add files.' }
+        'AcceptedDomains' { 'Your role cannot load organization domains.' }
+    }
+    [pscustomobject]@{ Capabilities = $next; Disabled = $true; Message = $text }
+}
+
+function Get-RrMessageHeader {
+    param([Parameter(Mandatory)][string]$Identity)
+    # Guard identity strictly before calling Exchange, require one matching result, and cap in memory only.
+    if (-not (Test-RrIdentity $Identity)) {
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Invalid quarantine message identity.' }
+    }
+    $raw = $null
+    try {
+        $raw = @(Get-QuarantineMessageHeader -Identity $Identity -ErrorAction Stop)
+    } catch {
+        if (Test-RrAccessError $_) {
+            return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $true; Message = 'Your role cannot read message headers.' }
+        }
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Warning: Could not get this header.' }
+    }
+    if ($raw.Count -ne 1 -or $null -eq $raw[0]) {
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Warning: Could not get this header.' }
+    }
+    $one = $raw[0]
+    $gotId = [string]$one.Identity
+    if (-not [string]::Equals($gotId, $Identity, [StringComparison]::OrdinalIgnoreCase)) {
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Warning: Could not get this header.' }
+    }
+    $headerText = [string]$one.Header
+    $truncated = $false
+    if ($headerText.Length -gt 262144) {
+        $headerText = $headerText.Substring(0, 262144)
+        $truncated = $true
+    }
+    $fields = New-Object System.Collections.Generic.List[string]
+    $lines = $headerText -split '\r?\n'
+    foreach ($line in $lines) {
+        if ($line -match '^[ \t]' -and $fields.Count -gt 0) {
+            $fields[$fields.Count - 1] = $fields[$fields.Count - 1] + ' ' + $line.Trim()
+        } elseif ($line.Length -gt 0) {
+            $fields.Add($line)
+        }
+    }
+    if ($fields.Count -gt 1000) {
+        $truncated = $true
+        $trimmed = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i -lt 1000; $i++) { $trimmed.Add($fields[$i]) }
+        $fields = $trimmed
+    }
+    $kept = New-Object System.Collections.Generic.List[string]
+    $hops = 0
+    foreach ($f in $fields) {
+        if ($f -match '^(?i)Received\s*:') {
+            $hops++
+            if ($hops -gt 100) { $truncated = $true; continue }
+        }
+        $kept.Add($f)
+    }
+    $finalHeader = ($kept.ToArray() -join "`r`n")
+    if ($finalHeader.Length -gt 262144) {
+        $finalHeader = $finalHeader.Substring(0, 262144)
+        $truncated = $true
+    }
+    [pscustomobject]@{
+        Ok           = $true
+        Identity     = $gotId
+        Organization = [string]$one.Organization
+        Header       = $finalHeader
+        Truncated    = $truncated
+        AccessDenied = $false
+        Message      = ''
+    }
+}
+
 function Get-RrConnectScript {
     {
         if (-not (Get-Command Connect-ExchangeOnline -ErrorAction SilentlyContinue)) { Import-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -ErrorAction Stop }
-        Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
+        Connect-ExchangeOnline -CommandName @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain') -ShowBanner:$false -ErrorAction Stop
     }
 }
 
 function Get-RrSessionFunctionNames {
-    @('Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
+    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrAccessError', 'Update-RrCapabilityOnError', 'Get-RrMessageHeader',
+        'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
         'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport')
 }

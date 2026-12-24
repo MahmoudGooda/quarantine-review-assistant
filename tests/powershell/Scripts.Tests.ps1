@@ -174,3 +174,31 @@ Describe 'Runtime files: no dynamic P/Invoke or assembly emission' {
         [System.IO.File]::ReadAllText($Path) | Should -Not -Match 'DefinePInvokeMethod|DefineDynamicAssembly|AssemblyBuilder|TypeBuilder|Reflection\.Emit'
     }
 }
+Describe 'Exchange cmdlet allow-list across all runtime scripts' {
+    BeforeAll {
+        $script:AllowedExchange = @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
+        $script:MutatingPattern = '\b(Release|Delete|Remove|New|Set|Enable|Disable|Add|Update)-(Quarantine|Tenant|Mailbox|Transport|Hosted|Exchange|AcceptedDomain|MessageTrace)[A-Za-z0-9]*\b'
+        $script:ExchangePattern = '\b[A-Za-z]+-(QuarantineMessage[A-Za-z0-9]*|ExchangeOnline[A-Za-z0-9]*|AcceptedDomain[A-Za-z0-9]*|MessageTrace[A-Za-z0-9]*|TenantAllowBlock[A-Za-z0-9]*)\b'
+    }
+    It '<Name> uses only allow-listed Exchange cmdlets and no tenant-mutating cmdlets' -ForEach (Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\SecurityReview') -Recurse -File -Filter '*.ps1' | ForEach-Object { @{ Name = $_.Name; Path = $_.FullName } }) {
+        $tokens = $null; $errs = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errs)
+        $errs | Should -BeNullOrEmpty
+        $bad = New-Object System.Collections.Generic.List[string]
+        $cmds = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+        foreach ($cmd in $cmds) {
+            $name = $cmd.GetCommandName()
+            if (-not $name) { continue }
+            if ($name -match $script:MutatingPattern) { $bad.Add("mutating command: $name") }
+            elseif ($name -match $script:ExchangePattern -and ($script:AllowedExchange -notcontains $name)) { $bad.Add("disallowed command: $name") }
+        }
+        $strs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }, $true))
+        foreach ($s in $strs) {
+            foreach ($m in [regex]::Matches($s.Value, $script:MutatingPattern)) { $bad.Add("mutating ref: $($m.Value)") }
+            foreach ($m in [regex]::Matches($s.Value, $script:ExchangePattern)) {
+                if ($script:AllowedExchange -notcontains $m.Value) { $bad.Add("disallowed ref: $($m.Value)") }
+            }
+        }
+        @($bad | Sort-Object -Unique) | Should -BeNullOrEmpty -Because "$Name contains non-allow-listed Exchange cmdlets"
+    }
+}

@@ -19,7 +19,7 @@ BeforeAll {
     function global:Initialize-RrStubs {
         function global:Get-QuarantineMessage { [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId) }
         function global:Export-QuarantineMessage { [CmdletBinding()] param($Identity, [switch]$CompressOutput, [securestring]$Password, $ReasonForExport) }
-        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) }
+        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) }
         function global:Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
     }
     Initialize-RrStubs
@@ -910,7 +910,7 @@ Describe 'ReleaseRequests: session' {
     }
     It 'Close-RrSession stops a step that is still running (window closed during sign-in)' {
         function global:Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) $State.Disconnected = $true }
-        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) Start-Sleep -Seconds 30 }
+        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) Start-Sleep -Seconds 30 }
         $s = New-RrSession -Functions @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline')
         $null = Invoke-RrStep $s (Get-RrConnectScript) @{}
         Start-Sleep -Milliseconds 300
@@ -921,7 +921,7 @@ Describe 'ReleaseRequests: session' {
         $s.State.Disconnected | Should -BeTrue
     }
     It 'a failing connect gives an error and no listing is requested' {
-        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) throw 'sign-in cancelled: simulated' }
+        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) throw 'sign-in cancelled: simulated' }
         function global:Get-QuarantineMessage { [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId) $State.Listed = $true }
         $s = New-RrSession -Functions (@('Connect-ExchangeOnline', 'Get-QuarantineMessage') + (Get-RrSessionFunctionNames))
         try {
@@ -1036,7 +1036,7 @@ $d.Form.Close()
     }
     It 'a failed sign-in shows the error and a Retry button and never lists' {
         $body = $script:ChildHead + @'
-function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) throw 'sign-in cancelled: simulated' }
+function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) throw 'sign-in cancelled: simulated' }
 function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) $State.Disconnected = $true }
 function Get-QuarantineMessage { [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId) $State.Listed = $true }
 $d = New-RrDialog -Incoming (Join-Path $env:TEMP 'qra-rr-none') -SessionFunctions @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Get-QuarantineMessage') -NoAutoStart
@@ -1069,7 +1069,7 @@ $out | ConvertTo-Json -Compress
         $inc = Join-Path $TestDrive 'dialog-incoming'
         $head = $script:ChildHead + "`r`n`$b64 = '$b64'`r`n`$inc = '$inc'`r`n"
         $body = $head + @'
-function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) }
+function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) }
 function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) $State.Disconnected = $true }
 function Get-QuarantineMessage {
     [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId)
@@ -1132,7 +1132,7 @@ $out | ConvertTo-Json -Compress -Depth 4
         $inc = Join-Path $TestDrive 'dialog-incoming-rejected'
         $head = $script:ChildHead + "`r`n`$b64 = '$b64'`r`n`$inc = '$inc'`r`n"
         $body = $head + @'
-function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) }
+function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) }
 function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
 function Get-QuarantineMessage {
     [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId)
@@ -1195,7 +1195,7 @@ function Out-AsciiJson(`$obj) {
     }
     It 'the checkbox is off by default, its note is shown, and turning it on adds the released and denied queries' {
         $body = $script:ChildHead2 + @'
-function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) }
+function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) }
 function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
 function Get-QuarantineMessage {
     [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId)
@@ -1418,7 +1418,7 @@ function Out-AsciiJson(`$obj) {
         $inc = Join-Path $TestDrive 'dialog-incoming-sort'
         $head = $script:ChildHead3 + "`r`n`$b64 = '$b64'`r`n`$inc = '$inc'`r`n"
         $body = $head + @'
-function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) }
+function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) }
 function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
 function Get-QuarantineMessage {
     [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId)
@@ -1555,7 +1555,7 @@ function Pump([int]`$ms) { `$end = [DateTime]::UtcNow.AddMilliseconds(`$ms); whi
 "@ + "`r`n"
         # The stub connect waits while the hold file exists (about 30 seconds at most), so the dialog stays in 'working'.
         $script:SiStubs = @'
-function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) for ($i = 0; $i -lt 300 -and (Test-Path -LiteralPath $using:holdFile); $i++) { Start-Sleep -Milliseconds 100 } }
+function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) for ($i = 0; $i -lt 300 -and (Test-Path -LiteralPath $using:holdFile); $i++) { Start-Sleep -Milliseconds 100 } }
 function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
 function Get-QuarantineMessage { [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId) }
 '@
@@ -1644,7 +1644,7 @@ $out | ConvertTo-Json -Compress
         $t.Contains("'Waiting for you to sign in... If the sign-in window is not in front, click Show sign-in window.'") | Should -BeTrue
         $t.Contains("New-RrButton 'Show sign-in window' 'Link'") | Should -BeTrue
         $t.Contains('$script:RrSignInSeconds = 30') | Should -BeTrue
-        $t.Contains('Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop') | Should -BeTrue
+        $t.Contains("Connect-ExchangeOnline -CommandName @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain') -ShowBanner:`$false -ErrorAction Stop") | Should -BeTrue
     }
 }
 
@@ -1658,8 +1658,9 @@ Describe 'ReleaseRequests: source scans' {
         # only the UI kit's Set-Qra* and Set-Access helpers and this file's own Set-Rr* helpers may start with Set-
         [regex]::Matches($script:RrSource, '\bSet-(?!Qra|Rr|Access\b)[A-Za-z]+').Count | Should -Be 0
         # the only Exchange cmdlets used
-        $used = [regex]::Matches($script:RrSource, '\b(Get|Export|Connect|Disconnect)-(Quarantine|Exchange)[A-Za-z]*') | ForEach-Object { $_.Value } | Sort-Object -Unique
-        $used | Should -Be @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Export-QuarantineMessage', 'Get-QuarantineMessage')
+        $used = [regex]::Matches($script:RrSource, '\b(Get|Export|Connect|Disconnect)-(Quarantine|Exchange|AcceptedDomain|MessageTrace)[A-Za-z0-9]*') | ForEach-Object { $_.Value } | Sort-Object -Unique
+        $used | Should -Be @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Export-QuarantineMessage', 'Get-AcceptedDomain', 'Get-QuarantineMessage', 'Get-QuarantineMessageHeader')
+        $script:RrSource | Should -Not -Match 'Get-MessageTraceV2'
     }
     It 'contains none of the forbidden strings' {
         $forbidden = '-Force', '-AllowClobber', '-SkipPublisherCheck', 'Set-PSRepository', '-InstallationPolicy', 'SecurityProtocol', 'Set-ExecutionPolicy', '-ExecutionPolicy',
@@ -1805,7 +1806,7 @@ function Out-AsciiJson(`$obj) {
 "@ + "`r`n"
         # The stub listing cmdlet runs in the dialog's session. While $State.Slow is set it takes about 30 seconds (in short sleeps, so a stop reaches it quickly).
         $script:CancelStubs = @'
-function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner) }
+function Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) }
 function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
 function Get-QuarantineMessage {
     [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId)
@@ -2056,5 +2057,184 @@ $d.Form.Dispose()
         $r.rebuilt | Should -BeTrue
         $r.ticked144 | Should -Be 2
         $r.rows | Should -Be 3
+    }
+}
+Describe 'ReleaseRequests: sign-in CommandName' {
+    It 'limits Connect-ExchangeOnline to the four read/export cmdlets and excludes Get-MessageTraceV2' {
+        $allowed = @(Get-RrAllowedCommand)
+        $allowed | Should -Be @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
+        $script:CapturedCmds = $null
+        function global:Connect-ExchangeOnline {
+            [CmdletBinding()]
+            param([switch]$ShowBanner, [string[]]$CommandName)
+            $script:CapturedCmds = @($CommandName)
+        }
+        try {
+            & (Get-RrConnectScript)
+            $script:CapturedCmds | Should -Be $allowed
+            $script:CapturedCmds | Should -Not -Contain 'Get-MessageTraceV2'
+        } finally {
+            Remove-Item 'function:global:Connect-ExchangeOnline' -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Describe 'ReleaseRequests: capability check and runtime access errors' {
+    It 'detects available commands without inspecting role names' {
+        $all = Get-RrCapabilitySet -Probe { param($name) $true }
+        $all.List | Should -BeTrue
+        $all.Header | Should -BeTrue
+        $all.Export | Should -BeTrue
+        $all.AcceptedDomains | Should -BeTrue
+
+        $reader = Get-RrCapabilitySet -Probe { param($name) $name -ne 'Export-QuarantineMessage' }
+        $reader.List | Should -BeTrue
+        $reader.Header | Should -BeTrue
+        $reader.Export | Should -BeFalse
+        $reader.AcceptedDomains | Should -BeTrue
+
+        $operator = Get-RrCapabilitySet -Probe { param($name) $name -eq 'Get-AcceptedDomain' }
+        $operator.List | Should -BeFalse
+        $operator.Header | Should -BeFalse
+        $operator.Export | Should -BeFalse
+        $operator.AcceptedDomains | Should -BeTrue
+    }
+    It 'classifies access errors separately from transient errors' {
+        Test-RrAccessError "The term 'Export-QuarantineMessage' is not recognized as a name of a cmdlet." | Should -BeTrue
+        Test-RrAccessError 'Access denied: insufficient permissions for this cmdlet.' | Should -BeTrue
+        Test-RrAccessError 'Unauthorized: RBAC role does not allow this command.' | Should -BeTrue
+        Test-RrAccessError 'The remote server timed out after 30 seconds.' | Should -BeFalse
+        Test-RrAccessError 'Temporary network failure.' | Should -BeFalse
+    }
+    It 'turns off only the failing action with the approved one-line message' {
+        $caps = [pscustomobject]@{ List = $true; Header = $true; Export = $true; AcceptedDomains = $true }
+        $r1 = Update-RrCapabilityOnError -Capabilities $caps -Action 'Export' -ErrorRecord "The term 'Export-QuarantineMessage' is not recognized."
+        $r1.Disabled | Should -BeTrue
+        $r1.Capabilities.Export | Should -BeFalse
+        $r1.Capabilities.List | Should -BeTrue
+        $r1.Capabilities.Header | Should -BeTrue
+        $r1.Capabilities.AcceptedDomains | Should -BeTrue
+        $r1.Message | Should -Be 'Your role cannot download here. Download it in Defender, then choose Add files.'
+
+        $r2 = Update-RrCapabilityOnError -Capabilities $caps -Action 'List' -ErrorRecord 'Access denied.'
+        $r2.Disabled | Should -BeTrue
+        $r2.Capabilities.List | Should -BeFalse
+        $r2.Message | Should -Be 'Your role cannot list messages here.'
+
+        $r3 = Update-RrCapabilityOnError -Capabilities $caps -Action 'Header' -ErrorRecord 'Unauthorized.'
+        $r3.Disabled | Should -BeTrue
+        $r3.Capabilities.Header | Should -BeFalse
+        $r3.Message | Should -Be 'Your role cannot read message headers.'
+
+        $r4 = Update-RrCapabilityOnError -Capabilities $caps -Action 'AcceptedDomains' -ErrorRecord 'Access denied.'
+        $r4.Disabled | Should -BeTrue
+        $r4.Capabilities.AcceptedDomains | Should -BeFalse
+        $r4.Message | Should -Be 'Your role cannot load organization domains.'
+
+        $r5 = Update-RrCapabilityOnError -Capabilities $caps -Action 'Header' -ErrorRecord 'Network timeout.'
+        $r5.Disabled | Should -BeFalse
+        $r5.Capabilities.Header | Should -BeTrue
+    }
+}
+
+Describe 'ReleaseRequests: header fetch and identity guard' {
+    BeforeAll {
+        $script:GoodId = '11111111-2222-4333-8444-555555555555\aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        $script:OtherId = '99999999-2222-4333-8444-555555555555\aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        if (-not (Get-Command Get-QuarantineMessageHeader -ErrorAction SilentlyContinue)) {
+            function global:Get-QuarantineMessageHeader { [CmdletBinding()] param([string]$Identity) }
+        }
+    }
+    AfterAll {
+        Remove-Item 'function:global:Get-QuarantineMessageHeader' -ErrorAction SilentlyContinue
+    }
+    It 'accepts only GUID\GUID identities' {
+        Test-RrIdentity $script:GoodId | Should -BeTrue
+        Test-RrIdentity ($script:GoodId.ToUpperInvariant()) | Should -BeTrue
+        foreach ($bad in @('', '   ', $null, '11111111-2222-4333-8444-555555555555', 'not-a-guid\also-bad', ($script:GoodId + '\extra'))) {
+            Test-RrIdentity $bad | Should -BeFalse -Because "value='$bad'"
+        }
+    }
+    It 'rejects invalid identity without calling Get-QuarantineMessageHeader or Export-QuarantineMessage' {
+        Mock Get-QuarantineMessageHeader { throw 'must not be called' }
+        Mock Export-QuarantineMessage { throw 'must not be called' }
+        $hr = Get-RrMessageHeader -Identity 'bad-id'
+        $hr.Ok | Should -BeFalse
+        $hr.Header | Should -Be ''
+        Should -Invoke Get-QuarantineMessageHeader -Times 0 -Exactly
+
+        $er = Save-RrExport -Identity 'bad-id' -Received ([datetime]'2026-11-25 08:12') -Password (New-SecurePw 'x') -Incoming $TestDrive
+        $er.Status | Should -Be 'Failed'
+        $er.Message | Should -Match 'identity'
+        Should -Invoke Export-QuarantineMessage -Times 0 -Exactly
+    }
+    It 'requires exactly one result whose Identity matches the requested identity' {
+        Mock Get-QuarantineMessageHeader { @() }
+        (Get-RrMessageHeader -Identity $script:GoodId).Ok | Should -BeFalse
+
+        Mock Get-QuarantineMessageHeader {
+            @(
+                [pscustomobject]@{ Identity = $script:GoodId; Header = 'From: a@b.example'; Organization = 'corp.example' },
+                [pscustomobject]@{ Identity = $script:GoodId; Header = 'From: c@d.example'; Organization = 'corp.example' }
+            )
+        }
+        (Get-RrMessageHeader -Identity $script:GoodId).Ok | Should -BeFalse
+
+        Mock Get-QuarantineMessageHeader { [pscustomobject]@{ Identity = $script:OtherId; Header = 'From: a@b.example'; Organization = 'corp.example' } }
+        (Get-RrMessageHeader -Identity $script:GoodId).Ok | Should -BeFalse
+    }
+    It 'returns Header, Identity, Organization in memory only without writing files' {
+        $fakeTemp = Join-Path $TestDrive ('hdr-temp-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $fakeTemp | Out-Null
+        $oldTemp = $env:TEMP; $oldTmp = $env:TMP
+        $env:TEMP = $fakeTemp; $env:TMP = $fakeTemp
+        try {
+            Mock Get-QuarantineMessageHeader {
+                [pscustomobject]@{ Identity = $script:GoodId; Header = "From: a@b.example`r`nSubject: Hello"; Organization = 'corp.example' }
+            }
+            $res = Get-RrMessageHeader -Identity $script:GoodId
+            $res.Ok | Should -BeTrue
+            $res.Identity | Should -Be $script:GoodId
+            $res.Organization | Should -Be 'corp.example'
+            $res.Header | Should -Match 'Subject: Hello'
+            $res.Truncated | Should -BeFalse
+            @(Get-ChildItem -LiteralPath $fakeTemp -Force).Count | Should -Be 0
+        } finally {
+            $env:TEMP = $oldTemp; $env:TMP = $oldTmp
+        }
+    }
+    It 'caps raw header size at 256 KB, fields at 1000, and Received hops at 100' {
+        Mock Get-QuarantineMessageHeader {
+            [pscustomobject]@{ Identity = $script:GoodId; Header = ('X-Pad: ' + ('a' * 270000)); Organization = 'corp.example' }
+        }
+        $rSize = Get-RrMessageHeader -Identity $script:GoodId
+        $rSize.Ok | Should -BeTrue
+        $rSize.Truncated | Should -BeTrue
+        $rSize.Header.Length | Should -BeLessOrEqual 262144
+
+        Mock Get-QuarantineMessageHeader {
+            $lines = 1..1050 | ForEach-Object { "X-F$_`: val" }
+            [pscustomobject]@{ Identity = $script:GoodId; Header = ($lines -join "`r`n"); Organization = 'corp.example' }
+        }
+        $rFields = Get-RrMessageHeader -Identity $script:GoodId
+        $rFields.Ok | Should -BeTrue
+        $rFields.Truncated | Should -BeTrue
+        @($rFields.Header -split '\r?\n' | Where-Object { $_ -match '^X-F\d+:' }).Count | Should -BeLessOrEqual 1000
+
+        Mock Get-QuarantineMessageHeader {
+            $lines = 1..120 | ForEach-Object { "Received: from h$_.example by m.example" }
+            [pscustomobject]@{ Identity = $script:GoodId; Header = ($lines -join "`r`n"); Organization = 'corp.example' }
+        }
+        $rHops = Get-RrMessageHeader -Identity $script:GoodId
+        $rHops.Ok | Should -BeTrue
+        $rHops.Truncated | Should -BeTrue
+        @($rHops.Header -split '\r?\n' | Where-Object { $_ -match '^Received:' }).Count | Should -BeLessOrEqual 100
+    }
+    It 'flags access errors from Get-QuarantineMessageHeader without exposing raw stack text' {
+        Mock Get-QuarantineMessageHeader { throw 'Access denied: role cannot read headers.' }
+        $res = Get-RrMessageHeader -Identity $script:GoodId
+        $res.Ok | Should -BeFalse
+        $res.AccessDenied | Should -BeTrue
+        $res.Message | Should -Be 'Your role cannot read message headers.'
     }
 }
