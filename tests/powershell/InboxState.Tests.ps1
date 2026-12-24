@@ -196,7 +196,7 @@ Describe 'InboxState: merging rows and single-row view states' {
             @{ Name = 'no-module-empty';  View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows @()); Primary = 'Open setup' }
             @{ Name = 'no-module-local-unsel'; View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $localRow -SelectedKeys @()); Primary = 'Open setup' }
             @{ Name = 'no-module-local';  View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $localRow -SelectedKeys @($localRow[0].Key)); Primary = 'Analyze in Sandbox' }
-            @{ Name = 'signing-in';       View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SigningIn' -Rows @()); Primary = '' }
+            @{ Name = 'signing-in';       View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SigningIn' -Rows @()); Primary = 'Show sign-in window' }
             @{ Name = 'signin-failed';    View = (Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SignInFailed' -Rows @()); Primary = 'Sign in' }
             @{ Name = 'no-list';          View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoListCaps -Rows $localRow -SelectedKeys @()); Primary = 'Open Defender quarantine' }
             @{ Name = 'no-export';        View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoExportCaps -Rows $reqRows -SelectedKeys @($reqRows[0].Key)); Primary = 'Open Defender quarantine' }
@@ -250,7 +250,8 @@ Describe 'InboxState: merging rows and single-row view states' {
         $signInFail.DetailLines | Should -Contain 'Could not sign in. Try again.'
 
         $signingIn = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $true -Phase 'SigningIn' -Rows @()
-        $signingIn.PrimaryAction | Should -Be ''
+        $signingIn.PrimaryAction | Should -Be 'Show sign-in window'
+        $signingIn.SecondaryActions | Should -Contain 'Cancel'
         $signingIn.DetailLines | Should -Contain 'Waiting for you to sign in...'
 
         $noList = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoListCaps -Rows $localRow
@@ -526,5 +527,62 @@ Describe 'InboxState: merging rows and single-row view states' {
         }
         $v.PSObject.Properties['DetailTooltip'] | Should -Not -BeNullOrEmpty
         $v.DetailTooltip | Should -Be $longReason
+    }
+
+    It 'offers Show sign-in window and Cancel during SigningIn' {
+        $vEmpty = Get-QraInboxViewState -SignedIn $false -Phase 'SigningIn' -Rows @()
+        $vEmpty.PrimaryAction | Should -Be 'Show sign-in window'
+        @($vEmpty.SecondaryActions) | Should -Be @('Cancel')
+        $vEmpty.HideHeaderSignIn | Should -BeTrue
+        $vEmpty.WordCount | Should -BeLessOrEqual 70
+        foreach ($line in @($vEmpty.DetailLines | Where-Object { $_ })) { (Measure-UiWord $line) | Should -BeLessOrEqual 20 }
+        $vRows = Get-QraInboxViewState -SignedIn $false -Phase 'SigningIn' -Rows @(Merge-QraInboxRow -LocalFiles @($script:Local1))
+        $vRows.PrimaryAction | Should -Be 'Show sign-in window'
+        @($vRows.SecondaryActions) | Should -Be @('Cancel')
+        $vRows.HideHeaderSignIn | Should -BeTrue
+        $vRows.WordCount | Should -BeLessOrEqual 70
+    }
+
+    It 'emits CapNotice only when RawPending reaches 1000' {
+        $v999 = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -RawPending 999
+        $v999.PSObject.Properties['CapNotice'] | Should -Not -BeNullOrEmpty
+        $v999.CapNotice | Should -Be ''
+        $v1000 = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -RawPending 1000
+        $v1000.CapNotice | Should -Be 'Showing the first 1000 requests.'
+        $v1000.WordCount | Should -BeLessOrEqual 70
+        $v1005 = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -RawPending 1005
+        $v1005.CapNotice | Should -Be 'Showing the first 1000 requests.'
+    }
+
+    It 'keeps selected local file primary and detail during SignInFailed, SessionExpired, ListFailed, and SigningIn' {
+        $phases = @(
+            @{ Phase = 'SigningIn';      Notice = 'Waiting for you to sign in...';              Actions = @('Show sign-in window', 'Cancel') }
+            @{ Phase = 'SignInFailed';   Notice = 'Could not sign in. Try again.';                Actions = @('Sign in') }
+            @{ Phase = 'SessionExpired'; Notice = 'Your sign-in session expired. Sign in again.'; Actions = @('Sign in') }
+            @{ Phase = 'ListFailed';     Notice = 'Warning: Could not load messages.';            Actions = @('Try again') }
+        )
+        $cases = @(
+            @{ Name = 'New';          Queue = @{};                                        Decs = @{};                                                                             Exp = 'Analyze in Sandbox' }
+            @{ Name = 'Not reviewed'; Queue = @{ 'reported-invoice.eml' = 'Closed' };     Decs = @{};                                                                             Exp = 'Reopen Sandbox' }
+            @{ Name = 'Waiting';      Queue = @{ 'reported-invoice.eml' = 'Waiting' };    Decs = @{};                                                                             Exp = '' }
+            @{ Name = 'Analyzing';    Queue = @{ 'reported-invoice.eml' = 'Analyzing' };  Decs = @{};                                                                             Exp = '' }
+            @{ Name = 'Dec-Block';    Queue = @{};                                        Decs = @{ $script:HashB = [pscustomobject]@{ final_decision = 'Delete and block' } };   Exp = 'Copy block list' }
+            @{ Name = 'Dec-Release';  Queue = @{};                                        Decs = @{ $script:HashB = [pscustomobject]@{ final_decision = 'Release' } };            Exp = 'Open Defender quarantine' }
+        )
+        foreach ($p in $phases) {
+            foreach ($c in $cases) {
+                $rows = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions $c.Decs -QueueState $c.Queue)
+                $v = Get-QraInboxViewState -SignedIn ($p.Phase -in @('SessionExpired', 'ListFailed')) -Capabilities $script:AllCaps -Phase $p.Phase -Rows $rows -SelectedKeys @($rows[0].Key)
+                $lbl = "$($p.Phase)/$($c.Name)"
+                $v.PrimaryAction | Should -Be $c.Exp -Because $lbl
+                $v.NoticeText | Should -Be $p.Notice -Because $lbl
+                @($v.NoticeActions) | Should -Be $p.Actions -Because $lbl
+                $v.WordCount | Should -BeLessOrEqual 70 -Because "$lbl words=$($v.WordCount)"
+                foreach ($line in @($v.DetailLines | Where-Object { $_ })) { (Measure-UiWord $line) | Should -BeLessOrEqual 20 -Because "$lbl line '$line'" }
+            }
+        }
+        $vExp = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Phase 'SessionExpired'
+        $vExp.HeaderCheckEnabled | Should -BeFalse
+        $vExp.HideHeaderSignIn | Should -BeTrue
     }
 }

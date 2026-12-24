@@ -331,7 +331,8 @@ function Get-QraInboxViewState {
         [bool]$ExportOn = $true,
         [object[]]$Rows = @(),
         [string[]]$SelectedKeys = @(),
-        [int]$Days = 16
+        [int]$Days = 16,
+        [int]$RawPending = 0
     )
     $caps = if ($Capabilities) { $Capabilities } else {
         [pscustomobject]@{ List = $SignedIn; Header = $SignedIn; Export = $SignedIn; AcceptedDomains = $SignedIn }
@@ -346,33 +347,49 @@ function Get-QraInboxViewState {
     $heading = ''
     $detailTip = ''
     $hideHeaderSignIn = $false
-    $headerCheckEnabled = [bool]($SignedIn -and $ModuleInstalled -and $caps.Header)
+    $headerCheckEnabled = [bool]($SignedIn -and ($Phase -ne 'SessionExpired') -and $ModuleInstalled -and $caps.Header)
     $localEnabled = $true
     $showColumns = ($rowList.Count -gt 0)
     $queueableKeys = @()
     $noList = [bool]($SignedIn -and -not $caps.List)
+    $capNotice = if ($RawPending -ge 1000) { 'Showing the first 1000 requests.' } else { '' }
+    $localSelected = ($selected.Count -eq 1 -and $selected[0].IsLocal) -or ($selected.Count -gt 1 -and @($selected | Where-Object { -not $_.IsLocal }).Count -eq 0)
+    $noticeText = ''
+    $noticeActions = New-Object System.Collections.Generic.List[string]
+    switch ($Phase) {
+        'SigningIn'      { $noticeText = 'Waiting for you to sign in...'; $noticeActions.Add('Show sign-in window'); $noticeActions.Add('Cancel') }
+        'SignInFailed'   { $noticeText = 'Could not sign in. Try again.'; $noticeActions.Add('Sign in') }
+        'SessionExpired' { $noticeText = 'Your sign-in session expired. Sign in again.'; $noticeActions.Add('Sign in') }
+        'ListFailed'     { $noticeText = 'Warning: Could not load messages.'; $noticeActions.Add('Try again') }
+    }
+    if ($localSelected -and $Phase -in @('SigningIn', 'SignInFailed', 'SessionExpired')) { $hideHeaderSignIn = $true }
 
     if ($SetupBlocking) {
         $primary = 'Open setup'
         $details.Add('Finish setup before you analyze messages.')
+        $noticeText = ''; $noticeActions.Clear()
     } elseif ($Phase -eq 'Loading') {
         $primary = 'Cancel'
         $details.Add('Loading messages...')
-    } elseif ($Phase -eq 'ListFailed') {
-        $primary = 'Try again'
-        $details.Add('Warning: Could not load messages.')
     } elseif ($Phase -eq 'HeaderFailed') {
         $primary = 'Try again'
         $details.Add('Warning: Could not get this header.')
-    } elseif ($Phase -eq 'SessionExpired') {
+    } elseif (-not $localSelected -and $Phase -eq 'ListFailed') {
+        $primary = 'Try again'
+        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
+    } elseif (-not $localSelected -and $Phase -eq 'SessionExpired') {
         $primary = 'Sign in'
-        $details.Add('Your sign-in session expired. Sign in again.')
-    } elseif ($Phase -eq 'SigningIn') {
-        $details.Add('Waiting for you to sign in...')
-        if ($rowList.Count -eq 0) { $hideHeaderSignIn = $true; $showColumns = $false }
-    } elseif ($Phase -eq 'SignInFailed') {
+        $hideHeaderSignIn = $true
+        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
+    } elseif (-not $localSelected -and $Phase -eq 'SigningIn') {
+        $primary = 'Show sign-in window'
+        $secondary.Add('Cancel')
+        $hideHeaderSignIn = $true
+        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
+        if ($rowList.Count -eq 0) { $showColumns = $false }
+    } elseif (-not $localSelected -and $Phase -eq 'SignInFailed') {
         $primary = 'Sign in'
-        $details.Add('Could not sign in. Try again.')
+        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
         if ($rowList.Count -eq 0) { $hideHeaderSignIn = $true; $secondary.Add('Add files'); $showColumns = $false }
     } elseif ($selected.Count -gt 1) {
         $canExport = [bool]($SignedIn -and $caps.Export)
@@ -514,7 +531,7 @@ function Get-QraInboxViewState {
     # Count visible UI words (shell chrome + toolbar + columns + unique visible chips + actions + detail lines).
     $parts = New-Object System.Collections.Generic.List[string]
     $parts.Add('Inbox')
-    $parts.Add($(if ($SignedIn) { 'Signed in' } else { 'Not signed in' }))
+    $parts.Add($(if ($Phase -eq 'SessionExpired') { 'Session expired' } elseif ($SignedIn) { 'Signed in' } else { 'Not signed in' }))
     $parts.Add('Setup')
     $parts.Add('Refresh'); $parts.Add('Add files'); $parts.Add('More')
     $parts.Add('QRA changes nothing in Microsoft 365.')
@@ -531,6 +548,9 @@ function Get-QraInboxViewState {
     if ($primary) { $parts.Add($primary) }
     foreach ($s in $secondary) { $parts.Add($s) }
     foreach ($d in $details) { $parts.Add($d) }
+    if ($capNotice) { $parts.Add($capNotice) }
+    if ($noticeText) { $parts.Add($noticeText) }
+    foreach ($na in $noticeActions) { $parts.Add($na) }
     $wordCount = 0
     foreach ($p in $parts) { $wordCount += (Measure-QraWordCount $p) }
 
@@ -540,6 +560,9 @@ function Get-QraInboxViewState {
         SecondaryActions   = $secondary.ToArray()
         DetailLines        = $details.ToArray()
         DetailTooltip      = $detailTip
+        CapNotice          = $capNotice
+        NoticeText         = $noticeText
+        NoticeActions      = $noticeActions.ToArray()
         HideHeaderSignIn   = $hideHeaderSignIn
         HeaderCheckEnabled = $headerCheckEnabled
         LocalFilesEnabled  = $localEnabled
