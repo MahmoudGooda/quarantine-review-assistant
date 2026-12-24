@@ -997,20 +997,40 @@ Describe 'Review window: GDI text rendering for standard controls' {
 
 Describe 'Review window: Decision tab scroll reachability (child process)' {
     BeforeAll {
-        $root = Join-Path $TestDrive 'dec-scroll-root'
-        New-Item -ItemType Directory -Force -Path $root | Out-Null
-        Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $root 'app') -Recurse
-        $file = Join-Path $root 'app\QuarantineReview.ps1'
-        $text = [IO.File]::ReadAllText($file)
-        $probe = @'
+        $script:DecHavePython = [bool](Get-Command python -ErrorAction SilentlyContinue)
+        $script:DecScrollRows = @()
+        $script:DecScrollOut = ''
+        if ($script:DecHavePython) {
+            $sampleDir = Join-Path $TestDrive 'dec-scroll-samples'
+            New-Item -ItemType Directory -Force -Path $sampleDir | Out-Null
+            Push-Location $script:Repo
+            try {
+                & python tests/make_samples.py *> $null
+                if ($LASTEXITCODE -ne 0) { throw "Could not generate Decision scroll fixtures (Python exit $LASTEXITCODE)." }
+                $secrets = '{"zip_password":"Sample-Pass-123","attachment_passwords":[]}'
+                foreach ($name in 'benign_plain', 'exe_in_zip') {
+                    $outJson = Join-Path $sampleDir "$name.json"
+                    $secrets | & python -I src/SecurityReview/app/inspect_eml.py --input "tests/.samples/$name.zip" --secrets-stdin --json-out $outJson *> $null
+                    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outJson -PathType Leaf)) {
+                        throw "Could not create Decision scroll report for $name (Python exit $LASTEXITCODE)."
+                    }
+                }
+            } finally { Pop-Location }
+
+            $root = Join-Path $TestDrive 'dec-scroll-root'
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $root 'app') -Recurse
+            $file = Join-Path $root 'app\QuarantineReview.ps1'
+            $text = [IO.File]::ReadAllText($file)
+            $probe = @'
 $warnBar.Visible = $false
 $form.ShowInTaskbar = $false; $form.Opacity = 0; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-32000, -32000)
 $form.MinimumSize = New-Object System.Drawing.Size(600, 400)
 $form.Size = New-Object System.Drawing.Size(1366, 768)
 $form.Show(); [System.Windows.Forms.Application]::DoEvents()
 $rows = @()
-foreach ($sp in @('tests\.samples\benign_plain.json', 'tests\.samples\exe_in_zip.json')) {
-    $r = Get-Content -LiteralPath (Join-Path $env:QRA_REPO $sp) -Raw | ConvertFrom-Json
+foreach ($sp in @('benign_plain.json', 'exe_in_zip.json')) {
+    $r = Get-Content -LiteralPath (Join-Path $env:QRA_DEC_SAMPLES $sp) -Raw | ConvertFrom-Json
     $script:Result = $r
     Show-Decision $r
     Set-ResultsMode 'Result'
@@ -1021,50 +1041,63 @@ foreach ($sp in @('tests\.samples\benign_plain.json', 'tests\.samples\exe_in_zip
     [System.Windows.Forms.Application]::DoEvents()
     $disc = @($decPanel.Controls | Where-Object { $_.Text -like 'Confidence reflects*' })[0]
     $rows += [pscustomobject]@{
-        Sample     = (Split-Path $sp -Leaf)
+        Sample      = $sp
         InitScrollY = $initY
-        DiscBottom = if ($disc) { $disc.Bottom } else { -1 }
-        ClientH    = $decPanel.ClientSize.Height
-        HScroll    = [bool]$decPanel.HorizontalScroll.Visible
+        DiscBottom  = if ($disc) { $disc.Bottom } else { -1 }
+        ClientH     = $decPanel.ClientSize.Height
+        HScroll     = [bool]$decPanel.HorizontalScroll.Visible
     }
 }
 ($rows | ConvertTo-Json -Compress)
 $form.Dispose(); exit 0
 '@
-        $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
-        [IO.File]::WriteAllText($file, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $script:DecScrollRows = @()
-        $script:DecScrollOut = ''
-        $prevRepo = $env:QRA_REPO
-        $prevOverride = $env:QRA_USE_PS51
-        $env:QRA_REPO = $script:Repo
-        if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
-        try {
-            foreach ($dpi in @(96, 120)) {
-                $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $file -ScreenshotDpi $dpi 2>&1 | ForEach-Object { "$_" })
-                $script:DecScrollOut += "DPI $dpi`: " + ($out -join "`n") + "`n"
-                $json = @($out | Where-Object { $_ -match '^[\[{]' }) | Select-Object -Last 1
-                if ($json) {
-                    $parsed = $json | ConvertFrom-Json
-                    foreach ($row in $parsed) {
-                        $script:DecScrollRows += [pscustomobject]@{
-                            Dpi         = $dpi
-                            Sample      = [string]$row.Sample
-                            InitScrollY = [int]$row.InitScrollY
-                            DiscBottom  = [int]$row.DiscBottom
-                            ClientH     = [int]$row.ClientH
-                            HScroll     = [bool]$row.HScroll
+            $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
+            [IO.File]::WriteAllText($file, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
+            $prevSamples = $env:QRA_DEC_SAMPLES
+            $prevOverride = $env:QRA_USE_PS51
+            $env:QRA_DEC_SAMPLES = $sampleDir
+            if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+            try {
+                foreach ($dpi in @(96, 120)) {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $script:EngineExe
+                    $psi.Arguments = ('-NoProfile -STA -ExecutionPolicy Bypass -File "{0}" -ScreenshotDpi {1}' -f $file, $dpi)
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+                    $proc = [System.Diagnostics.Process]::Start($psi)
+                    try {
+                        $stdout = $proc.StandardOutput.ReadToEnd()
+                        $stderr = $proc.StandardError.ReadToEnd()
+                        $proc.WaitForExit()
+                    } finally { $proc.Dispose() }
+                    $out = @($stdout -split '\r?\n')
+                    $script:DecScrollOut += "DPI $dpi`: $stdout`n$stderr`n"
+                    $json = @($out | Where-Object { $_ -match '^[\[{]' }) | Select-Object -Last 1
+                    if ($json) {
+                        $parsed = $json | ConvertFrom-Json
+                        foreach ($row in $parsed) {
+                            $script:DecScrollRows += [pscustomobject]@{
+                                Dpi         = $dpi
+                                Sample      = [string]$row.Sample
+                                InitScrollY = [int]$row.InitScrollY
+                                DiscBottom  = [int]$row.DiscBottom
+                                ClientH     = [int]$row.ClientH
+                                HScroll     = [bool]$row.HScroll
+                            }
                         }
                     }
                 }
+            } finally {
+                if ($null -eq $prevSamples) { Remove-Item Env:\QRA_DEC_SAMPLES -ErrorAction SilentlyContinue } else { $env:QRA_DEC_SAMPLES = $prevSamples }
+                if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
             }
-        } finally {
-            if ($null -eq $prevRepo) { Remove-Item Env:\QRA_REPO -ErrorAction SilentlyContinue } else { $env:QRA_REPO = $prevRepo }
-            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
         }
     }
 
     It 'starts scrolled to the top and scrolls all the way past the disclaimer without horizontal overflow at 96 and 120 DPI' {
+        if (-not $script:DecHavePython) { Set-ItResult -Skipped -Because 'python is not on PATH'; return }
         $script:DecScrollRows.Count | Should -Be 4 -Because $script:DecScrollOut
         foreach ($row in $script:DecScrollRows) {
             $ctx = "$($row.Sample) @ $($row.Dpi) DPI"
