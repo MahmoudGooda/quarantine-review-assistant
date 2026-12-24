@@ -624,25 +624,49 @@ function Set-WrapIn($ctl, [int]$w) {
         } elseif ($inner.Controls.Count) { Set-WrapIn $inner $w }
     }
 }
+$script:InDecWidths = $false
+function Sync-DecScrollExtent {
+    if (-not $decPanel -or -not $decPanel.Controls.Count) { return }
+    # AutoScrollPosition.Y is negative when scrolled down; subtract it to get document coordinates.
+    $scrollY = $decPanel.AutoScrollPosition.Y
+    $maxBot = 0
+    foreach ($ctl in $decPanel.Controls) {
+        if (-not $ctl.Visible) { continue }
+        $b = ($ctl.Bottom - $scrollY) + $ctl.Margin.Bottom
+        if ($b -gt $maxBot) { $maxBot = $b }
+    }
+    $padB = [Math]::Max((S 20), $decPanel.Padding.Bottom)
+    $decPanel.HorizontalScroll.Maximum = 0
+    $decPanel.HorizontalScroll.Visible = $false
+    $decPanel.AutoScrollMinSize = New-Object System.Drawing.Size(0, ($maxBot + $padB))
+}
 function Set-DecWidths {
+    if ($script:InDecWidths) { return }
+    $script:InDecWidths = $true
     $w = [Math]::Max((S 400), $decPanel.ClientSize.Width - (S 40))
     $decPanel.SuspendLayout()
-    foreach ($ctl in $decPanel.Controls) {
-        if ($ctl -is [System.Windows.Forms.Label] -and $ctl.Tag -eq 'wrap') { $ctl.MaximumSize = New-Object System.Drawing.Size(($w - (S 10)), 0); continue }
-        if ($ctl -is [System.Windows.Forms.Panel] -and $ctl.AutoSize) {
-            $ctl.MinimumSize = New-Object System.Drawing.Size($w, 0); $ctl.MaximumSize = New-Object System.Drawing.Size($w, 0)
-            Set-WrapIn $ctl ($w - (S 30))
-        } elseif ($ctl -is [System.Windows.Forms.Panel] -or $ctl -is [System.Windows.Forms.TextBox]) {
-            $ctl.Width = $w
-            Set-WrapIn $ctl $w
-            $lbl = @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.Tag -eq 'wrap' }) | Select-Object -First 1
-            if ($lbl -and @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.RadioButton] }).Count) {
-                $ctl.Height = [Math]::Max((S 40), $lbl.Top + $lbl.PreferredHeight + (S 10))
+    try {
+        foreach ($ctl in $decPanel.Controls) {
+            if ($ctl -is [System.Windows.Forms.Label] -and $ctl.Tag -eq 'wrap') { $ctl.MaximumSize = New-Object System.Drawing.Size(($w - (S 10)), 0); continue }
+            if ($ctl -is [System.Windows.Forms.Panel] -and $ctl.AutoSize) {
+                $ctl.MinimumSize = New-Object System.Drawing.Size($w, 0); $ctl.MaximumSize = New-Object System.Drawing.Size($w, 0)
+                Set-WrapIn $ctl ($w - (S 30))
+            } elseif ($ctl -is [System.Windows.Forms.Panel] -or $ctl -is [System.Windows.Forms.TextBox]) {
+                $ctl.Width = $w
+                Set-WrapIn $ctl $w
+                $lbl = @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.Tag -eq 'wrap' }) | Select-Object -First 1
+                if ($lbl -and @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.RadioButton] }).Count) {
+                    $ctl.Height = [Math]::Max((S 40), $lbl.Top + $lbl.PreferredHeight + (S 10))
+                }
             }
         }
+        Fit-StepsBox
+    } finally {
+        $decPanel.ResumeLayout($true)
+        $decPanel.PerformLayout()
+        Sync-DecScrollExtent
+        $script:InDecWidths = $false
     }
-    Fit-StepsBox
-    $decPanel.ResumeLayout()
 }
 
 $decPanel.Add_Resize({ Set-DecWidths })   # registered here: the handler needs the function above to exist
@@ -824,6 +848,10 @@ function Fit-StepsBox {
     $flags = [System.Windows.Forms.TextFormatFlags]::WordBreak -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::TextBoxControl
     $sz = [System.Windows.Forms.TextRenderer]::MeasureText($decSteps.Text, $decSteps.Font, (New-Object System.Drawing.Size($wText, 0)), $flags)
     $decSteps.Height = [Math]::Max((S 40), $sz.Height + (S 12))
+    if (-not $script:InDecWidths -and $decPanel.Controls.Contains($decSteps)) {
+        $decPanel.PerformLayout()
+        Sync-DecScrollExtent
+    }
 }
 
 # Size a list view's columns to their text (header or content), within a minimum and a maximum (96-dpi pixels).
@@ -991,6 +1019,8 @@ function Show-Decision($r) {
     $incomplete = Test-IncompleteReview $r
     $decPanel.SuspendLayout()
     $decPanel.Controls.Clear()
+    $decPanel.AutoScrollMinSize = [System.Drawing.Size]::Empty
+    $decPanel.AutoScrollPosition = [System.Drawing.Point]::Empty
     $decRecorded.Text = ''
     [void]$decPanel.Controls.Add($decRecorded)
     $script:CheckRows = @()
@@ -1146,8 +1176,9 @@ function Show-Decision($r) {
 
     [void]$decPanel.Controls.Add((New-WrapLabel ([string]$d.disclaimer) 8.5 'Italic' $C.TextMuted))
     $decPanel.ResumeLayout()
-    Set-DecWidths
     Update-DecisionOutcome
+    Set-DecWidths
+    $decPanel.AutoScrollPosition = [System.Drawing.Point]::Empty
 }
 
 function Get-ReviewRestriction($r) {
