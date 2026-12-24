@@ -2100,12 +2100,47 @@ Describe 'ReleaseRequests: capability check and runtime access errors' {
         $operator.Export | Should -BeFalse
         $operator.AcceptedDomains | Should -BeTrue
     }
-    It 'classifies access errors separately from transient errors' {
+    It 'classifies access errors separately from transient and expired-session errors' {
         Test-RrAccessError "The term 'Export-QuarantineMessage' is not recognized as a name of a cmdlet." | Should -BeTrue
         Test-RrAccessError 'Access denied: insufficient permissions for this cmdlet.' | Should -BeTrue
         Test-RrAccessError 'Unauthorized: RBAC role does not allow this command.' | Should -BeTrue
         Test-RrAccessError 'The remote server timed out after 30 seconds.' | Should -BeFalse
         Test-RrAccessError 'Temporary network failure.' | Should -BeFalse
+
+        $sessionErrors = @(
+            'HTTP 401 Unauthorized: access token has expired.'
+            'AADSTS50173: Fresh credentials needed.'
+            'AADSTS700082: The refresh token has expired.'
+            'The Exchange Online session has expired. Run Connect-ExchangeOnline.'
+            'Session is closed or broken.'
+            'Not connected to Exchange Online.'
+            'invalid_grant: interaction_required'
+        )
+        foreach ($se in $sessionErrors) {
+            Test-RrSessionError $se | Should -BeTrue -Because "should detect session error: $se"
+            Test-RrAccessError $se | Should -BeFalse -Because "session error must not be classified as permission error: $se"
+        }
+        Test-RrSessionError 'Access denied: insufficient permissions for this cmdlet.' | Should -BeFalse
+        Test-RrSessionError 'Unauthorized: RBAC role does not allow this command.' | Should -BeFalse
+        Test-RrSessionError 'The remote server timed out after 30 seconds.' | Should -BeFalse
+    }
+    It 'asks to sign in again instead of disabling capabilities on an expired or lost session' {
+        $caps = [pscustomobject]@{ List = $true; Header = $true; Export = $true; AcceptedDomains = $true }
+        $rSess = Resolve-RrCapabilityOnError -Capabilities $caps -Action 'List' -ErrorRecord 'HTTP 401 Unauthorized: access token has expired.'
+        $rSess.Disabled | Should -BeFalse
+        $rSess.SessionExpired | Should -BeTrue
+        $rSess.Capabilities.List | Should -BeTrue
+        $rSess.Capabilities.Header | Should -BeTrue
+        $rSess.Capabilities.Export | Should -BeTrue
+        $rSess.Capabilities.AcceptedDomains | Should -BeTrue
+        $rSess.Message | Should -Be 'Your sign-in session expired. Sign in again.'
+        $rSess.Message | Should -Not -Match 'Your role cannot'
+
+        $rLost = Resolve-RrCapabilityOnError -Capabilities $caps -Action 'Export' -ErrorRecord "The term 'Export-QuarantineMessage' is not recognized." -SessionConnected $false
+        $rLost.Disabled | Should -BeFalse
+        $rLost.SessionExpired | Should -BeTrue
+        $rLost.Capabilities.Export | Should -BeTrue
+        $rLost.Message | Should -Be 'Your sign-in session expired. Sign in again.'
     }
     It 'turns off only the failing action with the approved one-line message' {
         $caps = [pscustomobject]@{ List = $true; Header = $true; Export = $true; AcceptedDomains = $true }
@@ -2230,6 +2265,43 @@ Describe 'ReleaseRequests: header fetch and identity guard' {
         $res = Get-RrMessageHeader -Identity $script:GoodId
         $res.Ok | Should -BeFalse
         $res.AccessDenied | Should -BeTrue
+        $res.SessionExpired | Should -BeFalse
         $res.Message | Should -Be 'Your role cannot read message headers.'
+    }
+    It 'flags expired-session errors from Get-QuarantineMessageHeader separately from access denied' {
+        Mock Get-QuarantineMessageHeader { throw 'HTTP 401 Unauthorized: access token has expired.' }
+        $res = Get-RrMessageHeader -Identity $script:GoodId
+        $res.Ok | Should -BeFalse
+        $res.AccessDenied | Should -BeFalse
+        $res.SessionExpired | Should -BeTrue
+        $res.Message | Should -Be 'Your sign-in session expired. Sign in again.'
+        $res.Message | Should -Not -Match 'Your role cannot'
+    }
+    It 'carries Truncated from Get-RrMessageHeader into HeaderAnalysis and InboxState as Look closer' {
+        . (Join-Path $script:Repo 'src\SecurityReview\app\HeaderAnalysis.ps1')
+        . (Join-Path $script:Repo 'src\SecurityReview\app\InboxState.ps1')
+        $cleanBase = @(
+            'From: sender@corp.example'
+            'Subject: Clean message'
+            'Authentication-Results: mx.example; spf=pass; dkim=pass; dmarc=pass; compauth=pass reason=100'
+        )
+        $cases = @(
+            @{ Name = 'over 256 KB';        Header = (($cleanBase + @('X-Pad: ' + ('a' * 270000))) -join "`r`n") }
+            @{ Name = 'over 1000 fields';   Header = (($cleanBase + @(1..1050 | ForEach-Object { "X-F$_`: val" })) -join "`r`n") }
+            @{ Name = 'over 100 Received';  Header = (($cleanBase + @(1..120 | ForEach-Object { "Received: from h$_.example by m.example" })) -join "`r`n") }
+        )
+        foreach ($c in $cases) {
+            Mock Get-QuarantineMessageHeader {
+                [pscustomobject]@{ Identity = $script:GoodId; Header = $c.Header; Organization = 'corp.example' }
+            }
+            $hr = Get-RrMessageHeader -Identity $script:GoodId
+            $hr.Ok | Should -BeTrue -Because $c.Name
+            $hr.Truncated | Should -BeTrue -Because $c.Name
+            $analysis = Get-QraHeaderAnalysis -Header $hr.Header -OrgDomains @('corp.example') -Truncated:$hr.Truncated
+            $analysis.truncated | Should -BeTrue -Because $c.Name
+            $analysis.flags | Should -Contain 'HEADER_CUT' -Because $c.Name
+            $analysis.verdict | Should -Be 'look_closer' -Because $c.Name
+            (Get-QraInboxHeaderChip $analysis.verdict).Label | Should -Be 'Look closer' -Because $c.Name
+        }
     }
 }

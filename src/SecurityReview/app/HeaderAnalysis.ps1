@@ -376,7 +376,7 @@ function Get-QraHaDeliveryPath([string[]]$Received) {
 # ---------------------------------------------------------------- the whole header
 function Get-QraHeaderAnalysis {
     # -OrgDomains takes the validated list of Get-QraConfiguredDomain: empty means ownership is unknown.
-    param([string]$Header, [string[]]$OrgDomains = @())
+    param([string]$Header, [string[]]$OrgDomains = @(), [switch]$Truncated)
     $split = Split-QraHaHeader ([string]$Header)
     $fields = $split.Fields
     $all = { param($name) if ($fields.ContainsKey($name)) { $fields[$name].ToArray() } }
@@ -413,7 +413,7 @@ function Get-QraHeaderAnalysis {
     }
 
     $received = @(& $all 'received')
-    $cut = [bool]($split.Cut -or $received.Count -gt $script:HaMaxHops)
+    $cut = [bool]($Truncated -or $split.Cut -or $received.Count -gt $script:HaMaxHops)
     $originalResults = @(& $all 'authentication-results-original')
     $skipListed = [bool](@(& $all 'x-ms-exchange-externaloriginalinternetsender').Count)
     $gateway = Get-QraHaGateway -Results $results -OriginalResults $originalResults -SkipListed $skipListed -Compauth $auth.compauth -Reason $auth.reason

@@ -81,6 +81,31 @@ Describe 'Header analysis: shared vectors' {
     ) {
         Get-QraHaCompauthReason $code | Should -BeExactly $expected
     }
+    It 'turns a clean header marked -Truncated into look_closer with HEADER_CUT' {
+        $clean = @(
+            'From: sender@corp.example'
+            'Subject: Quarterly update'
+            'Authentication-Results: mx.example; spf=pass; dkim=pass; dmarc=pass; compauth=pass reason=100'
+        ) -join "`r`n"
+        $normal = Get-QraHeaderAnalysis -Header $clean -OrgDomains @('corp.example')
+        $normal.verdict | Should -Be 'no_flags'
+        $normal.truncated | Should -BeFalse
+
+        $cut = Get-QraHeaderAnalysis -Header $clean -OrgDomains @('corp.example') -Truncated
+        $cut.verdict | Should -Be 'look_closer'
+        $cut.truncated | Should -BeTrue
+        $cut.flags | Should -Contain 'HEADER_CUT'
+
+        $bad = @(
+            'From: billing@invoice-pay.example'
+            'Subject: Urgent invoice'
+            'Authentication-Results: mx.example; spf=fail; dmarc=fail; compauth=fail reason=000'
+        ) -join "`r`n"
+        $badCut = Get-QraHeaderAnalysis -Header $bad -OrgDomains @('corp.example') -Truncated
+        $badCut.verdict | Should -Be 'problems'
+        $badCut.truncated | Should -BeTrue
+        $badCut.flags | Should -Contain 'HEADER_CUT'
+    }
 }
 
 Describe 'Header analysis: boundary' {

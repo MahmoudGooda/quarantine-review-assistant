@@ -102,11 +102,20 @@ Describe 'Security-team documentation' {
             $text = ([System.IO.File]::ReadAllText($path) -replace '\s+', ' ')
             $text | Should -Match 'No release rights are needed\.' -Because "$path must keep the no-release-rights statement"
             $text | Should -Match 'portal rights and PowerShell cmdlets differ' -Because "$path must explain that portal rights differ from PowerShell cmdlets"
-            $text | Should -Match 'Security Reader' -Because "$path must report the Security Reader test result"
-            $text | Should -Match 'Export-QuarantineMessage' -Because "$path must note that Export-QuarantineMessage was unavailable for Security Reader in the test"
+            $text | Should -Match 'Security Reader' -Because "$path must recommend Security Reader as least privilege"
+            $text | Should -Match 'least[- ]privilege' -Because "$path must state the least-privilege recommendation"
+            $text | Should -Match 'Export-QuarantineMessage' -Because "$path must note Export-QuarantineMessage availability"
+            $text | Should -Match 'Security Administrator' -Because "$path must name Security Administrator as an export role group"
+            $text | Should -Match 'Hygiene Management' -Because "$path must name Hygiene Management as an export role group"
+            $text | Should -Match 'Organization Management' -Because "$path must name Organization Management as an export role group"
+            $text | Should -Match 'change settings' -Because "$path must warn that export role groups can also change settings"
+            $text | Should -Match 'Security Operator' -Because "$path must document Security Operator"
+            $text | Should -Match 'no quarantine cmdlet' -Because "$path must state Security Operator carries no quarantine cmdlet"
+            $text | Should -Match '2026-12-24' -Because "$path must record the tenant test date"
+            $text | Should -Match 'verify.*your.*tenant' -Because "$path must tell readers to verify in their own tenant"
             $text | Should -Match 'Add files' -Because "$path must explain the Defender download and Add files fallback"
             $text | Should -Not -Match 'downloading quarantined messages for all users needs.*Global Reader.*Security Reader.*Security Operator' -Because "$path must not claim those roles can all export via PowerShell"
-            $text | Should -Not -Match 'View-Only Organization Management|Organization Management|Data Loss Prevention' -Because "$path must not name an unverified export role group"
+            $text | Should -Not -Match 'View-Only Organization Management|Data Loss Prevention' -Because "$path must not name an unverified export role group"
         }
     }
 }

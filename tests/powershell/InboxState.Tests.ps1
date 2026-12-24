@@ -232,10 +232,24 @@ Describe 'InboxState: merging rows and single-row view states' {
         $noList.LocalFilesEnabled | Should -BeTrue
 
         $noListSel = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoListCaps -Rows $localRow -SelectedKeys @($localRow[0].Key)
-        $noListSel.PrimaryAction | Should -Be 'Open Defender quarantine'
+        $noListSel.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        $noListSel.SecondaryActions | Should -Contain 'Open Defender quarantine'
         $noListSel.SecondaryActions | Should -Contain 'Add files'
-        $noListSel.SecondaryActions | Should -Contain 'Analyze in Sandbox'
+        $noListSel.DetailLines | Should -Contain 'Your role cannot list messages here.'
+        $noListSel.DetailLines | Should -Contain 'Local files are checked only in the Sandbox.'
         $noListSel.WordCount | Should -BeLessOrEqual 70
+
+        $noListBlock = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions @{ $script:HashB = [pscustomobject]@{ final_decision = 'Delete and block' } })
+        $noListBlockSel = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoListCaps -Rows $noListBlock -SelectedKeys @($noListBlock[0].Key)
+        $noListBlockSel.PrimaryAction | Should -Be 'Copy block list'
+        $noListBlockSel.SecondaryActions | Should -Contain 'Open Defender quarantine'
+        $noListBlockSel.WordCount | Should -BeLessOrEqual 70
+
+        $noListOther = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions @{ $script:HashB = [pscustomobject]@{ final_decision = 'Keep quarantined (pending verification)' } })
+        $noListOtherSel = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoListCaps -Rows $noListOther -SelectedKeys @($noListOther[0].Key)
+        $noListOtherSel.PrimaryAction | Should -Be 'Open Defender quarantine'
+        $noListOtherSel.SecondaryActions | Should -Not -Contain 'Open Defender quarantine'
+        $noListOtherSel.WordCount | Should -BeLessOrEqual 70
 
         $noExp = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoExportCaps -Rows $reqRows -SelectedKeys @($reqRows[0].Key)
         $noExp.DetailLines | Should -Contain 'Your role cannot download here. Download it in Defender, then choose Add files.'
@@ -255,5 +269,167 @@ Describe 'InboxState: merging rows and single-row view states' {
         $expOff = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $noExportRows -SelectedKeys @($noExportRows[0].Key) -ExportOn $false
         $expOff.Rows[0].Status | Should -Be 'Open'
         $expOff.DetailLines | Should -Contain 'Decisions made in the Sandbox will not appear here.'
+    }
+
+    It 'treats every local-file status identically across SignedOut, NoList, NoExport, and Full sign-in states' {
+        $signInStates = @(
+            @{ Name = 'SignedOut'; SignedIn = $false; ModuleInstalled = $false; Caps = $null }
+            @{ Name = 'NoList';    SignedIn = $true;  ModuleInstalled = $true;  Caps = $script:NoListCaps }
+            @{ Name = 'NoExport';  SignedIn = $true;  ModuleInstalled = $true;  Caps = $script:NoExportCaps }
+            @{ Name = 'Full';      SignedIn = $true;  ModuleInstalled = $true;  Caps = $script:AllCaps }
+        )
+        $cases = @(
+            @{ Name = 'New';            Queue = @{};                                Decisions = @{};                                                                              ExportOn = $true;  Expected = 'Analyze in Sandbox' }
+            @{ Name = 'Starting';       Queue = @{ 'reported-invoice.eml' = 'Starting' }; Decisions = @{};                                                                        ExportOn = $true;  Expected = '' }
+            @{ Name = 'Analyzing';      Queue = @{ 'reported-invoice.eml' = 'Analyzing' }; Decisions = @{};                                                                       ExportOn = $true;  Expected = '' }
+            @{ Name = 'Waiting';        Queue = @{ 'reported-invoice.eml' = 'Waiting' }; Decisions = @{};                                                                         ExportOn = $true;  Expected = '' }
+            @{ Name = 'Ready';          Queue = @{ 'reported-invoice.eml' = 'Ready' }; Decisions = @{};                                                                           ExportOn = $true;  Expected = '' }
+            @{ Name = 'Open-ExportOff'; Queue = @{ 'reported-invoice.eml' = 'Open' }; Decisions = @{};                                                                            ExportOn = $false; Expected = '' }
+            @{ Name = 'Not reviewed';   Queue = @{ 'reported-invoice.eml' = 'Closed' }; Decisions = @{};                                                                          ExportOn = $true;  Expected = 'Reopen Sandbox' }
+            @{ Name = 'Decided-Block';  Queue = @{}; Decisions = @{ $script:HashB = [pscustomobject]@{ final_decision = 'Delete and block' } };                                   ExportOn = $true;  Expected = 'Copy block list' }
+            @{ Name = 'Decided-Keep';   Queue = @{}; Decisions = @{ $script:HashB = [pscustomobject]@{ final_decision = 'Keep quarantined (pending verification)' } };            ExportOn = $true;  Expected = 'Open Defender quarantine' }
+            @{ Name = 'Decided-Rel';    Queue = @{}; Decisions = @{ $script:HashB = [pscustomobject]@{ final_decision = 'Release' } };                                            ExportOn = $true;  Expected = 'Open Defender quarantine' }
+        )
+        foreach ($c in $cases) {
+            $rows = @(Merge-QraInboxRow -LocalFiles @($script:Local1) -Decisions $c.Decisions -QueueState $c.Queue -ExportOn $c.ExportOn)
+            foreach ($st in $signInStates) {
+                $v = Get-QraInboxViewState -SignedIn $st.SignedIn -ModuleInstalled $st.ModuleInstalled -Capabilities $st.Caps -Rows $rows -SelectedKeys @($rows[0].Key) -ExportOn $c.ExportOn
+                $label = "$($c.Name) / $($st.Name)"
+                $v.PrimaryAction | Should -Be $c.Expected -Because $label
+                $v.WordCount | Should -BeLessOrEqual 70 -Because "$label exceeded 70 words ($($v.WordCount))"
+                foreach ($line in @($v.DetailLines | Where-Object { $_ })) {
+                    (Measure-UiWord $line) | Should -BeLessOrEqual 20 -Because "$label line '$line' exceeded 20 words"
+                }
+            }
+        }
+    }
+
+    It 'filters multi-select rows so decided, waiting, analyzing, or starting messages are never queued twice' {
+        $mkReq = {
+            param([string]$Id, [string]$SenderAddr)
+            [pscustomobject]@{
+                ExportIdentity = $Id; Received = $script:Req1.Received; Expires = $script:Req1.Expires
+                Sender = $SenderAddr; Subject = "Subj $SenderAddr"; QuarantineTypes = 'Phish'
+                Recipients = @('a@corp.example'); CopySummary = '1 pending'
+            }
+        }
+        $id3 = '33333333-2222-4333-8444-555555555555\cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        $id4 = '44444444-2222-4333-8444-555555555555\dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        $rNew = & $mkReq $script:SampleId 'new@x.example'
+        $rChecked = & $mkReq $script:SampleId2 'chk@x.example'
+        $rWait = & $mkReq $id3 'wait@x.example'
+        $rDec = & $mkReq $id4 'dec@x.example'
+
+        $state = @(
+            [pscustomobject]@{ identity_hash = (Get-QraIdentityHash $script:SampleId2); file_name = ''; sha256 = ''; header_verdict = 'look_closer' }
+            [pscustomobject]@{ identity_hash = (Get-QraIdentityHash $id4); file_name = 'd.zip'; sha256 = $script:HashA; header_verdict = 'problems' }
+        )
+        $localD = [pscustomobject]@{ Name = 'd.zip'; LastWriteTime = $script:Req1.Received; Sha256 = $script:HashA }
+        $decs = @{ $script:HashA = [pscustomobject]@{ final_decision = 'Delete and block' } }
+
+        # Helper unit test: duplicate keys deduplicated
+        $dupRows = @(Merge-QraInboxRow -Requests @($rNew, $rChecked))
+        $dupSplit = Get-QraQueueableSelection -SelectedRows @($dupRows[0], $dupRows[0], $dupRows[1]) -CanExport $true
+        @($dupSplit.Queueable | ForEach-Object { $_.Key }) | Should -Be @($script:SampleId, $script:SampleId2)
+
+        # All queueable (New + Headers checked + Not reviewed)
+        $allQ = @(Merge-QraInboxRow -Requests @($rNew, $rChecked, $rWait) -InboxState @($state[0]) -QueueState @{ ($id3) = 'Closed' })
+        $vAllStop = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $allQ -SelectedKeys @($script:SampleId, $script:SampleId2, $id3)
+        $vAllStop.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        @($vAllStop.QueueableKeys) | Should -Be @($script:SampleId, $script:SampleId2, $id3)
+        $vAllStop.DetailLines | Should -Contain 'Selected messages open in one Sandbox.'
+
+        $vAllRun = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $allQ -SelectedKeys @($script:SampleId, $script:SampleId2, $id3) -SandboxRunning $true
+        $vAllRun.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        @($vAllRun.QueueableKeys) | Should -Be @($script:SampleId, $script:SampleId2, $id3)
+        $vAllRun.DetailLines | Should -Contain 'Adds them to the open Sandbox queue.'
+
+        # Mixed: 1 New + 1 Decided
+        $mixDec = @(Merge-QraInboxRow -Requests @($rNew, $rDec) -LocalFiles @($localD) -InboxState $state -Decisions $decs)
+        $vMixDec = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $mixDec -SelectedKeys @($script:SampleId, $id4)
+        $vMixDec.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        @($vMixDec.QueueableKeys) | Should -Be @($script:SampleId)
+        ($vMixDec.DetailLines -join ' ') | Should -Match '1 message'
+        ($vMixDec.DetailLines -join ' ') | Should -Match '1 already decided'
+
+        # Mixed: 1 New + 1 Waiting + 1 Analyzing
+        $mixRun = @(Merge-QraInboxRow -Requests @($rNew, $rChecked, $rWait) -QueueState @{ ($script:SampleId2) = 'Analyzing'; ($id3) = 'Waiting' })
+        $vMixRun = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $mixRun -SelectedKeys @($script:SampleId, $script:SampleId2, $id3)
+        $vMixRun.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        @($vMixRun.QueueableKeys) | Should -Be @($script:SampleId)
+        ($vMixRun.DetailLines -join ' ') | Should -Match '2 already in Sandbox'
+
+        # Mixed: 1 New + 1 Starting + 1 Decided
+        $mixStartDec = @(Merge-QraInboxRow -Requests @($rNew, $rWait, $rDec) -LocalFiles @($localD) -InboxState $state -Decisions $decs -QueueState @{ ($id3) = 'Starting' })
+        $vMixStartDec = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $mixStartDec -SelectedKeys @($script:SampleId, $id3, $id4)
+        $vMixStartDec.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        @($vMixStartDec.QueueableKeys) | Should -Be @($script:SampleId)
+
+        # All already in Sandbox (Analyzing + Waiting)
+        $allRunRows = @(Merge-QraInboxRow -Requests @($rChecked, $rWait) -QueueState @{ ($script:SampleId2) = 'Analyzing'; ($id3) = 'Waiting' })
+        $vNoneRun = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $allRunRows -SelectedKeys @($script:SampleId2, $id3)
+        $vNoneRun.PrimaryAction | Should -Be ''
+        @($vNoneRun.QueueableKeys).Count | Should -Be 0
+
+        # All already Decided
+        $localD2 = [pscustomobject]@{ Name = 'd2.zip'; LastWriteTime = $script:Req1.Received; Sha256 = $script:HashB }
+        $decs2 = @{ $script:HashA = [pscustomobject]@{ final_decision = 'Delete and block' }; $script:HashB = [pscustomobject]@{ final_decision = 'Release' } }
+        $allDecRows = @(Merge-QraInboxRow -LocalFiles @($localD, $localD2) -Decisions $decs2)
+        $vNoneDec = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $allDecRows -SelectedKeys @($allDecRows[0].Key, $allDecRows[1].Key)
+        $vNoneDec.PrimaryAction | Should -Be ''
+        @($vNoneDec.QueueableKeys).Count | Should -Be 0
+
+        # Mix of Analyzing + Decided (0 queueable)
+        $mixNone = @(Merge-QraInboxRow -Requests @($rWait, $rDec) -LocalFiles @($localD) -InboxState $state -Decisions $decs -QueueState @{ ($id3) = 'Analyzing' })
+        $vMixNone = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $mixNone -SelectedKeys @($id3, $id4)
+        $vMixNone.PrimaryAction | Should -Be ''
+        @($vMixNone.QueueableKeys).Count | Should -Be 0
+
+        # Duplicate keys in SelectedKeys
+        $vDup = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $dupRows -SelectedKeys @($script:SampleId, $script:SampleId, $script:SampleId2)
+        @($vDup.QueueableKeys) | Should -Be @($script:SampleId, $script:SampleId2)
+
+        # Signed out with 2 local files (1 New, 1 Decided)
+        $soLocals = @(Merge-QraInboxRow -LocalFiles @($localD, $script:Local1) -Decisions $decs)
+        $vSoLoc = Get-QraInboxViewState -SignedIn $false -ModuleInstalled $false -Rows $soLocals -SelectedKeys @($soLocals[0].Key, $soLocals[1].Key)
+        $vSoLoc.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        @($vSoLoc.QueueableKeys) | Should -Be @($script:Local1 | ForEach-Object { "local:$($_.Name)" })
+
+        # NoExport: 1 remote New + 1 local New -> only local queued
+        $neMix = @(Merge-QraInboxRow -Requests @($rNew) -LocalFiles @($script:Local1))
+        $vNeMix = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoExportCaps -Rows $neMix -SelectedKeys @($neMix[0].Key, $neMix[1].Key)
+        $vNeMix.PrimaryAction | Should -Be 'Analyze in Sandbox'
+        @($vNeMix.QueueableKeys) | Should -Be @('local:reported-invoice.eml')
+        ($vNeMix.DetailLines -join ' ') | Should -Match '1 cannot download here'
+
+        # NoExport: 2 remote New -> Open Defender quarantine, 0 queueable
+        $neRemote = @(Merge-QraInboxRow -Requests @($rNew, $rChecked))
+        $vNeRem = Get-QraInboxViewState -SignedIn $true -Capabilities $script:NoExportCaps -Rows $neRemote -SelectedKeys @($neRemote[0].Key, $neRemote[1].Key)
+        $vNeRem.PrimaryAction | Should -Be 'Open Defender quarantine'
+        @($vNeRem.QueueableKeys).Count | Should -Be 0
+
+        foreach ($v in @($vAllStop, $vAllRun, $vMixDec, $vMixRun, $vMixStartDec, $vNoneRun, $vNoneDec, $vMixNone, $vDup, $vSoLoc, $vNeMix, $vNeRem)) {
+            $v.WordCount | Should -BeLessOrEqual 70 -Because "multi-select '$($v.Heading)' exceeded 70 words ($($v.WordCount))"
+            foreach ($line in @($v.DetailLines | Where-Object { $_ })) {
+                (Measure-UiWord $line) | Should -BeLessOrEqual 20 -Because "line '$line' exceeded 20 words"
+            }
+        }
+    }
+
+    It 'shows SessionExpired phase with Sign in primary and asks to sign in again' {
+        $v = Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Phase 'SessionExpired'
+        $v.PrimaryAction | Should -Be 'Sign in'
+        $v.DetailLines | Should -Contain 'Your sign-in session expired. Sign in again.'
+        $v.WordCount | Should -BeLessOrEqual 70
+        (Measure-UiWord 'Your sign-in session expired. Sign in again.') | Should -BeLessOrEqual 20
+    }
+
+    It 'uses the real number of days in the empty release-requests message' {
+        (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @()).DetailLines | Should -Contain 'No release requests in the last 16 days.'
+        (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 7).DetailLines | Should -Contain 'No release requests in the last 7 days.'
+        (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 1).DetailLines | Should -Contain 'No release requests in the last 1 day.'
+        (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 30).DetailLines | Should -Contain 'No release requests in the last 30 days.'
+        (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 0).DetailLines | Should -Contain 'No release requests in the last 16 days.'
+        (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows @() -Days 45).DetailLines | Should -Contain 'No release requests in the last 30 days.'
     }
 }

@@ -422,8 +422,9 @@ def delivery_path(received: list) -> list:
 
 
 # ---------------------------------------------------------------- the whole header
-def analyze_header(text: str, org_domains) -> dict:
+def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
     fields, cut, unreadable = split_header(text or '')
+    cut = cut or bool(truncated)
     values = {}
     for name, value in fields:
         values.setdefault(name.lower(), []).append(value)

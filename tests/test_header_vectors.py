@@ -75,3 +75,30 @@ def test_vector(path):
 ])
 def test_compauth_reason_text(code, expected):
     assert load_module().compauth_reason_text(code) == expected
+
+
+def test_truncated_flag_forces_look_closer():
+    mod = load_module()
+    clean = '\r\n'.join([
+        'From: sender@corp.example',
+        'Subject: Quarterly update',
+        'Authentication-Results: mx.example; spf=pass; dkim=pass; dmarc=pass; compauth=pass reason=100',
+    ])
+    normal = mod.analyze_header(clean, ['corp.example'])
+    assert normal['verdict'] == 'no_flags'
+    assert normal['truncated'] is False
+
+    cut = mod.analyze_header(clean, ['corp.example'], truncated=True)
+    assert cut['verdict'] == 'look_closer'
+    assert cut['truncated'] is True
+    assert 'HEADER_CUT' in cut['flags']
+
+    bad = '\r\n'.join([
+        'From: billing@invoice-pay.example',
+        'Subject: Urgent invoice',
+        'Authentication-Results: mx.example; spf=fail; dmarc=fail; compauth=fail reason=000',
+    ])
+    bad_cut = mod.analyze_header(bad, ['corp.example'], truncated=True)
+    assert bad_cut['verdict'] == 'problems'
+    assert bad_cut['truncated'] is True
+    assert 'HEADER_CUT' in bad_cut['flags']

@@ -766,8 +766,19 @@ function Get-RrCapabilitySet([scriptblock]$Probe = $null) {
     }
 }
 
+function Test-RrSessionError($ErrorRecord) {
+    if ($null -eq $ErrorRecord) { return $false }
+    $msg = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
+        Get-RrErrorText $ErrorRecord
+    } else {
+        [string]$ErrorRecord
+    }
+    [bool]($msg -match '(?i)(session\s+(has\s+)?(expired|closed|ended|broken|lost|is\s+closed|is\s+not\s+active)|token\s+(has\s+)?(expired|invalid|revoked)|expired\s+.*token|401\b|invalid_grant|interaction_required|login_required|AADSTS[0-9]+|not\s+connected\s+to\s+exchange|connect-exchangeonline|connection\s+(has\s+been\s+|is\s+|was\s+)?(closed|lost|expired|dropped|broken|terminated)|no\s+active\s+.*connection|create\s+a\s+new\s+.*session|sign[- ]?in\s+again|re-?authenticat|authentication\s+(expired|required|failed))')
+}
+
 function Test-RrAccessError($ErrorRecord) {
     if ($null -eq $ErrorRecord) { return $false }
+    if (Test-RrSessionError $ErrorRecord) { return $false }
     $msg = ''
     if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
         if ($ErrorRecord.Exception -is [System.Management.Automation.CommandNotFoundException]) { return $true }
@@ -782,7 +793,8 @@ function Resolve-RrCapabilityOnError {
     param(
         [Parameter(Mandatory)]$Capabilities,
         [Parameter(Mandatory)][ValidateSet('List', 'Header', 'Export', 'AcceptedDomains')][string]$Action,
-        $ErrorRecord
+        $ErrorRecord,
+        [bool]$SessionConnected = $true
     )
     $next = [pscustomobject]@{
         List            = [bool]$Capabilities.List
@@ -790,8 +802,11 @@ function Resolve-RrCapabilityOnError {
         Export          = [bool]$Capabilities.Export
         AcceptedDomains = [bool]$Capabilities.AcceptedDomains
     }
+    if (-not $SessionConnected -or (Test-RrSessionError $ErrorRecord)) {
+        return [pscustomobject]@{ Capabilities = $next; Disabled = $false; SessionExpired = $true; Message = 'Your sign-in session expired. Sign in again.' }
+    }
     if (-not (Test-RrAccessError $ErrorRecord)) {
-        return [pscustomobject]@{ Capabilities = $next; Disabled = $false; Message = '' }
+        return [pscustomobject]@{ Capabilities = $next; Disabled = $false; SessionExpired = $false; Message = '' }
     }
     $next.$Action = $false
     $text = switch ($Action) {
@@ -800,31 +815,34 @@ function Resolve-RrCapabilityOnError {
         'Export'          { 'Your role cannot download here. Download it in Defender, then choose Add files.' }
         'AcceptedDomains' { 'Your role cannot load organization domains.' }
     }
-    [pscustomobject]@{ Capabilities = $next; Disabled = $true; Message = $text }
+    [pscustomobject]@{ Capabilities = $next; Disabled = $true; SessionExpired = $false; Message = $text }
 }
 
 function Get-RrMessageHeader {
     param([Parameter(Mandatory)][string]$Identity)
     # Guard identity strictly before calling Exchange, require one matching result, and cap in memory only.
     if (-not (Test-RrIdentity $Identity)) {
-        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Invalid quarantine message identity.' }
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Invalid quarantine message identity.' }
     }
     $raw = $null
     try {
         $raw = @(Get-QuarantineMessageHeader -Identity $Identity -ErrorAction Stop)
     } catch {
-        if (Test-RrAccessError $_) {
-            return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $true; Message = 'Your role cannot read message headers.' }
+        if (Test-RrSessionError $_) {
+            return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $true; Message = 'Your sign-in session expired. Sign in again.' }
         }
-        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Warning: Could not get this header.' }
+        if (Test-RrAccessError $_) {
+            return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $true; SessionExpired = $false; Message = 'Your role cannot read message headers.' }
+        }
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.' }
     }
     if ($raw.Count -ne 1 -or $null -eq $raw[0]) {
-        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Warning: Could not get this header.' }
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.' }
     }
     $one = $raw[0]
     $gotId = [string]$one.Identity
     if (-not [string]::Equals($gotId, $Identity, [StringComparison]::OrdinalIgnoreCase)) {
-        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; Message = 'Warning: Could not get this header.' }
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.' }
     }
     $headerText = [string]$one.Header
     $truncated = $false
@@ -862,13 +880,14 @@ function Get-RrMessageHeader {
         $truncated = $true
     }
     [pscustomobject]@{
-        Ok           = $true
-        Identity     = $gotId
-        Organization = [string]$one.Organization
-        Header       = $finalHeader
-        Truncated    = $truncated
-        AccessDenied = $false
-        Message      = ''
+        Ok             = $true
+        Identity       = $gotId
+        Organization   = [string]$one.Organization
+        Header         = $finalHeader
+        Truncated      = $truncated
+        AccessDenied   = $false
+        SessionExpired = $false
+        Message        = ''
     }
 }
 
@@ -880,7 +899,7 @@ function Get-RrConnectScript {
 }
 
 function Get-RrSessionFunctionNames {
-    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
+    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrSessionError', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
         'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
         'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport')
