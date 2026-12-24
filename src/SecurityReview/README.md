@@ -205,6 +205,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\Enable-Sandbox.ps1` | Elevated helper, only used for the Install button |
 | `app\QraUi.ps1` | Shared UI kit for both windows (scaling, colours, fonts, painted controls) |
 | `app\PowerShellEngine.ps1` | Shared PowerShell 7.6+ / 5.1 engine selection and relaunch guard |
+| `app\InboxState.ps1` | Pure inbox state model, `State\inbox.json` persistence, and word-budget logic (not used by a window yet) |
 | `app\QuarantineReview.ps1` | Review GUI (Sandbox) |
 | `app\inspect_eml.py` | Offline analyzer (standard library only) |
 | `app\attachment_explain.py` | Static attachment evidence and explanation formatting (standard library only) |
