@@ -606,7 +606,7 @@ $script:EffectiveOutcome = $null
 function New-WrapLabel([string]$text, [float]$size = 9.5, [string]$style = 'Regular', $color = $null) {
     $l = New-Object System.Windows.Forms.Label
     $l.UseMnemonic = $false; $l.Text = $text; $l.AutoSize = $true; $l.Font = New-Font $size $style
-    $l.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 400), $decPanel.ClientSize.Width - (S 60)), 0)
+    $l.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 180), $decPanel.ClientSize.Width - (S 40)), 0)
     $l.Margin = (SPad 0 2 0 2)
     $l.Tag = 'wrap'
     if ($color) { $l.ForeColor = $color }
@@ -620,7 +620,7 @@ function New-Section([string]$title) {
 function Set-WrapIn($ctl, [int]$w) {
     foreach ($inner in $ctl.Controls) {
         if ($inner -is [System.Windows.Forms.Label] -and $inner.Tag -eq 'wrap') {
-            $inner.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 200), $w - $inner.Left - (S 24)), 0)
+            $inner.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 120), $w - $inner.Left - (S 24)), 0)
         } elseif ($inner.Controls.Count) { Set-WrapIn $inner $w }
     }
 }
@@ -643,7 +643,7 @@ function Sync-DecScrollExtent {
 function Set-DecWidths {
     if ($script:InDecWidths) { return }
     $script:InDecWidths = $true
-    $w = [Math]::Max((S 400), $decPanel.ClientSize.Width - (S 40))
+    $w = [Math]::Max((S 180), $decPanel.ClientSize.Width - (S 28))
     $decPanel.SuspendLayout()
     try {
         foreach ($ctl in $decPanel.Controls) {

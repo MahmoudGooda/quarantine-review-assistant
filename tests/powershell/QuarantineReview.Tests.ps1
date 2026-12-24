@@ -1026,26 +1026,30 @@ Describe 'Review window: Decision tab scroll reachability (child process)' {
 $warnBar.Visible = $false
 $form.ShowInTaskbar = $false; $form.Opacity = 0; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-32000, -32000)
 $form.MinimumSize = New-Object System.Drawing.Size(600, 400)
-$form.Size = New-Object System.Drawing.Size(1366, 768)
 $form.Show(); [System.Windows.Forms.Application]::DoEvents()
 $rows = @()
-foreach ($sp in @('benign_plain.json', 'exe_in_zip.json')) {
-    $r = Get-Content -LiteralPath (Join-Path $env:QRA_DEC_SAMPLES $sp) -Raw | ConvertFrom-Json
-    $script:Result = $r
-    Show-Decision $r
-    Set-ResultsMode 'Result'
-    $tabs.SelectedTab = $tDecision
+foreach ($sz in @(@(1366, 768), @(1024, 768))) {
+    $form.Size = New-Object System.Drawing.Size($sz[0], $sz[1])
     [System.Windows.Forms.Application]::DoEvents()
-    $initY = $decPanel.VerticalScroll.Value
-    $decPanel.AutoScrollPosition = New-Object System.Drawing.Point(0, 99999)
-    [System.Windows.Forms.Application]::DoEvents()
-    $disc = @($decPanel.Controls | Where-Object { $_.Text -like 'Confidence reflects*' })[0]
-    $rows += [pscustomobject]@{
-        Sample      = $sp
-        InitScrollY = $initY
-        DiscBottom  = if ($disc) { $disc.Bottom } else { -1 }
-        ClientH     = $decPanel.ClientSize.Height
-        HScroll     = [bool]$decPanel.HorizontalScroll.Visible
+    foreach ($sp in @('benign_plain.json', 'exe_in_zip.json')) {
+        $r = Get-Content -LiteralPath (Join-Path $env:QRA_DEC_SAMPLES $sp) -Raw | ConvertFrom-Json
+        $script:Result = $r
+        Show-Decision $r
+        Set-ResultsMode 'Result'
+        $tabs.SelectedTab = $tDecision
+        [System.Windows.Forms.Application]::DoEvents()
+        $initY = $decPanel.VerticalScroll.Value
+        $decPanel.AutoScrollPosition = New-Object System.Drawing.Point(0, 99999)
+        [System.Windows.Forms.Application]::DoEvents()
+        $disc = @($decPanel.Controls | Where-Object { $_.Text -like 'Confidence reflects*' })[0]
+        $rows += [pscustomobject]@{
+            Win         = "$($sz[0])x$($sz[1])"
+            Sample      = $sp
+            InitScrollY = $initY
+            DiscBottom  = if ($disc) { $disc.Bottom } else { -1 }
+            ClientH     = $decPanel.ClientSize.Height
+            HScroll     = [bool]$decPanel.HorizontalScroll.Visible
+        }
     }
 }
 ($rows | ConvertTo-Json -Compress)
@@ -1080,6 +1084,7 @@ $form.Dispose(); exit 0
                         foreach ($row in $parsed) {
                             $script:DecScrollRows += [pscustomobject]@{
                                 Dpi         = $dpi
+                                Win         = [string]$row.Win
                                 Sample      = [string]$row.Sample
                                 InitScrollY = [int]$row.InitScrollY
                                 DiscBottom  = [int]$row.DiscBottom
@@ -1098,9 +1103,9 @@ $form.Dispose(); exit 0
 
     It 'starts scrolled to the top and scrolls all the way past the disclaimer without horizontal overflow at 96 and 120 DPI' {
         if (-not $script:DecHavePython) { Set-ItResult -Skipped -Because 'python is not on PATH'; return }
-        $script:DecScrollRows.Count | Should -Be 4 -Because $script:DecScrollOut
+        $script:DecScrollRows.Count | Should -Be 8 -Because $script:DecScrollOut
         foreach ($row in $script:DecScrollRows) {
-            $ctx = "$($row.Sample) @ $($row.Dpi) DPI"
+            $ctx = "$($row.Sample) @ $($row.Win) $($row.Dpi) DPI"
             $row.InitScrollY | Should -Be 0 -Because "$ctx should start at the top"
             $row.DiscBottom | Should -BeGreaterThan 0 -Because "$ctx disclaimer label must exist"
             $row.DiscBottom | Should -BeLessOrEqual $row.ClientH -Because "$ctx disclaimer bottom ($($row.DiscBottom)) must fit inside ClientSize.Height ($($row.ClientH))"
