@@ -19,7 +19,7 @@ BeforeAll {
     function global:Initialize-RrStubs {
         function global:Get-QuarantineMessage { [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId) }
         function global:Export-QuarantineMessage { [CmdletBinding()] param($Identity, [switch]$CompressOutput, [securestring]$Password, $ReasonForExport) }
-        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) }
+        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) $null = $CommandName }
         function global:Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
     }
     Initialize-RrStubs
@@ -910,7 +910,7 @@ Describe 'ReleaseRequests: session' {
     }
     It 'Close-RrSession stops a step that is still running (window closed during sign-in)' {
         function global:Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) $State.Disconnected = $true }
-        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) Start-Sleep -Seconds 30 }
+        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) $null = $CommandName; Start-Sleep -Seconds 30 }
         $s = New-RrSession -Functions @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline')
         $null = Invoke-RrStep $s (Get-RrConnectScript) @{}
         Start-Sleep -Milliseconds 300
@@ -921,7 +921,7 @@ Describe 'ReleaseRequests: session' {
         $s.State.Disconnected | Should -BeTrue
     }
     It 'a failing connect gives an error and no listing is requested' {
-        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) throw 'sign-in cancelled: simulated' }
+        function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string[]]$CommandName) $null = $CommandName; throw 'sign-in cancelled: simulated' }
         function global:Get-QuarantineMessage { [CmdletBinding()] param($ReleaseStatus, $PageSize, $StartReceivedDate, $EndReceivedDate, $RecipientAddress, $MessageId) $State.Listed = $true }
         $s = New-RrSession -Functions (@('Connect-ExchangeOnline', 'Get-QuarantineMessage') + (Get-RrSessionFunctionNames))
         try {
@@ -2067,6 +2067,7 @@ Describe 'ReleaseRequests: sign-in CommandName' {
         function global:Connect-ExchangeOnline {
             [CmdletBinding()]
             param([switch]$ShowBanner, [string[]]$CommandName)
+            $null = $ShowBanner
             $script:CapturedCmds = @($CommandName)
         }
         try {
@@ -2081,7 +2082,7 @@ Describe 'ReleaseRequests: sign-in CommandName' {
 
 Describe 'ReleaseRequests: capability check and runtime access errors' {
     It 'detects available commands without inspecting role names' {
-        $all = Get-RrCapabilitySet -Probe { param($name) $true }
+        $all = Get-RrCapabilitySet -Probe { param($name) $null = $name; $true }
         $all.List | Should -BeTrue
         $all.Header | Should -BeTrue
         $all.Export | Should -BeTrue
@@ -2108,7 +2109,7 @@ Describe 'ReleaseRequests: capability check and runtime access errors' {
     }
     It 'turns off only the failing action with the approved one-line message' {
         $caps = [pscustomobject]@{ List = $true; Header = $true; Export = $true; AcceptedDomains = $true }
-        $r1 = Update-RrCapabilityOnError -Capabilities $caps -Action 'Export' -ErrorRecord "The term 'Export-QuarantineMessage' is not recognized."
+        $r1 = Resolve-RrCapabilityOnError -Capabilities $caps -Action 'Export' -ErrorRecord "The term 'Export-QuarantineMessage' is not recognized."
         $r1.Disabled | Should -BeTrue
         $r1.Capabilities.Export | Should -BeFalse
         $r1.Capabilities.List | Should -BeTrue
@@ -2116,22 +2117,22 @@ Describe 'ReleaseRequests: capability check and runtime access errors' {
         $r1.Capabilities.AcceptedDomains | Should -BeTrue
         $r1.Message | Should -Be 'Your role cannot download here. Download it in Defender, then choose Add files.'
 
-        $r2 = Update-RrCapabilityOnError -Capabilities $caps -Action 'List' -ErrorRecord 'Access denied.'
+        $r2 = Resolve-RrCapabilityOnError -Capabilities $caps -Action 'List' -ErrorRecord 'Access denied.'
         $r2.Disabled | Should -BeTrue
         $r2.Capabilities.List | Should -BeFalse
         $r2.Message | Should -Be 'Your role cannot list messages here.'
 
-        $r3 = Update-RrCapabilityOnError -Capabilities $caps -Action 'Header' -ErrorRecord 'Unauthorized.'
+        $r3 = Resolve-RrCapabilityOnError -Capabilities $caps -Action 'Header' -ErrorRecord 'Unauthorized.'
         $r3.Disabled | Should -BeTrue
         $r3.Capabilities.Header | Should -BeFalse
         $r3.Message | Should -Be 'Your role cannot read message headers.'
 
-        $r4 = Update-RrCapabilityOnError -Capabilities $caps -Action 'AcceptedDomains' -ErrorRecord 'Access denied.'
+        $r4 = Resolve-RrCapabilityOnError -Capabilities $caps -Action 'AcceptedDomains' -ErrorRecord 'Access denied.'
         $r4.Disabled | Should -BeTrue
         $r4.Capabilities.AcceptedDomains | Should -BeFalse
         $r4.Message | Should -Be 'Your role cannot load organization domains.'
 
-        $r5 = Update-RrCapabilityOnError -Capabilities $caps -Action 'Header' -ErrorRecord 'Network timeout.'
+        $r5 = Resolve-RrCapabilityOnError -Capabilities $caps -Action 'Header' -ErrorRecord 'Network timeout.'
         $r5.Disabled | Should -BeFalse
         $r5.Capabilities.Header | Should -BeTrue
     }
@@ -2142,7 +2143,7 @@ Describe 'ReleaseRequests: header fetch and identity guard' {
         $script:GoodId = '11111111-2222-4333-8444-555555555555\aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
         $script:OtherId = '99999999-2222-4333-8444-555555555555\aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
         if (-not (Get-Command Get-QuarantineMessageHeader -ErrorAction SilentlyContinue)) {
-            function global:Get-QuarantineMessageHeader { [CmdletBinding()] param([string]$Identity) }
+            function global:Get-QuarantineMessageHeader { [CmdletBinding()] param([string]$Identity) $null = $Identity }
         }
     }
     AfterAll {

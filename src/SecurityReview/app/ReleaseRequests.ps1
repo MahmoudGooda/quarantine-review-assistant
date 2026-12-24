@@ -781,7 +781,7 @@ function Test-RrAccessError($ErrorRecord) {
     [bool]($msg -match '(?i)(is not recognized|CommandNotFound|access denied|unauthorized|insufficient permissions|not authorized|rbac|does not have permission|not allowed to run|forbidden|you don''t have permissions)')
 }
 
-function Update-RrCapabilityOnError {
+function Resolve-RrCapabilityOnError {
     param(
         [Parameter(Mandatory)]$Capabilities,
         [Parameter(Mandatory)][ValidateSet('List', 'Header', 'Export', 'AcceptedDomains')][string]$Action,
@@ -883,7 +883,7 @@ function Get-RrConnectScript {
 }
 
 function Get-RrSessionFunctionNames {
-    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrAccessError', 'Update-RrCapabilityOnError', 'Get-RrMessageHeader',
+    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
         'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
         'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport')

@@ -6,7 +6,7 @@ BeforeAll {
     $script:InboxPath = Join-Path $script:Repo 'src\SecurityReview\app\InboxState.ps1'
     . $script:InboxPath
 
-    function Measure-UiWords([string]$Text) {
+    function Measure-UiWord([string]$Text) {
         if ([string]::IsNullOrWhiteSpace($Text)) { return 0 }
         @($Text -split '\s+' | Where-Object { $_ -match '[A-Za-z0-9]' }).Count
     }
@@ -217,7 +217,7 @@ Describe 'InboxState: merging rows and single-row view states' {
             @($v.PrimaryAction | Where-Object { $_ }).Count | Should -BeLessOrEqual 1 -Because $case.Name
             $v.WordCount | Should -BeLessOrEqual 70 -Because "$($case.Name) exceeded 70-word inbox budget (got $($v.WordCount))"
             foreach ($line in @($v.DetailLines | Where-Object { $_ })) {
-                (Measure-UiWords $line) | Should -BeLessOrEqual 20 -Because "$($case.Name) line '$line' exceeded 20 words"
+                (Measure-UiWord $line) | Should -BeLessOrEqual 20 -Because "$($case.Name) line '$line' exceeded 20 words"
                 $line | Should -Not -Match '(?i)\b(compauth|TABL|EOP|MSIX|IDNA|SecureString)\b' -Because "$($case.Name) leaked internal term"
             }
         }
