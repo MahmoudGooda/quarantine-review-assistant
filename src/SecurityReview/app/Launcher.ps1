@@ -15,12 +15,8 @@ if ((-not $Screenshot) -and (-not $NoGui) -and (-not $env:QRA_SPLASH_SHOT) -and 
     $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath -ScriptArgs $handoffArgs
     if (-not $handoff.Continue) { exit $handoff.ExitCode }
 }
-if ($Inbox) {
-    $iwArgs = @{}
-    if ($Screenshot) { $iwArgs['Screenshot'] = $Screenshot }
-    if ($ScreenshotDpi -gt 0) { $iwArgs['ScreenshotDpi'] = $ScreenshotDpi }
-    if ($ScreenshotSize) { $iwArgs['ScreenshotSize'] = $ScreenshotSize }
-    & (Join-Path $PSScriptRoot 'InboxWindow.ps1') @iwArgs
+if ($Inbox -and $env:QRA_INBOX_PROBE_OUT) {
+    & (Join-Path $PSScriptRoot 'InboxWindow.ps1')
     exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 })
 }
 
@@ -385,6 +381,21 @@ if ($startGui) {
 }
 function Set-LauncherSplashStatus([string]$text) {
     if ($script:SplashState) { try { $script:SplashState.Status = $text } catch { $null = $_ } } # cosmetic
+}
+if ($Inbox) {
+    $iwArgs = @{}
+    if ($Screenshot) { $iwArgs['Screenshot'] = $Screenshot }
+    if ($ScreenshotDpi -gt 0) { $iwArgs['ScreenshotDpi'] = $ScreenshotDpi }
+    if ($ScreenshotSize) { $iwArgs['ScreenshotSize'] = $ScreenshotSize }
+    if ($startGui) { $iwArgs['SkipMutex'] = $true }
+    try {
+        & (Join-Path $PSScriptRoot 'InboxWindow.ps1') @iwArgs
+        $iwExit = $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 })
+    } finally {
+        Close-LauncherSplash -Wait
+        Exit-LauncherMutex
+    }
+    exit $iwExit
 }
 
 # Shared UI kit: DPI helpers, design tokens, fonts, painted controls (with plain fallbacks) and background work.

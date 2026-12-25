@@ -139,6 +139,45 @@ function Add-QraFontTable($Form, [hashtable]$Table) {
 function Unregister-QraDpiWindow($Form) {
     if ($null -ne $Form) { $script:QraDpiForms.Remove($Form) }
 }
+function Get-QraBaseFontMap($Form, [int]$Dpi) {
+    # Normalizes explicit control fonts to 96 DPI so late .NET HandleHighDpi rescales can be corrected without drift.
+    $base = @{}
+    if (-not $Form -or $Dpi -le 0) { return $base }
+    foreach ($c in @(Get-QraControlList $Form)) {
+        if (-not [object]::ReferenceEquals($c, $Form) -and -not (Test-QraFontExplicit $c)) { continue }
+        $f = $c.Font
+        if ($null -eq $f) { continue }
+        $base[$c] = @{
+            Family     = $f.FontFamily
+            Size96     = ($f.Size * 96.0 / $Dpi)
+            Style      = $f.Style
+            Unit       = $f.Unit
+            GdiCharSet = $f.GdiCharSet
+        }
+    }
+    $base
+}
+function Sync-QraFormFonts($Form, [hashtable]$Map = $null) {
+    # Restores any explicit control font whose size drifted away from its normalized 96-DPI base at the window's stored DPI.
+    if ($null -eq $Form) { return $false }
+    $st = $script:QraDpiForms[$Form]
+    if (-not $st -or -not $st.BaseFonts -or $st.Dpi -le 0) { return $false }
+    if ($null -eq $Map) { $Map = @{} }
+    $changed = $false
+    foreach ($c in @($st.BaseFonts.Keys)) {
+        if (-not $c -or $c.IsDisposed -or $null -eq $c.Font) { continue }
+        $spec = $st.BaseFonts[$c]
+        $target = [single]($spec.Size96 * $st.Dpi / 96.0)
+        if ([Math]::Abs($c.Font.Size - $target) -le 0.05) { continue }
+        $key = 't|{0}|{1}|{2}|{3}' -f $spec.Family.Name, [Math]::Round($target, 2), [int]$spec.Style, [int]$spec.Unit
+        if (-not $Map.ContainsKey($key)) {
+            $Map[$key] = New-Object System.Drawing.Font($spec.Family, $target, $spec.Style, $spec.Unit, $spec.GdiCharSet)
+        }
+        $c.Font = $Map[$key]
+        $changed = $true
+    }
+    $changed
+}
 function Register-QraDpiWindow {
     # Makes $Form follow the screen it is on: its DPI is stored (default: the current scale), WM_DPICHANGED rescales it (Invoke-QraDpiChange) and
     # $Relayout runs once afterwards (called with the form as its only argument). A no-op (returns $false) unless the process is per-monitor aware
@@ -146,24 +185,40 @@ function Register-QraDpiWindow {
     param($Form, [scriptblock]$Relayout = $null, [int]$Dpi = 0, [hashtable[]]$FontTables = @())
     if (-not $script:QraPerMonitor -or -not $script:UiNative -or -not $Form) { return $false }
     if ($Dpi -le 0) { $Dpi = [int][Math]::Round($script:DpiScale * 96) }
-    $st = @{ Dpi = $Dpi; Relayout = $Relayout; Tables = @($FontTables); Watcher = $null; Busy = $false; Missed = $false; Changes = 0; LastError = '' }
+    $st = @{ Dpi = $Dpi; Relayout = $Relayout; Tables = @($FontTables); Watcher = $null; Busy = $false; Missed = $false; Changes = 0; LastError = ''; BaseFonts = (Get-QraBaseFontMap $Form $Dpi) }
     try {
         $watcher = New-Object QraUi.DpiWatcher($Form)
         $watcher.add_DpiChanged({ param($s, $e) try { Invoke-QraDpiChange $s.Target $e.Dpi $e.Bounds } catch { $script:QraDpiLastError = $_.Exception.Message + ' ' + $_.InvocationInfo.PositionMessage } }) # never let an error reach the message loop
         $st.Watcher = $watcher
     } catch { return $false }
     $script:QraDpiForms[$Form] = $st
-    $Form.Add_Shown({ param($s, $e) Resolve-QraDpiDrift $s })
-    $Form.Add_Disposed({ param($s, $e) Unregister-QraDpiWindow $s })
+    $onChildHandle = {
+        param($s, $e)
+        $null = $e
+        $frm = $s.FindForm()
+        if ($frm -and $script:QraDpiForms[$frm] -and -not $script:QraDpiForms[$frm].Busy) { [void](Sync-QraFormFonts $frm) }
+    }
+    foreach ($ctl in @($st.BaseFonts.Keys)) {
+        if (-not [object]::ReferenceEquals($ctl, $Form)) { $ctl.Add_HandleCreated($onChildHandle) }
+    }
+    $Form.Add_Load({ param($s, $e) $null = $e; Resolve-QraDpiDrift $s })
+    $Form.Add_Shown({ param($s, $e) $null = $e; Resolve-QraDpiDrift $s })
+    $Form.Add_Disposed({ param($s, $e) $null = $e; Unregister-QraDpiWindow $s })
     $true
 }
 function Resolve-QraDpiDrift($Form) {
     # The window opened on another screen than the one it was built for (a start position quirk, a screen that went away): rescale once from where it really is.
+    # Also corrects .NET 10 Control.HandleHighDpi shrinking explicit fonts when opening on a secondary screen with a lower DPI.
     try {
         $st = $script:QraDpiForms[$Form]
         if (-not $st) { return }
         $now = Get-QraWindowDpi $Form
         if ($now -gt 0 -and $now -ne $st.Dpi) { Invoke-QraDpiChange $Form $now $null }
+        $fixed = Sync-QraFormFonts $Form
+        if ($fixed -and $st.Relayout) {
+            Use-QraFormDpi $Form
+            try { & $st.Relayout $Form } catch { $st.LastError = $_.Exception.Message }
+        }
     } catch { $null = $_ } # cosmetic: the window keeps its scale
 }
 function Get-QraControlList($Root) {
@@ -202,16 +257,36 @@ function Update-QraFonts {
     # not touched, so an ambient font is scaled once, not once for the parent and again for each child. Cached font tables get the same new fonts.
     param($Form, [double]$Ratio, [hashtable[]]$Tables = @(), [hashtable]$Map = $null)
     if ($null -eq $Map) { $Map = @{} }
+    $st = $script:QraDpiForms[$Form]
+    $useBase = ($st -and $st.Busy -and $st.BaseFonts -and $st.Dpi -gt 0)
     $all = @(Get-QraControlList $Form)
     $orig = @{}
     foreach ($c in $all) { $orig[$c] = $c.Font }
+    if ($useBase) { [void](Sync-QraFormFonts $Form $Map) }
     foreach ($c in $all) {
         if (-not [object]::ReferenceEquals($c, $Form) -and -not (Test-QraFontExplicit $c)) { continue }
-        $c.Font = ConvertTo-QraScaledFont $orig[$c] $Ratio $Map
+        if ($useBase -and $st.BaseFonts.ContainsKey($c)) { continue }
+        $scaled = ConvertTo-QraScaledFont $orig[$c] $Ratio $Map
+        $c.Font = $scaled
+        if ($useBase -and $null -ne $scaled) {
+            $st.BaseFonts[$c] = @{ Family = $scaled.FontFamily; Size96 = ($scaled.Size * 96.0 / $st.Dpi); Style = $scaled.Style; Unit = $scaled.Unit; GdiCharSet = $scaled.GdiCharSet }
+        }
     }
     foreach ($t in $Tables) {
         foreach ($key in @($t.Keys)) {
-            if ($t[$key] -is [System.Drawing.Font]) { $t[$key] = ConvertTo-QraScaledFont $t[$key] $Ratio $Map }
+            $tf = $t[$key]
+            if ($tf -is [System.Drawing.Font]) {
+                if ($useBase) {
+                    $tgt = [single]($tf.Size * $Ratio)
+                    $tk = 't|{0}|{1}|{2}|{3}' -f $tf.Name, [Math]::Round($tgt, 2), [int]$tf.Style, [int]$tf.Unit
+                    if (-not $Map.ContainsKey($tk)) {
+                        $Map[$tk] = New-Object System.Drawing.Font($tf.FontFamily, $tgt, $tf.Style, $tf.Unit, $tf.GdiCharSet)
+                    }
+                    $t[$key] = $Map[$tk]
+                } else {
+                    $t[$key] = ConvertTo-QraScaledFont $tf $Ratio $Map
+                }
+            }
         }
     }
 }

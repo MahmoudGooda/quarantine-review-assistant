@@ -1102,4 +1102,113 @@ Add-Type -AssemblyName System.Drawing
         $src = [IO.File]::ReadAllText($script:InboxWinPath)
         @([regex]::Matches($src, 'GetNewClosure\s*\(')).Count | Should -Be 0 -Because 'GetNewClosure detaches event handlers from child script scope when launched via & from Launcher.ps1'
     }
+
+    It 'shows hover tooltips on disabled Setup and Analyze in Sandbox controls via parent mouse events' {
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming (Join-Path `$env:TEMP 'qra-iw-none') -Reports (Join-Path `$env:TEMP 'qra-iw-none') -StateDir (Join-Path `$env:TEMP 'qra-iw-none') -NoAutoStart
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+Sync-InboxDemoState `$ctx 'signedout'
+`$f.Show()
+Sync-InboxLayout `$ctx
+[System.Windows.Forms.Application]::DoEvents()
+`$onMove = [System.Windows.Forms.Control].GetMethod('OnMouseMove', [Reflection.BindingFlags]'NonPublic,Instance')
+`$onLeave = [System.Windows.Forms.Control].GetMethod('OnMouseLeave', [Reflection.BindingFlags]'NonPublic,Instance')
+`$sx = [int](`$ctx.Ctl.LinkSetup.Left + `$ctx.Ctl.LinkSetup.Width / 2)
+`$sy = [int](`$ctx.Ctl.LinkSetup.Top + `$ctx.Ctl.LinkSetup.Height / 2)
+[void]`$onMove.Invoke(`$ctx.Ctl.Header, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::None, 0, `$sx, `$sy, 0)))
+`$setupActive = (`$ctx.ActiveDisabledTipCtl -eq `$ctx.Ctl.LinkSetup)
+`$setupTip = [string]`$ctx.Tip.GetToolTip(`$ctx.Ctl.Header)
+[void]`$onMove.Invoke(`$ctx.Ctl.Header, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::None, 0, 1, 1, 0)))
+`$setupCleared = (`$null -eq `$ctx.ActiveDisabledTipCtl)
+`$px = [int](`$ctx.Ctl.BtnPrimary.Left + `$ctx.Ctl.BtnPrimary.Width / 2)
+`$py = [int](`$ctx.Ctl.BtnPrimary.Top + `$ctx.Ctl.BtnPrimary.Height / 2)
+[void]`$onMove.Invoke(`$ctx.Ctl.DetailCard, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::None, 0, `$px, `$py, 0)))
+`$priText = [string]`$ctx.Ctl.BtnPrimary.Text
+`$priActive = (`$ctx.ActiveDisabledTipCtl -eq `$ctx.Ctl.BtnPrimary)
+`$priTip = [string]`$ctx.Tip.GetToolTip(`$ctx.Ctl.DetailCard)
+[void]`$onLeave.Invoke(`$ctx.Ctl.DetailCard, @([EventArgs]::Empty))
+`$priCleared = (`$null -eq `$ctx.ActiveDisabledTipCtl)
+Close-InboxContext `$ctx
+`$f.Dispose()
+[pscustomobject]@{ SetupActive = `$setupActive; SetupTip = `$setupTip; SetupCleared = `$setupCleared; PriText = `$priText; PriActive = `$priActive; PriTip = `$priTip; PriCleared = `$priCleared } | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.SetupActive | Should -BeTrue
+        $r.SetupTip | Should -Match 'Step 4c'
+        $r.SetupCleared | Should -BeTrue
+        $r.PriText | Should -Be 'Analyze in Sandbox'
+        $r.PriActive | Should -BeTrue
+        $r.PriTip | Should -Match 'Step 6'
+        $r.PriCleared | Should -BeTrue
+    }
+
+    It 'starts Launcher splash before invoking InboxWindow, sets AutoScaleMode None, and preserves console HWND across handoff' {
+        $launcherSrc = [IO.File]::ReadAllText($script:LauncherPath)
+        $splashPos = $launcherSrc.IndexOf('Start-LauncherSplash')
+        $inboxMatch = [regex]::Match($launcherSrc, '(?m)^if \(\$Inbox\) \{')
+        $inboxMatch.Success | Should -BeTrue
+        $inboxPos = $inboxMatch.Index
+        $splashPos | Should -BeGreaterThan 0
+        $inboxPos | Should -BeGreaterThan $splashPos -Because 'Launcher.ps1 -Inbox must start the splash before launching InboxWindow.ps1'
+
+        $inboxSrc = [IO.File]::ReadAllText($script:InboxWinPath)
+        $inboxSrc | Should -Match '\$form\.AutoScaleMode\s*=\s*''None'''
+        $inboxSrc | Should -Match '\[switch\]\$SkipMutex'
+
+        $engSrc = [IO.File]::ReadAllText((Join-Path $script:AppDir 'PowerShellEngine.ps1'))
+        $engSrc | Should -Not -Match 'CreateNoWindow\s*=\s*\$true'
+        $engSrc | Should -Match 'WindowStyle\s*=\s*\[System\.Diagnostics\.ProcessWindowStyle\]::Minimized'
+    }
+
+    It 'keeps sanitized sign-in error in tooltip without changing the SignInFailed message' {
+        $work = Join-Path $TestDrive ('iw-sitip-' + [guid]::NewGuid().ToString('N'))
+        $inc = Join-Path $work 'Incoming'
+        $rep = Join-Path $work 'Reports'
+        $st = Join-Path $work 'State'
+        New-Item -ItemType Directory -Force -Path $inc, $rep, $st | Out-Null
+        [IO.File]::WriteAllText((Join-Path $inc 'only.eml'), 'From: a@x.example', (New-Object Text.UTF8Encoding($false)))
+
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:InboxWinPath' -NoAutoStart
+function Wait-Until([scriptblock]`$Cond, [int]`$Ms = 5000) {
+    `$sw = [Diagnostics.Stopwatch]::StartNew()
+    while (`$sw.ElapsedMilliseconds -lt `$Ms) {
+        [System.Windows.Forms.Application]::DoEvents()
+        if (& `$Cond) { return `$true }
+        Start-Sleep -Milliseconds 25
+    }
+    `$false
+}
+`$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st'
+`$ctx.ModuleInstalled = `$true
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$f.Show()
+`$null = Wait-Until { `$ctx.Rows.Count -eq 1 }
+`$ctx.SelectedKeys = @(`$ctx.Rows[0].Key)
+`$ctx.ConnectScript = { throw 'WAM_WINDOW_HANDLE_MISSING: no console handle' }
+Invoke-InboxConnect `$ctx
+`$null = Wait-Until { -not `$ctx.Work }
+`$noticeTip = [string]`$ctx.Tip.GetToolTip(`$ctx.Ctl.LblNotice)
+`$noticeTxt = [string]`$ctx.Ctl.LblNotice.Text
+`$lastErr = [string]`$ctx.LastConnectError
+Close-InboxContext `$ctx
+`$f.Dispose()
+[pscustomobject]@{ NoticeText = `$noticeTxt; NoticeTip = `$noticeTip; LastErr = `$lastErr } | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.NoticeText | Should -Be 'Could not sign in. Try again.'
+        $r.LastErr | Should -Match 'WAM_WINDOW_HANDLE_MISSING'
+        $r.NoticeTip | Should -Match 'WAM_WINDOW_HANDLE_MISSING'
+    }
 }

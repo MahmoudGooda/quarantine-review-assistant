@@ -317,13 +317,19 @@ function Invoke-QraEngineHandoff {
     if ($decision.Action -eq 'Relaunch') {
         $argParts = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ScriptPath + '"'))
         foreach ($a in @($ScriptArgs)) { if ($a) { $argParts += $a } }
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $decision.TargetExe
-        $psi.Arguments = ($argParts -join ' ')
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.EnvironmentVariables['QRA_ENGINE_HANDOFF'] = '1'
-        [void][System.Diagnostics.Process]::Start($psi)
+        $prevHandoff = $env:QRA_ENGINE_HANDOFF
+        try {
+            $env:QRA_ENGINE_HANDOFF = '1'
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $decision.TargetExe
+            $psi.Arguments = ($argParts -join ' ')
+            $psi.UseShellExecute = $true
+            $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Minimized
+            [void][System.Diagnostics.Process]::Start($psi)
+        } finally {
+            if ($null -eq $prevHandoff) { Remove-Item Env:QRA_ENGINE_HANDOFF -ErrorAction SilentlyContinue }
+            else { $env:QRA_ENGINE_HANDOFF = $prevHandoff }
+        }
         return [pscustomobject]@{ Continue = $false; ExitCode = 0; Decision = $decision }
     }
     [Console]::Error.WriteLine($decision.Message)

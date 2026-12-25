@@ -1385,3 +1385,46 @@ if (`$coverAcquired) {
         $block | Should -Match 'Windows\.UI\.Core\.CoreWindow'
     }
 }
+
+Describe 'QraUi kit: DPI font-drift recovery' {
+    It 'restores shrunk explicit control fonts in Resolve-QraDpiDrift when .NET HandleHighDpi rescales them' {
+        $r = Get-ChildJson (Invoke-ChildPs (@"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$($script:KitPath)'
+if (-not `$script:QraPerMonitor) {
+    [ordered]@{ skipped = `$true } | ConvertTo-Json -Compress
+    exit 0
+}
+Set-QraEmulatedDpi 96
+`$f = New-Object System.Windows.Forms.Form
+`$f.AutoScaleMode = 'None'
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$lv = New-Object System.Windows.Forms.ListView
+`$lv.Font = New-Font 9.5
+`$btn = New-QraButton 'Add files' 'Secondary'
+`$btn.Font = New-Font 9.5
+`$f.Controls.AddRange(@(`$lv, `$btn))
+`$relayouts = 0
+`$null = Register-QraDpiWindow -Form `$f -Dpi 96 -Relayout { param(`$frm) `$null = `$frm }
+`$f.Show(); [System.Windows.Forms.Application]::DoEvents()
+# Simulate .NET 10 Control.HandleHighDpi shrinking fonts 96/120 while st.Dpi remains 96
+`$lv.Font = New-Object System.Drawing.Font(`$lv.Font.FontFamily, [single](12.66667 * 0.8), `$lv.Font.Style, `$lv.Font.Unit)
+`$btn.Font = New-Object System.Drawing.Font(`$btn.Font.FontFamily, [single](12.66667 * 0.8), `$btn.Font.Style, `$btn.Font.Unit)
+`$beforeLv = [Math]::Round(`$lv.Font.Size, 2)
+`$beforeBtn = [Math]::Round(`$btn.Font.Size, 2)
+`$script:QraDpiForms[`$f].Dpi = (Get-QraWindowDpi `$f)
+`$wantLv = [Math]::Round(12.66667 * (`$script:QraDpiForms[`$f].Dpi / 96.0), 2)
+Resolve-QraDpiDrift `$f
+`$afterLv = [Math]::Round(`$lv.Font.Size, 2)
+`$afterBtn = [Math]::Round(`$btn.Font.Size, 2)
+`$f.Dispose()
+[ordered]@{ skipped = `$false; beforeLv = `$beforeLv; beforeBtn = `$beforeBtn; wantLv = `$wantLv; afterLv = `$afterLv; afterBtn = `$afterBtn } | ConvertTo-Json -Compress
+"@))
+        if ($r.skipped) { Set-ItResult -Skipped -Because 'Per-monitor DPI unavailable in this environment.'; return }
+        [double]$r.beforeLv | Should -BeLessThan 11
+        [Math]::Abs([double]$r.afterLv - [double]$r.wantLv) | Should -BeLessThan 0.2
+        [Math]::Abs([double]$r.afterBtn - [double]$r.wantLv) | Should -BeLessThan 0.2
+    }
+}
