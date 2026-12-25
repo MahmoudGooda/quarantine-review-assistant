@@ -82,7 +82,7 @@ def test_truncated_flag_forces_look_closer():
     clean = '\r\n'.join([
         'From: sender@corp.example',
         'Subject: Quarterly update',
-        'Authentication-Results: mx.example; spf=pass; dkim=pass; dmarc=pass; compauth=pass reason=100',
+        'Authentication-Results: spf=pass; dkim=pass; dmarc=pass; compauth=pass reason=100',
     ])
     normal = mod.analyze_header(clean, ['corp.example'])
     assert normal['verdict'] == 'no_flags'
@@ -91,6 +91,7 @@ def test_truncated_flag_forces_look_closer():
     cut = mod.analyze_header(clean, ['corp.example'], truncated=True)
     assert cut['verdict'] == 'look_closer'
     assert cut['truncated'] is True
+    assert cut['ownership'] == 'unknown'
     assert 'HEADER_CUT' in cut['flags']
 
     bad = '\r\n'.join([

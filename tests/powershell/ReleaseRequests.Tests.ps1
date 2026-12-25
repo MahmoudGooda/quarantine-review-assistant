@@ -2308,6 +2308,11 @@ Describe 'ReleaseRequests: header fetch and identity guard' {
         $res.Message | Should -Be 'Your sign-in session expired. Sign in again.'
         $res.Message | Should -Not -Match 'Your role cannot'
     }
+    It 'preserves folds and stops before the body' {
+        $id = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        function Get-QuarantineMessageHeader { param($Identity) [pscustomobject]@{ Identity=$Identity; Header="Subject: hi`r`n`tthere`r`n`r`nX-Test: body" } }
+        (Get-RrMessageHeader $id).Header | Should -BeExactly "Subject: hi`r`n`tthere"
+    }
     It 'carries Truncated from Get-RrMessageHeader into HeaderAnalysis and InboxState as Look closer' {
         . (Join-Path $script:Repo 'src\SecurityReview\app\HeaderAnalysis.ps1')
         . (Join-Path $script:Repo 'src\SecurityReview\app\InboxState.ps1')

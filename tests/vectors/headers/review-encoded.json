@@ -1,0 +1,15 @@
+{
+  "note": "Synthetic encoded input",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: =?us-ascii?Q?spf=3Dpass_smtp.mailfrom=3Dcorp.example?=",
+    "From: a@corp.example"
+  ],
+  "expected": {
+    "auth": {
+      "spf": ""
+    }
+  }
+}

@@ -2098,8 +2098,14 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason, [string
         if ($name -cmatch '[^\x00-\x7F]') {
             try {
                 $alabel = [regex]::Replace($idn.GetAscii($name).TrimEnd('.'), '[A-Z]', [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.ToLowerInvariant() })
-                if ($alabel.Contains('xn--') -and ($candidates -cnotcontains $alabel)) { $candidates += $alabel }
-            } catch { $null = $_ } # unparseable IDN falls back to exact ordinal match only
+                $candidates += $alabel
+                # Older runtimes can only return the transitional form. Do not authorize
+                # a sharp-s target when its other spelling cannot be checked.
+                if ($name -match '[\u00df\u1e9e]' -and -not $alabel.Contains('xn--')) { return $false }
+                # IDNA transitional mappings can turn sharp s into two ASCII letters.
+                $mapped = $name.Normalize([Text.NormalizationForm]::FormKC).ToLowerInvariant().Replace([string][char]0xdf, 'ss')
+                $candidates += $idn.GetAscii($mapped).TrimEnd('.').ToLowerInvariant()
+            } catch { return $false }
         }
         foreach ($candidate in $candidates) {
             foreach ($domain in $domains) {
@@ -2120,7 +2126,9 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason, [string
         if (-not $url) { continue }
         $uri = $null
         $live = ([string]$url -replace '^hxxp','http' -replace '^fxp','ftp' -replace '\[\.\]','.')
-        if ([Uri]::TryCreate($live, [UriKind]::Absolute, [ref]$uri) -and $uri.Host -and (& $permitted $uri.IdnHost $false) -and (& $permitted $uri.Host $false)) { $url }
+        try {
+            if ([Uri]::TryCreate($live, [UriKind]::Absolute, [ref]$uri) -and $uri.Host -and (& $permitted $uri.IdnHost $false) -and (& $permitted $uri.Host $false)) { $url }
+        } catch { continue }
     })
     $hashes = @($Iocs.sha256 | Where-Object { $_ })
     if ($senderAddress -or $senderDomain -or $linkDomains.Count -or $urls.Count -or $hashes.Count) {

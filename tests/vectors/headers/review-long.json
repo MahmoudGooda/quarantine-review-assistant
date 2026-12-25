@@ -1,0 +1,16 @@
+{
+  "note": "Synthetic long input",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass; compauth=pass reason=100",
+    "From: a@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.corp.example"
+  ],
+  "expected": {
+    "ownership": "unknown",
+    "from": {
+      "domain": ""
+    }
+  }
+}

@@ -205,7 +205,10 @@ function Split-QraHaMailbox([string]$Value) {
                 $address = $segment.Substring($lt + 1, $segment.Length - $lt - 2).Trim()
             } else { $name = $segment }
             if ($name.Length -gt 1 -and $name[0] -eq '"' -and $name[$name.Length - 1] -eq '"') { $name = [regex]::Replace($name.Substring(1, $name.Length - 2), '\\(.)', '$1') }
-            if ($address -notmatch $script:HaAddress) { $address = '' }
+            $hostPart = ($address -split '@')[-1] -replace '\.\z',''
+            if ($address -notmatch $script:HaAddress -or $hostPart.Length -gt 253 -or
+                ($hostPart -cmatch '^[\x00-\x7F]*$' -and $hostPart -notmatch $script:HaDomain) -or
+                $hostPart -match '(?:^|\.)($|\.|-|[^.]{64})|-(?:\.|$)') { $address = '' }
             [pscustomobject]@{ Name = $name; Address = $address }
         })
     [pscustomobject]@{ Boxes = $boxes; Broken = [bool]($quote -or $depth -or $angle -or $group) }
@@ -296,21 +299,29 @@ function Get-QraHaAuthResult([string]$Value) {
     # Results from the one (topmost) Authentication-Results value it is given.
     $clean = ConvertTo-QraHaPlainText $Value
     $out = @{ spf = ''; dkim = ''; dmarc = ''; dmarcAction = ''; compauth = ''; reason = ''; arc = ''; source = '' }
+    $allowed = @{
+        spf = 'pass','fail','softfail','neutral','none','temperror','permerror'
+        dkim = 'pass','fail','none','neutral','policy','temperror','permerror'
+        dmarc = 'pass','fail','none','bestguesspass','temperror','permerror'
+        compauth = 'pass','fail','softpass','none'
+        arc = 'pass','fail','none'
+    }
     foreach ($clause in $clean.Split(';')) {
-        $m = [regex]::Match($clause, '(?i)^\s*dmarc\s*=\s*([a-z]+)\b')
-        if ($m.Success) {
-            $out.dmarc = $m.Groups[1].Value.ToLowerInvariant()
-            $action = [regex]::Match($clause.Substring($m.Length), '(?i)(?<!\S)action\s*=\s*([\w.-]+)')
-            if ($action.Success) { $out.dmarcAction = $action.Groups[1].Value.ToLowerInvariant() }
-            break
+        $m = [regex]::Match($clause, '^\s*([A-Za-z]+)\s*=\s*([A-Za-z]+)(?=\s|$)')
+        if (-not $m.Success) { continue }
+        $key = $m.Groups[1].Value.ToLowerInvariant()
+        $value = $m.Groups[2].Value.ToLowerInvariant()
+        if (-not $allowed.ContainsKey($key) -or $allowed[$key] -cnotcontains $value -or $out[$key]) { continue }
+        $out[$key] = $value
+        $properties = $clause.Substring($m.Length)
+        if ($key -eq 'dmarc' -and $properties -match '(?<!\S)action\s*=\s*([\w.-]+)(?=\s|$)') {
+            $out.dmarcAction = $Matches[1].ToLowerInvariant()
+        }
+        if ($key -eq 'compauth' -and $properties -match '(?<!\S)reason\s*=\s*([0-9]{3})(?=\s|$)') {
+            $out.reason = $Matches[1]
         }
     }
-    foreach ($key in 'spf', 'dkim', 'compauth', 'arc') {
-        $m = [regex]::Match($clean, "(?i)(?<![^\s;])$key\s*=\s*([a-z]+)")
-        if ($m.Success) { $out[$key] = $m.Groups[1].Value.ToLowerInvariant() }
-    }
-    $m = [regex]::Match($clean, '(?i)(?<![^\s;])reason\s*=\s*(\d+)')
-    if ($m.Success) { $out.reason = $m.Groups[1].Value }
+    $out.microsoft = [bool]($out.compauth -and $clean -match '^\s*(spf|dkim|dmarc|compauth|arc)\s*=')
     $first = $clean.Split(';')[0].Trim()
     if ($first -and -not $first.Contains('=')) { $out.source = ($first -split '\s+')[0] }
     $out
@@ -415,8 +426,8 @@ function Get-QraHeaderAnalysis {
     $received = @(& $all 'received')
     $cut = [bool]($Truncated -or $split.Cut -or $received.Count -gt $script:HaMaxHops)
     $originalResults = @(& $all 'authentication-results-original')
-    $skipListed = [bool](@(& $all 'x-ms-exchange-externaloriginalinternetsender').Count)
-    $gateway = Get-QraHaGateway -Results $results -OriginalResults $originalResults -SkipListed $skipListed -Compauth $auth.compauth -Reason $auth.reason
+    $skipListed = [bool](@(& $all 'x-ms-exchange-externaloriginalinternetsender' | Where-Object { $_.Trim() }).Count)
+    $gateway = Get-QraHaGateway -Results $results -OriginalResults $originalResults -SkipListed $skipListed -Compauth $(if ($auth.microsoft) { $auth.compauth } else { '' }) -Reason $auth.reason
     $answered = [bool]($auth.spf -or $auth.dkim -or $auth.dmarc -or $auth.compauth)
     $checks = [ordered]@{
         DMARC_FAIL         = $auth.dmarc -ceq 'fail'
@@ -433,7 +444,7 @@ function Get-QraHeaderAnalysis {
         MS_BULK            = Test-QraHaSame $category 'BULK'
         FIRST_CONTACT      = Test-QraHaListed $safety '9.25'
         NO_AUTH            = -not $answered
-        AUTH_NOT_MICROSOFT = $answered -and -not $auth.compauth
+        AUTH_NOT_MICROSOFT = $answered -and -not $auth.microsoft
         GATEWAY_IN_FRONT   = $gateway.InFront
         FROM_AMBIGUOUS     = $senders.Count -ne 1 -or $parsed.Boxes.Count -ne 1 -or $parsed.Broken -or -not $address
         HEADER_CUT         = $cut
@@ -448,7 +459,7 @@ function Get-QraHeaderAnalysis {
     $hops = @(Get-QraHaDeliveryPath $received)
 
     [pscustomobject]@{
-        ownership        = Get-QraHaOwnership $senders $domains
+        ownership        = if ($cut) { 'unknown' } else { Get-QraHaOwnership $senders $domains }
         fromHeaders      = $senders.Count
         fromMailboxes    = $parsed.Boxes.Count
         from             = [pscustomobject]@{ address = (ConvertTo-QraHaVisible $address); domain = (ConvertTo-QraHaVisible $fromDomain); name = (ConvertTo-QraHaVisible $name) }
@@ -458,7 +469,7 @@ function Get-QraHeaderAnalysis {
         senderDomain     = ConvertTo-QraHaVisible (& $firstDomain 'sender')
         auth             = [pscustomobject]@{ spf = $auth.spf; dkim = $auth.dkim; dmarc = $auth.dmarc; dmarcAction = $auth.dmarcAction; compauth = $auth.compauth
             reason = $auth.reason; reasonText = (Get-QraHaCompauthReason $auth.reason); arc = $auth.arc; source = (ConvertTo-QraHaVisible $auth.source)
-            microsoft = [bool]$auth.compauth; gatewaySource = $gateway.Source; skipListed = $skipListed; otherCopies = [Math]::Max(0, $results.Count - 1) }
+            microsoft = $auth.microsoft; gatewaySource = $gateway.Source; skipListed = $skipListed; otherCopies = [Math]::Max(0, $results.Count - 1) }
         filtering        = [pscustomobject]$shown
         hops             = $hops
         hopCount         = $hops.Count

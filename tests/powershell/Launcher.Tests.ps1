@@ -398,7 +398,7 @@ Describe 'Launcher: decision cards (step 5)' {
 
 Describe 'Launcher: verify the package before copying' {
     BeforeAll {
-        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-BlockListText', 'Format-BlockListText', 'Get-CombinedBlockListText'
+        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText'
     }
     BeforeEach {
         $inbox = Join-Path $TestDrive 'Incoming'
@@ -493,7 +493,7 @@ Describe 'Launcher: several packages in Incoming' {
     BeforeAll {
         Import-LauncherFunction 'Get-LauncherStepState', 'Format-WaitSeconds'
         Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingFileKey', 'Get-IncomingPackageKey', 'Get-IncomingPackagePaths', 'Read-DecisionMap', 'Get-DecisionInputHash',
-            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Format-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
+            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
             'Get-ReviewedDecisionsText', 'Get-LastDecisionText'
         function New-Facts([hashtable]$over = @{}) {
             $f = @{

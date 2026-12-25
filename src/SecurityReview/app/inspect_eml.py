@@ -50,7 +50,7 @@ header_analysis = importlib.util.module_from_spec(_header_spec)
 _header_spec.loader.exec_module(header_analysis)
 # Rules shared with the host (app/HeaderAnalysis.ps1).
 registrable, domain_of, levenshtein = header_analysis.registrable, header_analysis.domain_of, header_analysis.levenshtein
-dmarc_result, parse_auth_results = header_analysis.dmarc_result, header_analysis.parse_auth_results
+parse_auth_results, parse_auth_full = header_analysis.parse_auth_results, header_analysis.parse_auth_full
 parse_forefront, configured_domains = header_analysis.parse_forefront, header_analysis.configured_domains
 RECEIVED_IP = header_analysis.RECEIVED_IP
 EXPLAIN_SECONDS = 500
@@ -1412,8 +1412,14 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         v = h(name)
         if v:
             headers[name] = safe(v, 900)
-    auth_values = h_all('Authentication-Results')[:1]   # only the topmost: a lower copy may be the sender's own
-    auth = parse_auth_results(auth_values)
+    raw_fields = list(msg.raw_items())
+    all_auth_results = [str(v) for k, v in raw_fields if k.lower() == 'authentication-results']
+    auth_values = all_auth_results[:1]
+    auth, auth_full, microsoft = header_analysis.authentication(auth_values)
+    auth_full['raw'] = safe(' '.join(auth_values[0].split()), 900) if auth_values else ''
+    cut = (len(raw_fields) > header_analysis.MAX_FIELDS
+           or sum(len(k) + len(v) + 4 for k, v in raw_fields) > header_analysis.MAX_CHARS
+           or len(h_all('Received')) > header_analysis.MAX_HOPS)
     ff = parse_forefront(h('X-Forefront-Antispam-Report'))
     bcl = re.search(r'BCL:(\d+)', h('X-Microsoft-Antispam'))
     received = h_all('Received')
@@ -1429,7 +1435,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     origin_ip = ff.get('CIP') or (public_ips[-1] if public_ips else '')
 
     from_name, from_addr = parseaddr(h('From'))
-    from_dom = domain_of(from_addr)
+    from_dom = domain_of(from_addr) if header_analysis.valid_domain(from_addr.rsplit('@', 1)[-1]) else ''
     reply_dom = domain_of(parseaddr(h('Reply-To'))[1])
     rp_dom = domain_of(parseaddr(h('Return-Path'))[1])
     rcpts = []
@@ -1451,7 +1457,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     rcpt_doms = {domain_of(a) for a in rcpts if domain_of(a)}
     domains = configured_domains(ctx.get('config', {}))
     raw_from = [str(value) for name, value in msg.raw_items() if name.lower() == 'from']   # structure before decoding
-    ownership = header_analysis.sender_ownership(raw_from, domains)
+    ownership = 'unknown' if cut else header_analysis.sender_ownership(raw_from, domains)
     if ownership != 'unknown' and from_dom != header_analysis.domain_of(header_analysis.parse_mailboxes(header_analysis.unfold(raw_from[0]))[0][0][1]):
         ownership = 'unknown'   # the two readings of From disagree
 
@@ -1483,9 +1489,8 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         rep.add('low', 'DKIM_FAIL', 'DKIM signature failed', '', where)
     if not auth_values and ' > ' not in where:
         rep.add('info', 'NO_AUTH', 'No Authentication-Results header', 'Cannot confirm SPF/DKIM/DMARC from this copy.', where)
-    all_auth_results = h_all('Authentication-Results')
     answered = bool(auth.get('spf') or auth.get('dkim') or auth.get('dmarc') or auth.get('compauth'))
-    if answered and not auth.get('compauth'):
+    if answered and not microsoft:
         top_clause = header_analysis.strip_noise(all_auth_results[0]).split(';')[0].strip() if all_auth_results else ''
         top_source = header_analysis.visible(top_clause.split()[0]) if top_clause and '=' not in top_clause else 'another server'
         rep.add('low', 'AUTH_NOT_MICROSOFT', 'Topmost authentication results were not written by Microsoft 365',
@@ -1494,7 +1499,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         gw_in_front, gw_source = header_analysis.detect_gateway(
             all_auth_results,
             h_all('Authentication-Results-Original'),
-            bool(h_all('X-MS-Exchange-ExternalOriginalInternetSender')),
+            any(v.strip() for v in h_all('X-MS-Exchange-ExternalOriginalInternetSender')),
             auth.get('compauth', ''),
             auth.get('reason', ''),
         )
@@ -1518,7 +1523,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
                     f'Display name "{safe(from_name, 80)}" vs sender domain {from_dom}.', where)
             break
     for rd in rcpt_doms:
-        if from_dom and rd and from_dom != rd:
+        if from_dom and header_analysis.valid_domain(rd) and from_dom != rd:
             a, b = registrable(from_dom).split('.')[0], registrable(rd).split('.')[0]
             if len(b) >= 4 and 0 < levenshtein(a, b) <= 2:
                 rep.add('high', 'LOOKALIKE', 'Sender domain looks like the recipient domain',
@@ -1541,9 +1546,8 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     if any(c in BIDI or c in ZERO_WIDTH for c in h('Subject') + (from_name or '')):
         rep.add('medium', 'HIDDEN_CHARS_HDR', 'Hidden control characters in Subject/From', '', where)
 
-    auth_full = parse_auth_full(auth_values)
     dkim_sigs = [m.group(1) for v in h_all('DKIM-Signature') for m in [re.search(r'(?i)\bd=([^\s;]+)', v)] if m]
-    align = alignment(auth_full, from_dom, dkim_sigs)
+    align = alignment(auth_full if microsoft and not cut else {}, from_dom, dkim_sigs)
     sfty = {}
     for code in re.findall(r'9\.\d+', ff.get('SFTY', '')):
         sfty[code] = SFTY_MEANING.get(code, 'Safety tip (undocumented value)')
@@ -1847,36 +1851,6 @@ def bcl_band(bcl: str) -> str:
 
 
 # =========================================================================== authentication & alignment (DMARC, RFC 9989)
-def parse_auth_full(values: list[str]) -> dict:
-    """Parse the receiving server's topmost Authentication-Results."""
-    raw = ' '.join(values[0].split()) if values else ''
-    flat = header_analysis.strip_noise(raw)
-    out = {'raw': safe(raw, 900), 'spf': '', 'mailfrom': '', 'dkim': [], 'dmarc': '', 'dmarc_action': '',
-           'header_from': '', 'compauth': '', 'reason': '', 'arc': ''}
-    m = re.search(r'(?i)\bspf=(\w+)', flat)
-    if m:
-        out['spf'] = m.group(1).lower()
-    m = re.search(r'(?i)smtp\.mailfrom=([^\s;]+)', flat)
-    if m:
-        out['mailfrom'] = m.group(1).lower().strip('<>')
-    for m in re.finditer(r'(?i)\bdkim=(\w+)(?:\s*\([^)]*\))?\s*(?:header\.d=([^\s;]+))?', flat):
-        out['dkim'].append({'result': m.group(1).lower(), 'domain': (m.group(2) or '').lower()})
-    out['dmarc'], out['dmarc_action'] = dmarc_result(raw)
-    m = re.search(r'(?i)header\.from=([^\s;]+)', flat)
-    if m:
-        out['header_from'] = m.group(1).lower()
-    m = re.search(r'(?i)\bcompauth=(\w+)', flat)
-    if m:
-        out['compauth'] = m.group(1).lower()
-    m = re.search(r'(?i)\breason=(\d{3})', flat)
-    if m:
-        out['reason'] = m.group(1)
-    m = re.search(r'(?i)\barc=(\w+)', flat)
-    if m:
-        out['arc'] = m.group(1).lower()
-    return out
-
-
 def alignment(auth: dict, from_dom: str, dkim_sig_domains: list[str]) -> dict:
     org = registrable(from_dom) if from_dom else ''
     spf_aligned = bool(org and auth.get('spf') == 'pass' and auth.get('mailfrom') and
@@ -2226,16 +2200,23 @@ def _host_candidates(host: str) -> list[str]:
     if not h.isascii():
         try:
             alabel = header_analysis.ascii_lower(h.encode('idna').decode('ascii').strip('.'))
-            if 'xn--' in alabel and alabel not in out:
-                out.append(alabel)
+            out.append(alabel)
+            # Python's IDNA codec maps sharp s to ss. Also check its non-transitional A-label.
+            normalized = unicodedata.normalize('NFKC', h).lower().replace('。', '.').rstrip('.')
+            labels = [label if label.isascii() else 'xn--' + label.encode('punycode').decode('ascii')
+                      for label in normalized.split('.')]
+            out.append('.'.join(labels))
+            if any(len(candidate) > 253 or any(not 0 < len(part) <= 63 for part in candidate.split('.'))
+                   for candidate in out[1:]):
+                return []
         except (UnicodeError, ValueError):
-            pass
+            return []
     return out
 
 
 def organization_host(host: str, org_domains) -> bool:
     candidates = _host_candidates(host)
-    return any(h == domain or h.endswith('.' + domain) for h in candidates for domain in org_domains)
+    return (bool(host) and not candidates) or any(h == domain or h.endswith('.' + domain) for h in candidates for domain in org_domains)
 
 
 def block_domain(host: str, org_domains=()) -> str:

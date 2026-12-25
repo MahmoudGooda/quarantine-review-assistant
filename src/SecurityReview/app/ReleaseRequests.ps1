@@ -886,31 +886,22 @@ function Get-RrMessageHeader {
         $headerText = $headerText.Substring(0, 262144)
         $truncated = $true
     }
-    $fields = New-Object System.Collections.Generic.List[string]
-    $lines = $headerText -split '\r?\n'
-    foreach ($line in $lines) {
-        if ($line -match '^[ \t]' -and $fields.Count -gt 0) {
-            $fields[$fields.Count - 1] = $fields[$fields.Count - 1] + ' ' + $line.Trim()
-        } elseif ($line.Length -gt 0) {
-            $fields.Add($line)
-        }
-    }
-    if ($fields.Count -gt 1000) {
-        $truncated = $true
-        $trimmed = New-Object System.Collections.Generic.List[string]
-        for ($i = 0; $i -lt 1000; $i++) { $trimmed.Add($fields[$i]) }
-        $fields = $trimmed
-    }
     $kept = New-Object System.Collections.Generic.List[string]
-    $hops = 0
-    foreach ($f in $fields) {
-        if ($f -match '^(?i)Received\s*:') {
-            $hops++
-            if ($hops -gt 100) { $truncated = $true; continue }
+    $fields = 0; $hops = 0; $skip = $false
+    foreach ($line in ($headerText -split '\r\n|\n|\r')) {
+        if (-not $line.Length) { break }
+        if ($line -notmatch '^[ \t]') {
+            $fields++
+            if ($fields -gt 1000) { $truncated = $true; break }
+            $skip = $false
+            if ($line -match '^Received\s*:') {
+                $hops++
+                if ($hops -gt 100) { $truncated = $true; $skip = $true }
+            }
         }
-        $kept.Add($f)
+        if (-not $skip) { $kept.Add($line) }
     }
-    $finalHeader = ($kept.ToArray() -join "`r`n")
+    $finalHeader = $kept.ToArray() -join "`r`n"
     if ($finalHeader.Length -gt 262144) {
         $finalHeader = $finalHeader.Substring(0, 262144)
         $truncated = $true

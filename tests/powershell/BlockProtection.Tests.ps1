@@ -3,7 +3,7 @@
 BeforeAll {
     $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $names = @('Get-QraConfiguredDomain', 'Get-QraBlockTargetSet', 'Get-QraBlockReason', 'New-Check', 'Get-OrgConfigCheck', 'Test-DecisionHasIocs',
-        'Get-QraUrlEntryProblem', 'Format-QraLeftOutValue', 'Get-QraBlockEntrySet', 'Format-BlockListText',
+        'Get-QraUrlEntryProblem', 'Format-QraLeftOutValue', 'Get-QraBlockEntrySet', 'Format-BlockTime','Format-BlockListText',
         'Get-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
         'Get-DecisionInputHash', 'Read-DecisionMap', 'Get-IncomingPackages',
         'Get-IncomingPackageKey', 'Get-IncomingFileKey')
@@ -24,6 +24,14 @@ Describe 'Block protection: configuration must authorize targets' {
             domains = @('outside.example'); urls = @('hxxps://outside[.]example/path')
             sha256 = @('a' * 64); origin_ip = '192.0.2.1'; not_blocked = @()
         }
+    }
+    It 'builds single and combined headings without report controls' {
+        '{"org_domains":["corp.example"]}' | Set-Content $ConfigFile
+        $bad = @{final_decision='Delete and block'; recorded_local="2026-11-25 10:58:23`r`nextra.invalid"; iocs=$iocs}
+        Get-BlockListText $bad | Should -Not -Match 'extra.invalid'
+        Get-CombinedBlockListText @($bad,$bad) | Should -Not -Match 'extra.invalid'
+        $bad.recorded_local = '2026-02-31 00:00'
+        Get-BlockListText $bad | Should -Not -Match '2026-02-31'
     }
     It 'returns no targets when the configuration file is missing' {
         Get-QraBlockTargetSet $iocs (Join-Path $TestDrive 'missing.json') | Should -BeNullOrEmpty
@@ -250,20 +258,17 @@ Describe 'Block protection: ordinal comparison and punycode (A-label) matching' 
         $outside = Get-QraBlockTargetSet ([pscustomobject]@{ sender = 'user@other.example'; sender_domain = 'other.example'; domains = @('other.example'); urls = @(); sha256 = @() }) $ConfigFile
         $outside.sender_domain | Should -BeExactly 'other.example'
     }
-    It 'uses ordinal comparison in Get-QraBlockTargetSet so invisible or look-alike characters are not equated to ASCII domains' {
-        '{"org_domains":["corp.example","korp.example"]}' | Set-Content -LiteralPath $ConfigFile
-        $zw = 'corp.exa' + [char]0x200B + 'mple'
-        $shy = 'co' + [char]0x00AD + 'rp.example'
-        $kelvin = [string][char]0x212A + 'orp.example'
-        foreach ($fake in $zw, $shy, $kelvin) {
-            $t = [pscustomobject]@{ sender = "a@$fake"; sender_domain = $fake; domains = @($fake); urls = @(); sha256 = @() }
-            $res = Get-QraBlockTargetSet $t $ConfigFile
-            $res | Should -Not -BeNullOrEmpty -Because "ordinal comparison must not equate $fake to an ASCII org domain"
-            $res.sender_domain | Should -BeExactly $fake
-            # The TABL syntax gate still rejects every non-ASCII value.
-            $entries = Get-QraBlockEntrySet @($res)
-            @($entries.Addresses).Count | Should -Be 0
-            @($entries.LeftOut).Count | Should -Be 3
+    It 'checks every equivalent host and skips failed conversions' {
+        foreach ($domain in 'corp.example','korp.example','fass.example','xn--fa-hia.example') {
+            ('{"org_domains":["' + $domain + '"]}') | Set-Content $ConfigFile
+            $hosts = switch ($domain) {
+                'corp.example' { 'corp.exa' + [char]0x200B + 'mple'; 'co' + [char]0x00AD + 'rp.example'; [string][char]0xff43 + 'orp.example'; 'corp' + [char]0x3002 + 'example' }
+                'korp.example' { [string][char]0x212A + 'orp.example' }
+                default { 'fa' + [char]0xdf + '.example' }
+            }
+            foreach ($h in @($hosts) + @(('bad' + [char]0xd800 + '.example'))) {
+                Get-QraBlockTargetSet @{sender="a@$h";sender_domain=$h;domains=@($h);urls=@("https://$h/path")} $ConfigFile | Should -BeNullOrEmpty
+            }
         }
     }
     It 'rejects a non-ASCII Kelvin sign entry in Get-QraConfiguredDomain' {

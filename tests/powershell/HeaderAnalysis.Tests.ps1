@@ -85,7 +85,7 @@ Describe 'Header analysis: shared vectors' {
         $clean = @(
             'From: sender@corp.example'
             'Subject: Quarterly update'
-            'Authentication-Results: mx.example; spf=pass; dkim=pass; dmarc=pass; compauth=pass reason=100'
+            'Authentication-Results: spf=pass; dkim=pass; dmarc=pass; compauth=pass reason=100'
         ) -join "`r`n"
         $normal = Get-QraHeaderAnalysis -Header $clean -OrgDomains @('corp.example')
         $normal.verdict | Should -Be 'no_flags'
@@ -94,6 +94,7 @@ Describe 'Header analysis: shared vectors' {
         $cut = Get-QraHeaderAnalysis -Header $clean -OrgDomains @('corp.example') -Truncated
         $cut.verdict | Should -Be 'look_closer'
         $cut.truncated | Should -BeTrue
+        $cut.ownership | Should -Be 'unknown'
         $cut.flags | Should -Contain 'HEADER_CUT'
 
         $bad = @(

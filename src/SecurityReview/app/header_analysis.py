@@ -152,7 +152,7 @@ def configured_domains(config: dict) -> set[str]:
         return set()
     domains = set()
     for value in values:
-        domain = value.strip().rstrip('.').lower() if isinstance(value, str) else ''
+        domain = value.strip().rstrip('.').lower() if isinstance(value, str) and value.isascii() else ''
         if len(domain) > 253 or not DOMAIN_RE.fullmatch(domain):
             return set()
         if domain != 'example.com':
@@ -176,7 +176,7 @@ def split_header(text: str) -> tuple[list, bool, bool]:
             break
         if line[0] in ' \t':
             if open_field:
-                fields[-1][1] += line
+                fields[-1][1].append(line)
             else:
                 unreadable = True
             continue
@@ -188,8 +188,8 @@ def split_header(text: str) -> tuple[list, bool, bool]:
             cut = True
             break
         else:
-            fields.append([match[1], match[2]])
-    return [(name, value.strip(' \t')) for name, value in fields], cut, unreadable or not fields
+            fields.append([match[1], [match[2]]])
+    return [(name, ''.join(value).strip(' \t')) for name, value in fields], cut, unreadable or not fields
 
 
 def unfold(value: str) -> str:
@@ -197,6 +197,15 @@ def unfold(value: str) -> str:
 
 
 # ---------------------------------------------------------------- addresses
+def valid_domain(domain: str) -> bool:
+    domain = domain.removesuffix('.')
+    if len(domain) > 253 or any(not 0 < len(label) <= 63 for label in domain.split('.')):
+        return False
+    return bool(DOMAIN_RE.fullmatch(ascii_lower(domain))) if domain.isascii() else all(
+        not label.startswith('-') and not label.endswith('-')
+        for label in domain.split('.'))
+
+
 def parse_mailboxes(value: str) -> tuple[list, bool]:
     """[(raw display name, address)] of one address field, and whether its structure is broken or a group."""
     segments, buf = [], ''
@@ -253,6 +262,8 @@ def parse_mailboxes(value: str) -> tuple[list, bool]:
             name = segment
         if len(name) > 1 and name[0] == name[-1] == '"':
             name = re.sub(r'\\(.)', r'\1', name[1:-1])
+        if not valid_domain(address.rsplit('@', 1)[-1]):
+            address = ''
         boxes.append((name, address if ADDRESS_RE.fullmatch(address) else ''))
     return boxes, bool(quote or depth or angle or group)
 
@@ -343,33 +354,54 @@ def strip_noise(value: str) -> str:
 
 
 # ---------------------------------------------------------------- authentication and filtering
-def dmarc_result(value: str) -> tuple[str, str]:
-    for clause in strip_noise(value).split(';'):
-        match = re.match(r'\s*dmarc\s*=\s*([a-z]+)\b', clause, re.I)
-        if match:
-            action = re.search(r'(?<!\S)action\s*=\s*([\w.-]+)', clause[match.end():], re.I)
-            return match[1].lower(), action[1].lower() if action else ''
-    return '', ''
+AUTH_METHODS = {
+    'spf': {'pass', 'fail', 'softfail', 'neutral', 'none', 'temperror', 'permerror'},
+    'dkim': {'pass', 'fail', 'none', 'neutral', 'policy', 'temperror', 'permerror'},
+    'dmarc': {'pass', 'fail', 'none', 'bestguesspass', 'temperror', 'permerror'},
+    'compauth': {'pass', 'fail', 'softpass', 'none'},
+    'arc': {'pass', 'fail', 'none'},
+}
+
+
+def authentication(values: list) -> tuple[dict, dict, bool]:
+    """Read one raw field. Each property belongs to the method that starts its clause."""
+    raw = unfold(values[0]) if values else ''
+    clauses = strip_noise(raw).split(';')
+    summary, signatures = {}, []
+    full = dict.fromkeys(('spf', 'mailfrom', 'dmarc', 'dmarc_action', 'header_from', 'compauth', 'reason', 'arc'), '')
+    for clause in clauses:
+        method = re.match(r'\s*([a-z]+)\s*=\s*([a-z]+)(?=\s|$)', clause, re.I | re.ASCII)
+        if not method:
+            continue
+        key, value = method[1].lower(), method[2].lower()
+        if value not in AUTH_METHODS.get(key, ()) or (key != 'dkim' and key in summary):
+            continue
+        summary.setdefault(key, value)
+        params = {}
+        for prop in re.finditer(r'(?<!\S)([\w.]+)\s*=\s*([^\s;]+)', clause[method.end():], re.ASCII):
+            params.setdefault(prop[1].lower(), ascii_lower(prop[2]))
+        if key == 'dkim':
+            signatures.append({'result': value, 'domain': params.get('header.d', '')})
+        elif key == 'spf':
+            full['mailfrom'] = params.get('smtp.mailfrom', '').strip('<>')
+        elif key == 'dmarc':
+            summary['dmarc_action'] = params.get('action', '')
+            if 'header.from' in params:
+                summary['header_from'] = params['header.from']
+        elif key == 'compauth' and re.fullmatch('[0-9]{3}', params.get('reason', '')):
+            summary['reason'] = params['reason']
+    full.update(summary)
+    full['dkim'] = signatures
+    microsoft = 'compauth' in summary and bool(re.match(r'\s*(?:spf|dkim|dmarc|compauth|arc)\s*=', clauses[0], re.I | re.ASCII))
+    return summary, full, microsoft
 
 
 def parse_auth_results(values: list) -> dict:
-    """Results from the topmost Authentication-Results value only. Lower copies never fill a missing value."""
-    if not values:
-        return {}
-    clean = strip_noise(values[0])
-    out = {}
-    result, action = dmarc_result(values[0])
-    if result:
-        out.update(dmarc=result, dmarc_action=action)
-    for key in ('spf', 'dkim', 'compauth', 'arc'):
-        match = re.search(rf'(?i)(?<![^\s;]){key}\s*=\s*([a-z]+)', clean)
-        if match:
-            out[key] = match[1].lower()
-    for key, pattern in (('reason', r'reason\s*=\s*(\d+)'), ('header_from', r'header\.from\s*=\s*([^\s;]+)')):
-        match = re.search(rf'(?i)(?<![^\s;]){pattern}', clean)
-        if match:
-            out[key] = match[1]
-    return out
+    return authentication(values)[0]
+
+
+def parse_auth_full(values: list) -> dict:
+    return authentication(values)[1]
 
 
 def parse_forefront(value: str) -> dict:
@@ -445,7 +477,7 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
     reply_domain = first_domain('reply-to')
 
     results = values.get('authentication-results', [])
-    auth = parse_auth_results(results[:1])
+    auth, _, microsoft = authentication(results)
     clean = strip_noise(results[0]) if results else ''
     first_clause = clean.split(';')[0].strip()
     source = first_clause.split()[0] if first_clause and '=' not in first_clause else ''
@@ -471,9 +503,9 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
     if len(received) > MAX_HOPS:
         cut = True
     original_results = values.get('authentication-results-original', [])
-    skip_listed = bool(values.get('x-ms-exchange-externaloriginalinternetsender'))
+    skip_listed = any(v.strip() for v in values.get('x-ms-exchange-externaloriginalinternetsender', []))
     reason = auth.get('reason', '')
-    gateway_in_front, gateway_source = detect_gateway(results, original_results, skip_listed, compauth, reason)
+    gateway_in_front, gateway_source = detect_gateway(results, original_results, skip_listed, compauth if microsoft else '', reason)
     answered = bool(spf or dkim or dmarc or compauth)
     checks = (
         ('DMARC_FAIL', dmarc == 'fail'),
@@ -490,7 +522,7 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
         ('MS_BULK', category == 'BULK'),
         ('FIRST_CONTACT', '9.25' in safety),
         ('NO_AUTH', not answered),
-        ('AUTH_NOT_MICROSOFT', answered and not compauth),
+        ('AUTH_NOT_MICROSOFT', answered and not microsoft),
         ('GATEWAY_IN_FRONT', gateway_in_front),
         ('FROM_AMBIGUOUS', len(senders) != 1 or len(boxes) != 1 or broken or not address),
         ('HEADER_CUT', cut),
@@ -499,7 +531,7 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
     flags = [code for code, hit in checks if hit]
     hops = delivery_path(received)
     return {
-        'ownership': sender_ownership(senders, domains),
+        'ownership': 'unknown' if cut else sender_ownership(senders, domains),
         'fromHeaders': len(senders), 'fromMailboxes': len(boxes),
         'from': {'address': visible(address), 'domain': visible(from_domain), 'name': visible(name)},
         'subject': visible(decode_words(top('subject'))),
@@ -508,7 +540,7 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
         'senderDomain': visible(first_domain('sender')),
         'auth': {'spf': spf, 'dkim': dkim, 'dmarc': dmarc, 'dmarcAction': auth.get('dmarc_action', ''), 'compauth': compauth,
                  'reason': reason, 'reasonText': compauth_reason_text(reason), 'arc': auth.get('arc', ''), 'source': visible(source),
-                 'microsoft': bool(compauth), 'gatewaySource': gateway_source, 'skipListed': skip_listed,
+                 'microsoft': microsoft, 'gatewaySource': gateway_source, 'skipListed': skip_listed,
                  'otherCopies': max(0, len(results) - 1)},
         'filtering': {key: visible(item) for key, item in filtering.items()},
         'hops': hops, 'hopCount': len(hops),

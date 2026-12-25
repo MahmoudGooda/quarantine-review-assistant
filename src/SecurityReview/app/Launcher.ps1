@@ -2140,11 +2140,26 @@ function Format-BlockListText([string]$Title, $Set) {
     return (($L -join "`r`n").TrimEnd())
 }
 
+function Format-BlockTime($Value) {
+    $time = [datetime]::MinValue
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    if ($Value -is [string] -and $Value -cnotmatch '[^0-9: -]') {
+        foreach ($format in 'yyyy-MM-dd HH:mm:ss','yyyy-MM-dd HH:mm') {
+            if ([datetime]::TryParseExact($Value, $format, $culture, 'None', [ref]$time)) {
+                return $time.ToString($format, $culture)
+            }
+        }
+    }
+    return ''
+}
+
 function Get-BlockListText($d) {
     if ($d.final_decision -ne 'Delete and block') { return '' }
     $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
     if (-not $io) { return '' }
-    Format-BlockListText "# Block list from Quarantine Review Assistant - $($d.recorded_local) - decision: $($d.final_decision)" (Get-QraBlockEntrySet @($io))
+    $time = Format-BlockTime $d.recorded_local
+    if (-not $time) { $time = 'time unknown' }
+    Format-BlockListText "# Block list from Quarantine Review Assistant - $time - decision: Delete and block" (Get-QraBlockEntrySet @($io))
 }
 
 # One block list for several decisions: the union of their values (senders and domains lower-cased), each value once, every section sorted. One record gives
@@ -2154,7 +2169,8 @@ function Get-CombinedBlockListText($records) {
     if (-not $recs.Count) { return '' }
     if ($recs.Count -eq 1) { return (Get-BlockListText $recs[0]) }
     $targets = @($recs | ForEach-Object { Get-QraBlockTargetSet $_.iocs $ConfigFile })
-    $newest = ($recs | ForEach-Object { [string]$_.recorded_local } | Sort-Object | Select-Object -Last 1)
+    $newest = ($recs | ForEach-Object { Format-BlockTime $_.recorded_local } | Sort-Object | Select-Object -Last 1)
+    if (-not $newest) { $newest = 'time unknown' }
     Format-BlockListText "# Block list from Quarantine Review Assistant - $($recs.Count) decisions, newest recorded $newest" (Get-QraBlockEntrySet $targets -Combined)
 }
 

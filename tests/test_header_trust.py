@@ -1,5 +1,6 @@
 """The Sandbox analyzer follows the same header trust and ownership rules as the host (synthetic messages)."""
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,31 @@ def message(result):
 
 def codes(result):
     return {f['code'] for f in result['findings']}
+
+
+@pytest.mark.parametrize('host,org', [
+    ('ｃorp.example', 'corp.example'), ('corp。example', 'corp.example'),
+    ('faß.example', 'fass.example'), ('faß.example', 'xn--fa-hia.example'),
+    ('bad\ud800.example', 'corp.example'),
+])
+def test_ascii_host_equivalents(host, org):
+    assert not analyzer.block_domain(host, [org])
+
+
+@pytest.mark.parametrize('path', sorted((Path(__file__).parent / 'vectors/headers').glob('review-*.json')), ids=lambda p: p.stem)
+def test_real_analyzer_review_vectors(tmp_path, path):
+    vector = json.loads(path.read_text(encoding='utf-8'))
+    result = review(tmp_path, [line.split(': ', 1) for line in vector['header']], vector['orgDomains'])
+    info = message(result)
+    expected = vector['expected']
+    if 'ownership' in expected:
+        assert info['ownership'] == expected['ownership']
+    for flag in expected.get('flags', []):
+        assert flag in codes(result)
+    if path.stem in {'review-third-party', 'review-unknown', 'review-encoded', 'review-method', 'review-malformed'}:
+        assert not info['alignment']['aligned']
+        assert result['decision']['outcome'] != 'RELEASE'
+        assert result['decision']['scorecard'][0]['status'] != 'green'
 
 
 def test_a_lower_authentication_header_never_fills_a_missing_value(tmp_path):
