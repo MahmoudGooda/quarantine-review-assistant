@@ -387,7 +387,11 @@ if ($Inbox) {
     if ($Screenshot) { $iwArgs['Screenshot'] = $Screenshot }
     if ($ScreenshotDpi -gt 0) { $iwArgs['ScreenshotDpi'] = $ScreenshotDpi }
     if ($ScreenshotSize) { $iwArgs['ScreenshotSize'] = $ScreenshotSize }
-    if ($startGui) { $iwArgs['SkipMutex'] = $true }
+    if ($startGui) {
+        $iwArgs['SkipMutex'] = $true
+        # InboxWindow runs in its own script scope. Share the actual splash handles.
+        $iwArgs['LauncherSplash'] = @{ State = $script:SplashState; Form = $script:Splash }
+    }
     try {
         & (Join-Path $PSScriptRoot 'InboxWindow.ps1') @iwArgs
         $iwExit = $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 })

@@ -10,7 +10,8 @@ param(
     [int]$ScreenshotDpi = 0,
     [string]$ScreenshotSize = '',
     [switch]$NoAutoStart,
-    [switch]$SkipMutex
+    [switch]$SkipMutex,
+    [hashtable]$LauncherSplash
 )
 
 $script:InboxVersion = '2.3.5'
@@ -48,7 +49,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ }
 if ($Screenshot) { $env:QRA_DPI_MODE = 'system' }
-if (Get-Command Set-LauncherSplashStatus -ErrorAction SilentlyContinue) { Set-LauncherSplashStatus 'Loading the interface...' }
+if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Loading the interface...' }
 . (Join-Path $PSScriptRoot 'QraUi.ps1')
 . (Join-Path $PSScriptRoot 'ReleaseRequests.ps1')
 . (Join-Path $PSScriptRoot 'InboxState.ps1')
@@ -118,6 +119,9 @@ function Sync-InboxTip($Ctx, $Ctl, [string]$Text) {
     if (-not $Ctl -or -not $Ctx.Tip) { return }
     if ($Ctx.Tip.GetToolTip($Ctl) -ne $Text) { $Ctx.Tip.SetToolTip($Ctl, $Text) }
     if ($Ctx.DisabledTips) {
+        if ($Ctx.ActiveDisabledTipCtl -eq $Ctl -and ($Ctl.Enabled -or -not $Text -or $Ctx.DisabledTips[$Ctl] -ne $Text)) {
+            Clear-InboxDisabledTip $Ctx $Ctl.Parent
+        }
         if ($Text -and -not $Ctl.Enabled) { $Ctx.DisabledTips[$Ctl] = $Text }
         else { [void]$Ctx.DisabledTips.Remove($Ctl) }
     }
@@ -128,9 +132,10 @@ function Sync-InboxDisabledTipHover($Ctx, $Parent, [int]$X, [int]$Y) {
     $hit = $Parent.GetChildAtPoint((New-Object System.Drawing.Point($X, $Y)), [System.Windows.Forms.GetChildAtPointSkip]::Invisible)
     if ($hit -and -not $hit.Enabled -and $Ctx.DisabledTips.ContainsKey($hit)) {
         $msg = [string]$Ctx.DisabledTips[$hit]
-        if (-not [object]::ReferenceEquals($Ctx.ActiveDisabledTipCtl, $hit) -or $Ctx.Tip.GetToolTip($Parent) -ne $msg) {
+        if (-not [object]::ReferenceEquals($Ctx.ActiveDisabledTipCtl, $hit)) {
+            if ($Ctx.ActiveDisabledTipCtl) { Clear-InboxDisabledTip $Ctx $Ctx.ActiveDisabledTipCtl.Parent }
             $Ctx.ActiveDisabledTipCtl = $hit
-            $Ctx.Tip.SetToolTip($Parent, $msg)
+            $Ctx.HoverTip.Show($msg, $Parent, $hit.Left, ($hit.Bottom + (S 4)))
         }
         return
     }
@@ -139,8 +144,10 @@ function Sync-InboxDisabledTipHover($Ctx, $Parent, [int]$X, [int]$Y) {
 
 function Clear-InboxDisabledTip($Ctx, $Parent) {
     if (-not $Ctx -or -not $Parent -or -not $Ctx.Tip) { return }
-    if ($Ctx.ActiveDisabledTipCtl -and [object]::ReferenceEquals($Ctx.ActiveDisabledTipCtl.Parent, $Parent)) { $Ctx.ActiveDisabledTipCtl = $null }
-    if ($Ctx.Tip.GetToolTip($Parent)) { $Ctx.Tip.SetToolTip($Parent, '') }
+    if ($Ctx.ActiveDisabledTipCtl -and [object]::ReferenceEquals($Ctx.ActiveDisabledTipCtl.Parent, $Parent)) {
+        $Ctx.HoverTip.Hide($Parent)
+        $Ctx.ActiveDisabledTipCtl = $null
+    }
 }
 
 function Get-InboxDateTick($Val) {
@@ -349,6 +356,11 @@ function Step-InboxScanResult($Ctx) {
     if (-not $Ctx.ScanWork -or -not (Test-QraWork $Ctx.ScanWork)) { return $false }
     $res = Complete-InboxAnyWork $Ctx.ScanWork
     $Ctx.ScanWork = $null
+    if ($Ctx.ScanBeforeImport) {
+        $Ctx.ScanBeforeImport = $false
+        $Ctx.LocalDirty = $true
+        return $false
+    }
     if ($res.Error) { return $false }
     $out = @($res.Output | Where-Object { $_ -and $_.PSObject.Properties['Files'] }) | Select-Object -Last 1
     if (-not $out) { return $false }
@@ -427,7 +439,9 @@ function Sync-InboxLayout($Ctx) {
             $k.BtnNotice.SetBounds(($nbEdge - $nbW1), (S 6), $nbW1, (S 34))
             $nbEdge = $k.BtnNotice.Left - (S 12)
         }
-        $k.LblNotice.SetBounds((S 14), (S 11), [Math]::Max((S 80), ($nbEdge - (S 14))), (S 24))
+        $k.SpNotice.SetBounds((S 12), (S 11), (S 24), (S 24))
+        $left = if ($k.SpNotice.Visible) { S 46 } else { S 14 }
+        $k.LblNotice.SetBounds($left, (S 11), [Math]::Max((S 80), ($nbEdge - $left)), (S 24))
         $contentTop += $nbH + (S 8)
     }
 
@@ -437,7 +451,8 @@ function Sync-InboxLayout($Ctx) {
         $errH = if ($k.LblEmptyErr.Visible -and $k.LblEmptyErr.Text) { [Math]::Max((S 20), (Measure-Wrapped $k.LblEmptyErr.Text $k.LblEmptyErr.Font ($ecW - (S 48))) + (S 2)) } else { 0 }
         $ecH = if ($errH -gt 0) { (S 162) + $errH } else { S 184 }
         $k.EmptyCard.SetBounds([int](($cw - $ecW) / 2), ($contentTop + [Math]::Max((S 12), [int](($areaBottom - $contentTop - $ecH) / 2))), $ecW, $ecH)
-        $k.LblEmpty.SetBounds((S 24), (S 36), ($ecW - (S 48)), (S 44))
+        $labelTop = if ($k.BtnEmptyPri.Visible) { S 36 } else { S 66 }
+        $k.LblEmpty.SetBounds((S 24), $labelTop, ($ecW - (S 48)), (S 52))
         $ebW1 = [Math]::Max((S 124), (Get-InboxTextWidth $k.BtnEmptyPri.Text $k.BtnEmptyPri.Font) + (S 36))
         $ebW2 = if ($k.BtnEmptySec.Visible) { [Math]::Max((S 116), (Get-InboxTextWidth $k.BtnEmptySec.Text $k.BtnEmptySec.Font) + (S 32)) } else { 0 }
         $gap = S 12
@@ -570,27 +585,79 @@ function Sync-InboxActionBtn($Ctx, $Btn, [string]$Text, [bool]$Visible) {
     Sync-InboxTip -Ctx $Ctx -Ctl $Btn -Text $reason
 }
 
+function Test-InboxPreviousSignIn($Ctx) {
+    if (-not $Ctx.StoppingConnect) { return $false }
+    if ($Ctx.PreviousFrame -and @(Get-RrSignInFrames) -notcontains $Ctx.PreviousFrame) {
+        $Ctx.PreviousFrame = 0
+    }
+    if ($Ctx.PreviousFrame -or -not $Ctx.StoppingConnect.IsCompleted) { return $true }
+    $Ctx.StoppingConnect = $null
+    $Ctx.WaitingForClose = $false
+    return $false
+}
+
 function Invoke-InboxConnect($Ctx) {
-    if ($Ctx.Work -and $Ctx.WorkKind -eq 'connect') { return }
+    if ($Ctx.ConnectState -eq 'working' -or $Ctx.WorkKind -eq 'connect') { return }
+    if (Test-InboxPreviousSignIn $Ctx) {
+        $Ctx.WaitingForClose = $true
+        Sync-InboxDetail $Ctx
+        $Ctx.Form.Update()
+        if ($Ctx.PreviousFrame) { [void](Invoke-RrBringToFront $Ctx.PreviousFrame) }
+        return
+    }
     if ($Ctx.Work -and $Ctx.WorkKind -eq 'list') { Invoke-InboxListCancel $Ctx }
     $Ctx.PrevConnectState = @{ SignedIn = [bool]$Ctx.SignedIn; Phase = [string]$Ctx.Phase; TenantDomain = [string]$Ctx.TenantDomain; TenantKey = [string]$Ctx.TenantKey; Session = $Ctx.Session }
     $Ctx.Session = $null
     $Ctx.SessionGen++; $Ctx.WorkSessionGen = $Ctx.SessionGen; $Ctx.ConnectState = 'working'; $Ctx.Phase = 'SigningIn'; $Ctx.BannerText = ''; $Ctx.LastConnectError = ''; $Ctx.WorkKind = 'connect'
-    Start-RrSignInWatch $Ctx; Enable-RrForeground
-    $Ctx.Session = New-RrSession (Get-RrSessionFunctionNames)
-    $script = if ($Ctx.ConnectScript) { $Ctx.ConnectScript } else {
-        $cs = Get-RrConnectScript
-        [scriptblock]::Create($cs.ToString() + "`r`n`$caps = Get-RrCapabilitySet; `$ten = Get-RrConnectionTenant; [pscustomobject]@{ Capabilities = `$caps; TenantDomain = `$ten.TenantDomain; TenantKey = `$ten.TenantKey }")
-    }
-    $Ctx.Work = Invoke-RrStep $Ctx.Session $script @{}
     Sync-InboxDetail $Ctx
+    $Ctx.Form.Update()
+    try {
+        Start-RrSignInWatch $Ctx; Enable-RrForeground
+        $Ctx.Session = New-RrSession (Get-RrSessionFunctionNames)
+        $script = if ($Ctx.ConnectScript) { $Ctx.ConnectScript } else {
+            $cs = Get-RrConnectScript
+            [scriptblock]::Create($cs.ToString() + "`r`n`$caps = Get-RrCapabilitySet; `$ten = Get-RrConnectionTenant; [pscustomobject]@{ Capabilities = `$caps; TenantDomain = `$ten.TenantDomain; TenantKey = `$ten.TenantKey }")
+        }
+        $Ctx.Work = Invoke-RrStep $Ctx.Session $script @{}
+    } catch {
+        Invoke-InboxConnectCancel $Ctx
+        throw
+    }
+}
+
+function Reset-InboxSignInWatch($Ctx) {
+    $Ctx.SignInUntil = $null
+    $Ctx.SignInLatest = [int64]0
+    $Ctx.SignInOld = @{}
+    $Ctx.SignInSeen = @{}
+    # The broker owns its prompts. Restore Inbox focus without closing other apps' windows.
+    if ($Ctx.Form.Visible -and $Ctx.Form.WindowState -ne 'Minimized') { $Ctx.Form.Activate() }
 }
 
 function Invoke-InboxConnectCancel($Ctx) {
-    if (-not $Ctx.Work -or $Ctx.WorkKind -ne 'connect') { return }
-    $w = $Ctx.Work; $w.Cancelled = $true; $sess = $Ctx.Session
+    if ($Ctx.WorkKind -ne 'connect') { return }
+    $w = $Ctx.Work; $sess = $Ctx.Session
+    if ($w) {
+        $w.Cancelled = $true
+        $Ctx.StoppingConnect = $w.Handle
+        # A fast cancel can precede the first watcher tick. Never fall back to a pre-existing prompt.
+        $fresh = @(Get-RrSignInFrames | Where-Object { -not $Ctx.SignInOld.ContainsKey([string]$_) })
+        $Ctx.PreviousFrame = if ($fresh -contains $Ctx.SignInLatest) { $Ctx.SignInLatest }
+            elseif ($fresh.Count -eq 1) { $fresh[0] } else { 0 }
+        if ($script:UiNative -and $fresh.Count -and $Ctx.Form.IsHandleCreated -and -not $w.Handle.IsCompleted) {
+            try {
+                $inbox = $Ctx.Form.Handle
+                $owned = @($fresh | Where-Object { [QraUi.Native]::IsInboxPrompt([IntPtr]$_, $inbox) })
+                if ($owned.Count -eq 1) {
+                    $Ctx.PreviousFrame = $owned[0]
+                    [void][QraUi.Native]::RequestInboxPromptClose([IntPtr]$owned[0], $inbox)
+                }
+            } catch { $null = $_ } # Still cancel the pipeline and retain the retry notice.
+        }
+    }
     $Ctx.SessionGen++; $Ctx.Work = $null; $Ctx.WorkKind = ''; $Ctx.ConnectState = 'idle'; $Ctx.Session = $null
     if ($sess) { try { Close-RrSession $sess -TimeoutMs 500 } catch { $null = $_ } }
+    Reset-InboxSignInWatch $Ctx
     $prev = $Ctx.PrevConnectState; $Ctx.PrevConnectState = $null
     if ($prev) {
         $Ctx.SignedIn = [bool]$prev.SignedIn; $Ctx.Phase = [string]$prev.Phase; $Ctx.TenantDomain = [string]$prev.TenantDomain; $Ctx.TenantKey = [string]$prev.TenantKey; $Ctx.Session = $prev.Session
@@ -626,6 +693,10 @@ function Invoke-InboxSignOut($Ctx) {
 }
 
 function Step-InboxSessionWork($Ctx) {
+    if ($Ctx.WaitingForClose) {
+        $oldFrame = $Ctx.PreviousFrame
+        if (-not (Test-InboxPreviousSignIn $Ctx) -or $oldFrame -ne $Ctx.PreviousFrame) { Sync-InboxDetail $Ctx }
+    }
     $w = $Ctx.Work
     if (-not $w) { return }
     if (-not $w.Handle.IsCompleted) { if ($Ctx.WorkKind -eq 'connect') { Step-RrSignInWatch $Ctx }; return }
@@ -635,6 +706,7 @@ function Step-InboxSessionWork($Ctx) {
     if ($w.Cancelled -or $ws -ne $Ctx.SessionGen -or ($kind -eq 'list' -and $wl -ne $Ctx.ListGen)) { return }
     if ($kind -eq 'connect') {
         $Ctx.ConnectState = 'done'
+        Reset-InboxSignInWatch $Ctx
         if ($res.Error) {
             $Ctx.SignedIn = $false
             $isCancel = (Test-RrSignInCancel $res.Error)
@@ -677,6 +749,44 @@ function Step-InboxSessionWork($Ctx) {
     }
 }
 
+function Import-InboxFile($Ctx, [string[]]$Paths) {
+    $dir = [IO.Directory]::CreateDirectory($Ctx.Incoming)
+    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Incoming must be a regular folder.' }
+    $skipped = 0
+    foreach ($path in $Paths) {
+        try {
+            $file = [IO.FileInfo]::new($path)
+            if (-not $file.Exists -or $file.Extension -notin '.zip', '.eml' -or
+                ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $skipped++
+                continue
+            }
+            # Copy without opening the package or replacing a previous review input.
+            [IO.File]::Copy($file.FullName, [IO.Path]::Combine($dir.FullName, $file.Name), $false)
+        } catch { $skipped++ }
+    }
+    $Ctx.BannerText = if ($skipped) { "Skipped $skipped file(s). Check for duplicate names, unsupported files or access errors." } else { '' }
+    # An older background scan must not remove the newly imported rows.
+    $Ctx.ScanBeforeImport = [bool]$Ctx.ScanWork
+    $Ctx.LocalDirty = $true
+    $Ctx.LocalFiles = @(Get-InboxLocalFile $Ctx.Incoming)
+    Sync-InboxRow $Ctx
+}
+
+function Show-InboxFilePicker($Ctx) {
+    $picker = New-Object System.Windows.Forms.OpenFileDialog
+    try {
+        $picker.Title = 'Copy quarantine files to Incoming'
+        $picker.Filter = 'Quarantine files (*.zip, *.eml)|*.zip;*.eml'
+        $picker.Multiselect = $true
+        $picker.RestoreDirectory = $true
+        $picker.DereferenceLinks = $false
+        if ($picker.ShowDialog($Ctx.Form) -eq [Windows.Forms.DialogResult]::OK) {
+            Import-InboxFile $Ctx $picker.FileNames
+        }
+    } finally { $picker.Dispose() }
+}
+
 function Invoke-InboxAction($Ctx, [string]$Text) {
     $Ctx.BannerText = ''
     switch ($Text) {
@@ -685,8 +795,14 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
         'Refresh'                  { Invoke-InboxListLoad $Ctx }
         'Cancel'                   { if ($Ctx.WorkKind -eq 'connect') { Invoke-InboxConnectCancel $Ctx } else { Invoke-InboxListCancel $Ctx } }
         'Open Defender quarantine' { Start-Process $script:InboxQuarantineUrl }
-        'Show sign-in window'      { [void](Show-RrSignIn $Ctx) }
-        'Add files'                { New-Item -ItemType Directory -Force -Path $Ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $Ctx.Incoming + '"') }
+        'Show sign-in window'      {
+            if ($Ctx.WaitingForClose) {
+                if ((Test-InboxPreviousSignIn $Ctx) -and $Ctx.PreviousFrame) { [void](Invoke-RrBringToFront $Ctx.PreviousFrame) }
+                Sync-InboxDetail $Ctx
+            }
+            elseif ($Ctx.WorkKind -eq 'connect') { [void](Show-RrSignIn $Ctx) }
+        }
+        'Add files'                { Show-InboxFilePicker $Ctx }
     }
 }
 
@@ -695,26 +811,53 @@ function Sync-InboxDetail($Ctx) {
     $view = Get-QraInboxViewState -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending
     $Ctx.LastView = $view
     $expired = ($Ctx.Phase -eq 'SessionExpired')
-    $k.LblAuth.Text = if ($expired) { 'Session expired' } elseif ($Ctx.SignedIn) { $(if ($Ctx.TenantDomain) { "Signed in to $($Ctx.TenantDomain)" } else { 'Signed in' }) } else { 'Not signed in' }
+    $k.LblAuth.Text = if ($Ctx.Phase -eq 'SigningIn') { 'Signing in...' }
+        elseif ($expired) { 'Session expired' }
+        elseif ($Ctx.SignedIn -and $Ctx.TenantDomain) { "Signed in to $($Ctx.TenantDomain)" }
+        elseif ($Ctx.SignedIn) { 'Signed in' }
+        else { 'Not signed in' }
     $k.BtnHdrSignIn.Visible = ((-not $Ctx.SignedIn) -or $expired) -and (-not $view.HideHeaderSignIn)
     $k.BtnHdrSignIn.Enabled = ($Ctx.ModuleInstalled -and $Ctx.Phase -ne 'SigningIn')
     $k.BtnRefresh.Enabled = ($Ctx.SignedIn -and (-not $expired) -and $Ctx.Capabilities.List -and $Ctx.Phase -notin @('Loading', 'SigningIn'))
     $k.BtnAddFiles.Enabled = $true
-    $k.MenuSignOut.Enabled = [bool]$Ctx.SignedIn
+    $k.MenuSignOut.Enabled = $Ctx.SignedIn -and $Ctx.Phase -ne 'SigningIn'
     $k.LblCapNotice.Text = [string]$view.CapNotice
     $k.LblCapNotice.Visible = [bool]$view.CapNotice
 
     $emptyMode = ($Ctx.Rows.Count -eq 0 -and (-not $Ctx.SignedIn -or $Ctx.Phase -in @('Loading', 'ListFailed', 'SignInFailed', 'SigningIn', 'SessionExpired')))
     $noListBar = ($Ctx.SignedIn -and (-not $expired) -and (-not $Ctx.Capabilities.List))
-    $hasPhaseNotice = [bool]$view.NoticeText
+    $busy = $Ctx.Phase -in @('SigningIn', 'Loading')
+    $moveActions = $busy -and -not $view.NoticeText
+    $notice = [string]$view.NoticeText
+    $na = @($view.NoticeActions)
+    if ($moveActions) {
+        $notice = [string]$view.DetailLines[0]
+        $na = @($view.PrimaryAction) + @($view.SecondaryActions)
+    }
+    if ($Ctx.WaitingForClose) {
+        $busy = $true
+        $notice = 'Close the previous Microsoft sign-in window to try again.'
+        $na = @('Show sign-in window')
+        if (-not $Ctx.PreviousFrame) {
+            $notice = 'Waiting for the previous Microsoft sign-in to finish closing...'
+            $na = @()
+        }
+    }
+    $k.SpNotice.Visible = $busy
+    Set-QraSpinner $k.SpNotice $busy $notice
+    $k.NoticeBar.BackColor = if ($script:QraHighContrast) { $C.Card }
+        elseif ($busy) { [Drawing.Color]::FromArgb(226, 239, 255) }
+        else { [Drawing.Color]::FromArgb(236, 238, 242) }
+    $k.SpNotice.BackColor = $k.NoticeBar.BackColor
+    $k.LblNotice.BackColor = $k.NoticeBar.BackColor
+    $hasPhaseNotice = [bool]$notice
     $k.NoticeBar.Visible = ($hasPhaseNotice -or $noListBar)
     $sel = @($Ctx.Rows | Where-Object { $Ctx.SelectedKeys -contains $_.Key })
     $connectTip = if ($Ctx.Phase -eq 'SignInFailed' -and $Ctx.LastConnectError) { [string]$Ctx.LastConnectError } else { '' }
     if ($hasPhaseNotice) {
-        $na = @($view.NoticeActions)
-        $k.LblNotice.Text = [string]$view.NoticeText
+        $k.LblNotice.Text = $notice
         Sync-InboxTip -Ctx $Ctx -Ctl $k.LblNotice -Text $connectTip
-        $k.BtnNotice.Variant = 'Secondary'
+        $k.BtnNotice.Variant = if ($moveActions) { 'Primary' } else { 'Secondary' }
         Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnNotice -Text ([string]$na[0]) -Visible ($na.Count -ge 1)
         Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnNotice2 -Text ([string]$na[1]) -Visible ($na.Count -ge 2)
     } elseif ($noListBar) {
@@ -733,14 +876,16 @@ function Sync-InboxDetail($Ctx) {
     $k.List.Visible = (-not $emptyMode)
     $k.DetailCard.Visible = (-not $emptyMode)
     if ($emptyMode) {
-        $k.LblEmpty.Text = ($view.DetailLines -join ' ')
+        $k.LblEmpty.Text = if ($Ctx.Phase -eq 'SigningIn') { 'Complete sign-in in the Microsoft window.' }
+            elseif ($Ctx.Phase -eq 'Loading') { 'Checking quarantine for release requests...' }
+            else { $view.DetailLines -join ' ' }
         Sync-InboxTip -Ctx $Ctx -Ctl $k.LblEmpty -Text $connectTip
         $k.LblEmptyErr.Text = [string]$Ctx.BannerText
         $k.LblEmptyErr.Visible = [bool]$Ctx.BannerText
-        Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnEmptyPri -Text $view.PrimaryAction -Visible ([bool]$view.PrimaryAction)
+        Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnEmptyPri -Text $view.PrimaryAction -Visible ([bool]$view.PrimaryAction -and -not $moveActions)
         $emptySec = @($view.SecondaryActions) | Select-Object -First 1
         $k.BtnEmptySec.Glyph = if ($emptySec -eq 'Add files') { $QraGlyph.Folder } else { '' }
-        Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnEmptySec -Text ([string]$emptySec) -Visible ([bool]$emptySec)
+        Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnEmptySec -Text ([string]$emptySec) -Visible ([bool]$emptySec -and -not $moveActions)
         Sync-InboxLayout $Ctx
         return
     }
@@ -749,7 +894,11 @@ function Sync-InboxDetail($Ctx) {
         $r = $sel[0]
         $k.LblDetTitle.Text = if ($r.Subject) { [string]$r.Subject } else { [string]$r.FileName }
         $sub = if ($r.IsLocal) { '' } else {
-            $rcpt = if ($r.Recipients.Count -gt 0) { " to $($r.Recipients[0])" } else { '' }
+            $addresses = @(foreach ($recipient in $r.Recipients) {
+                if ($recipient -is [string]) { $recipient }
+                elseif ($recipient.Address) { [string]$recipient.Address }
+            })
+            $rcpt = if ($addresses.Count) { " to $($addresses -join ', ')" } else { '' }
             "$($r.Sender)$rcpt"
         }
         $k.LblDetSub.Text = $sub
@@ -757,6 +906,7 @@ function Sync-InboxDetail($Ctx) {
         $k.LblDetTitle.Text = if ($view.Heading) { $view.Heading } else { 'Inbox' }
         $k.LblDetSub.Text = ''
     }
+    Sync-InboxTip $Ctx $k.LblDetSub $k.LblDetSub.Text
     $lines = @($view.DetailLines | Where-Object { $_ -and (-not $noListBar -or $_ -ne 'Your role cannot list messages here.') })
     $d1 = if ($lines.Count -ge 1) { [string]$lines[0] } else { '' }
     $d2 = if ($lines.Count -ge 2) { [string]$lines[1] } else { '' }
@@ -764,9 +914,9 @@ function Sync-InboxDetail($Ctx) {
     $k.LblDetail1.Text = $d1; $k.LblDetail2.Text = $d2
     Sync-InboxTip -Ctx $Ctx -Ctl $k.LblDetail1 -Text $(if ($view.DetailTooltip) { [string]$view.DetailTooltip } else { $connectTip })
     $showDetPri = [bool]$view.PrimaryAction -and (-not ($noListBar -and $sel.Count -eq 0 -and $view.PrimaryAction -eq 'Open Defender quarantine'))
-    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnPrimary -Text $view.PrimaryAction -Visible $showDetPri
+    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnPrimary -Text $view.PrimaryAction -Visible ($showDetPri -and -not $moveActions)
     $secBtnText = @($view.SecondaryActions | Where-Object { $_ -ne 'Add files' -and (-not $noListBar -or $_ -ne 'Open Defender quarantine') }) | Select-Object -First 1
-    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnSec1 -Text ([string]$secBtnText) -Visible ([bool]$secBtnText)
+    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnSec1 -Text ([string]$secBtnText) -Visible ([bool]$secBtnText -and -not $moveActions)
     Sync-InboxLayout $Ctx
 }
 
@@ -789,6 +939,9 @@ function Initialize-InboxWindow {
     Set-QraWindowChrome $form -NoAppId:([bool]$NoAutoStart)
 
     $tip = New-Object System.Windows.Forms.ToolTip
+    $tip.AutoPopDelay = 10000
+    $hoverTip = New-Object System.Windows.Forms.ToolTip
+    $hoverTip.ShowAlways = $true
     $header = New-Object System.Windows.Forms.Panel; $header.BackColor = $C.Header
     $title = New-Object System.Windows.Forms.Label; $title.Text = 'Inbox'; $title.Font = New-Font 15 'Bold' 'Display'; $title.ForeColor = $C.HeaderText; $title.BackColor = $C.Header; $title.TextAlign = 'MiddleLeft'
     $lblAuth = New-Object System.Windows.Forms.Label; $lblAuth.Font = New-Font 9.5; $lblAuth.ForeColor = $C.HeaderSub; $lblAuth.BackColor = $C.Header; $lblAuth.TextAlign = 'MiddleRight'
@@ -806,12 +959,12 @@ function Initialize-InboxWindow {
     $menu = New-Object System.Windows.Forms.ContextMenuStrip
     $miSignOut = $menu.Items.Add('Sign out')
 
-    $greySoft = [System.Drawing.Color]::FromArgb(236, 238, 242)
-    $noticeBar = New-Object System.Windows.Forms.Panel; $noticeBar.BackColor = $greySoft; $noticeBar.Visible = $false
-    $lblNotice = New-Object System.Windows.Forms.Label; $lblNotice.Font = New-Font 9.5; $lblNotice.ForeColor = $C.Text; $lblNotice.BackColor = $greySoft; $lblNotice.TextAlign = 'MiddleLeft'
+    $noticeBar = New-Object System.Windows.Forms.Panel; $noticeBar.Visible = $false
+    $lblNotice = New-Object System.Windows.Forms.Label; $lblNotice.Font = New-Font 10 'Bold'; $lblNotice.ForeColor = $C.Text; $lblNotice.TextAlign = 'MiddleLeft'
     $btnNotice = New-QraButton 'Open Defender quarantine' 'Secondary'; $btnNotice.Font = New-Font 9.5; $btnNotice.AccessibleName = 'Open Defender quarantine'
     $btnNotice2 = New-QraButton '' 'Secondary'; $btnNotice2.Font = New-Font 9.5; $btnNotice2.AccessibleName = 'Notice action'; $btnNotice2.Visible = $false
-    $noticeBar.Controls.AddRange(@($lblNotice, $btnNotice, $btnNotice2))
+    $spNotice = New-QraSpinner 24
+    $noticeBar.Controls.AddRange(@($spNotice, $lblNotice, $btnNotice, $btnNotice2))
 
     $emptyCard = New-QraCard; $emptyCard.Visible = $false
     $lblEmpty = New-Object System.Windows.Forms.Label; $lblEmpty.Font = New-Font 11 'Bold'; $lblEmpty.ForeColor = $C.Text; $lblEmpty.BackColor = $C.Card; $lblEmpty.TextAlign = 'MiddleCenter'
@@ -850,14 +1003,15 @@ function Initialize-InboxWindow {
         Watchers = @{}; LocalDirty = $true; NextPollAt = [DateTime]::UtcNow; LastView = $null; Populating = $false
         SortCol = 'Received'; SortDesc = $true; LocalTimer = $null
         Session = $null; Work = $null; WorkKind = ''; BannerText = ''; BannerTone = 'Neutral'
-        DisabledTips = @{}; ActiveDisabledTipCtl = $null; LastConnectError = ''
+        DisabledTips = @{}; ActiveDisabledTipCtl = $null; HoverTip = $hoverTip; LastConnectError = ''
+        StoppingConnect = $null; PreviousFrame = 0; WaitingForClose = $false
         SessionGen = 0; ListGen = 0; WorkSessionGen = 0; WorkListGen = 0; ConnectState = 'idle'; PrevConnectState = $null
         SignInOld = @{}; SignInSeen = @{}; SignInLatest = [int64]0; SignInUntil = $null
         ConnectScript = $null; ListScript = $null
         Ctl = @{
             Header = $header; Title = $title; LblAuth = $lblAuth; BtnHdrSignIn = $btnHdrSignIn; LinkSetup = $linkSetup
             BtnRefresh = $btnRefresh; BtnAddFiles = $btnAddFiles; LblCapNotice = $lblCapNotice; BtnMore = $btnMore; MenuSignOut = $miSignOut
-            NoticeBar = $noticeBar; LblNotice = $lblNotice; BtnNotice = $btnNotice; BtnNotice2 = $btnNotice2
+            NoticeBar = $noticeBar; SpNotice = $spNotice; LblNotice = $lblNotice; BtnNotice = $btnNotice; BtnNotice2 = $btnNotice2
             EmptyCard = $emptyCard; LblEmpty = $lblEmpty; LblEmptyErr = $lblEmptyErr; BtnEmptyPri = $btnEmptyPri; BtnEmptySec = $btnEmptySec
             List = $lv; DetailCard = $detCard; LblDetTitle = $lblDetTitle; LblDetSub = $lblDetSub
             LblDetail1 = $lblDet1; LblDetail2 = $lblDet2; BtnPrimary = $btnPri; BtnSec1 = $btnSec1; BtnSec2 = $btnSec2
@@ -886,7 +1040,7 @@ function Initialize-InboxWindow {
     $btnHdrSignIn.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxConnect $ctx } })
     $btnRefresh.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxListLoad $ctx } })
     $miSignOut.Add_Click({ param($s); $ctx = $s.Tag; Invoke-InboxSafe $ctx { Invoke-InboxSignOut $ctx } })
-    $btnAddFiles.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { $ctx.BannerText = ''; New-Item -ItemType Directory -Force -Path $ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $ctx.Incoming + '"') } })
+    $btnAddFiles.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx 'Add files' } })
     $btnEmptySec.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
     $btnMore.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $ctx.MoreMenu.Show($s, 0, $s.Height) })
     $btnNotice.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
@@ -944,6 +1098,7 @@ function Close-InboxContext($Ctx) {
     }
     if ($Ctx.Session) { try { Close-RrSession $Ctx.Session } catch { $null = $_ }; $Ctx.Session = $null }
     if ($Ctx.MoreMenu) { try { $Ctx.MoreMenu.Dispose() } catch { $null = $_ } }
+    if ($Ctx.HoverTip) { $Ctx.HoverTip.Dispose() }
     if ($Ctx.Tip) { try { $Ctx.Tip.Dispose() } catch { $null = $_ } }
 }
 
@@ -998,6 +1153,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $tag = if ($ScreenshotSize) { '1366-125' } else { [string]($(if ($ScreenshotDpi -gt 0) { $ScreenshotDpi } else { 96 })) }
         foreach ($st in 'signedout', 'full', 'no-export', 'no-list', 'loading', 'error', 'module-missing', 'session-expired', 'signin-failed', 'signing-in') {
             Sync-InboxDemoState $ctx $st
+            if ($ctx.Ctl.SpNotice.Visible -and $script:UiNative) { $ctx.Ctl.SpNotice.ShowNow() }
             [System.Windows.Forms.Application]::DoEvents()
             $bmp = New-Object System.Drawing.Bitmap($ctx.Form.Width, $ctx.Form.Height)
             $ctx.Form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $ctx.Form.Width, $ctx.Form.Height)))
@@ -1029,20 +1185,20 @@ if ($MyInvocation.InvocationName -ne '.') {
         exit 0
     }
     try {
-        if (Get-Command Set-LauncherSplashStatus -ErrorAction SilentlyContinue) { Set-LauncherSplashStatus 'Building the window...' }
+        if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Building the window...' }
         $ctx = Initialize-InboxWindow -Incoming $Incoming -Reports $Reports -StateDir $StateDir -ConfigFile $ConfigFile
         [void](Register-QraDpiWindow -Form $ctx.Form -Relayout { param($f) Sync-InboxLayout $f.Tag })
         Sync-InboxLocal $ctx; Sync-InboxView $ctx
         $ctx.Form.Add_Shown({
             param($s)
-            if (Get-Command Close-LauncherSplash -ErrorAction SilentlyContinue) { Close-LauncherSplash }
+            if ($LauncherSplash.State) { $LauncherSplash.State.Close = $true }
+            if ($LauncherSplash.Form) { $LauncherSplash.Form.Close() }
             if ($s.Tag) { Sync-InboxLayout $s.Tag }
             try { $s.Activate(); $s.TopMost = $true; $s.TopMost = $false; $s.BringToFront() } catch { $null = $_ }
         })
         $noOwner = $null
         try { $noOwner = New-Object System.Windows.Forms.NativeWindow } catch { $noOwner = $null }
         if ($noOwner) { [void]$ctx.Form.ShowDialog($noOwner) } else {
-            if (Get-Command Close-LauncherSplash -ErrorAction SilentlyContinue) { Close-LauncherSplash }
             [void]$ctx.Form.ShowDialog()
         }
     } finally {

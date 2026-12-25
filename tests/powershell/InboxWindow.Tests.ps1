@@ -71,6 +71,9 @@ foreach (`$m in `$modes) {
         Sync-InboxDemoState `$ctx `$st
         Sync-InboxLayout `$ctx
         [System.Windows.Forms.Application]::DoEvents()
+        if (`$ctx.Ctl.SpNotice.Visible -ne (`$st -in 'signing-in', 'loading')) { `$issues.Add("Spinner: `$st") }
+        if (`$st -eq 'signing-in' -and (-not `$ctx.Ctl.BtnNotice.Visible -or -not `$ctx.Ctl.BtnNotice2.Visible -or `$ctx.Ctl.BtnEmptyPri.Visible)) { `$issues.Add('Missing or duplicate sign-in controls') }
+        if (`$st -eq 'loading' -and (-not `$ctx.Ctl.BtnNotice.Visible -or `$ctx.Ctl.BtnNotice.Text -ne 'Cancel')) { `$issues.Add('Missing loading cancel') }
         if (`$ctx.LastView.WordCount -gt `$maxWords) { `$maxWords = `$ctx.LastView.WordCount }
         if (`$ctx.LastView.WordCount -gt 70) { `$issues.Add("`$(`$m.Name)/`${st}: WORDS `$(`$ctx.LastView.WordCount)>70") }
         foreach (`$ctl in @(`$ctx.Ctl.BtnRefresh, `$ctx.Ctl.BtnAddFiles, `$ctx.Ctl.BtnMore, `$ctx.Ctl.BtnPrimary, `$ctx.Ctl.BtnSec1, `$ctx.Ctl.BtnSec2, `$ctx.Ctl.List, `$ctx.Ctl.LinkSetup)) {
@@ -623,6 +626,7 @@ Sync-InboxDemoState `$ctx 'no-export'
 `$ctx.Ctl.BtnPrimary.Add_Click({ `$script:priHits++ })
 `$onKey = [System.Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic,Instance')
 `$procKey = [System.Windows.Forms.Control].GetMethod('ProcessDialogKey', [Reflection.BindingFlags]'NonPublic,Instance')
+function Start-Process([string]`$FilePath) { `$script:opened = `$FilePath }
 # Focus non-primary button and press Enter
 `$null = `$btnOther.Focus()
 `$ke1 = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Enter)
@@ -636,9 +640,10 @@ Sync-InboxDemoState `$ctx 'no-export'
 `$afterList = [pscustomobject]@{ Pri = `$script:priHits; Other = `$script:otherHits }
 Close-InboxContext `$ctx
 `$f.Dispose()
-[pscustomobject]@{ BtnPri = `$afterBtn.Pri; BtnOther = `$afterBtn.Other; ListPri = `$afterList.Pri; ListOther = `$afterList.Other } | ConvertTo-Json -Compress
+[pscustomobject]@{ Opened = `$script:opened; BtnPri = `$afterBtn.Pri; BtnOther = `$afterBtn.Other; ListPri = `$afterList.Pri; ListOther = `$afterList.Other } | ConvertTo-Json -Compress
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Opened | Should -Be 'https://security.microsoft.com/quarantine'
         $r.BtnPri | Should -Be 0
         $r.BtnOther | Should -Be 1
         $r.ListPri | Should -Be 1
@@ -907,8 +912,12 @@ function Count-Primary([System.Windows.Forms.Control]`$Root) {
 # Fix 1: SigningIn offers Show sign-in window (Primary) + Cancel (Secondary); Cancel and Esc restore previous state & discard late result
 `$ctx.ConnectScript = { Start-Sleep -Milliseconds 650; [pscustomobject]@{ Capabilities = [pscustomobject]@{ List = `$true; Header = `$true; Export = `$true; AcceptedDomains = `$true }; TenantDomain = 'late.example'; TenantKey = '99999999-9999-4999-8999-999999999999' } }
 Invoke-InboxConnect `$ctx
-`$siPri = `$ctx.Ctl.BtnPrimary.Text; `$siSec = `$ctx.Ctl.BtnSec1.Text
-`$siPriOn = `$ctx.Ctl.BtnPrimary.Enabled; `$siSecOn = `$ctx.Ctl.BtnSec1.Enabled
+`$firstWork = `$ctx.Work
+Invoke-InboxConnect `$ctx
+if (`$firstWork -ne `$ctx.Work) { throw 'A second sign-in started.' }
+`$siPri = `$ctx.Ctl.BtnNotice.Text; `$siSec = `$ctx.Ctl.BtnNotice2.Text
+`$siPriOn = `$ctx.Ctl.BtnNotice.Enabled -and `$ctx.Ctl.BtnNotice.Visible
+`$siSecOn = `$ctx.Ctl.BtnNotice2.Enabled -and `$ctx.Ctl.BtnNotice2.Visible
 # Select local file while SigningIn -> window stays usable, local file keeps its own Primary, NoticeBar has Show + Cancel
 `$ctx.SelectedKeys = @(`$ctx.Rows[0].Key); Sync-InboxDetail `$ctx
 `$locSignInPri = `$ctx.Ctl.BtnPrimary.Text
@@ -1098,9 +1107,113 @@ Add-Type -AssemblyName System.Drawing
         $r.Errors | Should -BeNullOrEmpty -Because ($r.Errors -join '; ')
     }
 
+    It 'renders mixed recipients and copies supported files without overwriting existing inputs' {
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming '$TestDrive\Incoming' -Reports '$TestDrive\Reports' -StateDir '$TestDrive\State' -NoAutoStart
+try {
+    Sync-InboxDemoState `$ctx 'no-export'
+    `$ctx.Rows[0].Recipients = @([pscustomobject]@{ Address = 'a@example.org'; Kind = 'Pending' }, 'b@example.org')
+    Sync-InboxDetail `$ctx
+    `$sub = `$ctx.Ctl.LblDetSub.Text
+    Sync-InboxDemoState `$ctx 'signedout'
+    `$paths = @('$TestDrive\one.zip', '$TestDrive\two.eml', '$TestDrive\three.txt')
+    foreach (`$path in `$paths) { [IO.File]::WriteAllText(`$path, 'original') }
+    Import-InboxFile `$ctx `$paths
+    `$count = `$ctx.Rows.Count
+    [IO.File]::WriteAllText(`$paths[0], 'changed')
+    Import-InboxFile `$ctx @(`$paths[0])
+    [pscustomobject]@{ Sub = `$sub; Count = `$count; Copy = [IO.File]::ReadAllText('$TestDrive\Incoming\one.zip'); Warning = `$ctx.BannerText } | ConvertTo-Json -Compress
+} finally { Close-InboxContext `$ctx; `$ctx.Form.Dispose() }
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Sub | Should -Be 'billing@invoice-pay.example to a@example.org, b@example.org'
+        $r.Count | Should -Be 2
+        $r.Copy | Should -Be 'original'
+        $r.Warning | Should -Match 'Skipped 1'
+    }
+
     It 'contains no GetNewClosure calls in InboxWindow.ps1' {
         $src = [IO.File]::ReadAllText($script:InboxWinPath)
         @([regex]::Matches($src, 'GetNewClosure\s*\(')).Count | Should -Be 0 -Because 'GetNewClosure detaches event handlers from child script scope when launched via & from Launcher.ps1'
+    }
+
+    It 'requests close only for a unique new owned prompt via Cancel and Esc' {
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming '$TestDrive\Incoming' -Reports '$TestDrive\Reports' -StateDir '$TestDrive\State' -NoAutoStart
+`$ctx.Form.ShowInTaskbar = `$false; `$ctx.Form.Opacity = 0; `$ctx.Form.Show()
+`$script:prompts = @()
+function New-TestPrompt(`$owner) {
+    `$p = New-Object System.Windows.Forms.Form
+    `$p.ShowInTaskbar = `$false; `$p.Opacity = 0
+    if (`$owner) { `$p.Show(`$owner) } else { `$p.Show() }
+    `$script:prompts += `$p
+    `$p
+}
+try {
+    `$script:RrFrameFinder = { foreach (`$p in `$script:prompts) { if (`$p.Visible) { `$p.Handle.ToInt64() } } }
+    `$ctx.ConnectScript = { Start-Sleep -Seconds 15 }
+    `$old = New-TestPrompt `$ctx.Form
+    Invoke-InboxConnect `$ctx
+    `$first = New-TestPrompt `$ctx.Form
+    `$other = New-TestPrompt `$null
+    `$ctx.Ctl.BtnNotice2.PerformClick()
+    [System.Windows.Forms.Application]::DoEvents()
+    if (-not `$first.IsDisposed) { throw 'Cancel did not close the new owned prompt' }
+    Invoke-InboxConnect `$ctx
+    `$second = New-TestPrompt `$ctx.Form
+    `$onKey = [System.Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic,Instance')
+    [void]`$onKey.Invoke(`$ctx.Form, @([System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Escape)))
+    [System.Windows.Forms.Application]::DoEvents()
+    if (-not `$second.IsDisposed) { throw 'Esc did not close the new owned prompt' }
+    Invoke-InboxConnect `$ctx
+    `$a = New-TestPrompt `$ctx.Form
+    `$b = New-TestPrompt `$ctx.Form
+    Invoke-InboxConnectCancel `$ctx
+    [System.Windows.Forms.Application]::DoEvents()
+    [pscustomobject]@{ Old = `$old.Visible; Other = `$other.Visible; Ambiguous = `$a.Visible -and `$b.Visible; Idle = -not `$ctx.Work } | ConvertTo-Json -Compress
+} finally {
+    foreach (`$p in `$script:prompts) { `$p.Dispose() }
+    Close-InboxContext `$ctx; `$ctx.Form.Dispose()
+}
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Old | Should -BeTrue
+        $r.Other | Should -BeTrue
+        $r.Ambiguous | Should -BeTrue
+        $r.Idle | Should -BeTrue
+    }
+
+    It 'raises only the previous sign-in frame on retry and clears its progress bar after close' {
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming '$TestDrive\Incoming' -Reports '$TestDrive\Reports' -StateDir '$TestDrive\State' -NoAutoStart
+`$ctx.Form.ShowInTaskbar = `$false; `$ctx.Form.Opacity = 0; `$ctx.Form.Show()
+try {
+    `$script:frames = @(11)
+    `$script:RrFrameFinder = { `$script:frames }
+    `$script:RrFrameBringer = { param(`$h); `$script:raised = `$h; `$true }
+    `$ctx.ConnectScript = { Start-Sleep -Milliseconds 500 }
+    Invoke-InboxConnect `$ctx
+    `$script:frames = @(11,22)
+    Invoke-InboxConnectCancel `$ctx
+    Invoke-InboxConnect `$ctx
+    `$shown = `$ctx.Ctl.SpNotice.Visible -and `$ctx.Ctl.BtnNotice.Visible -and -not `$ctx.Work
+    `$label = `$ctx.Ctl.LblNotice.Text
+    `$script:frames = @(11)
+    Step-InboxSessionWork `$ctx
+    [pscustomobject]@{ Raised = `$script:raised; Shown = `$shown; Label = `$label; Cleared = -not `$ctx.Ctl.NoticeBar.Visible } | ConvertTo-Json -Compress
+} finally { Close-InboxContext `$ctx; `$ctx.Form.Dispose() }
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Raised | Should -Be 22
+        $r.Shown | Should -BeTrue
+        $r.Label | Should -Match '^Close the previous Microsoft'
+        $r.Cleared | Should -BeTrue
     }
 
     It 'shows hover tooltips on disabled Setup and Analyze in Sandbox controls via parent mouse events' {
@@ -1117,13 +1230,18 @@ Sync-InboxDemoState `$ctx 'signedout'
 `$f.Show()
 Sync-InboxLayout `$ctx
 [System.Windows.Forms.Application]::DoEvents()
+`$ctx.HoverTip.Dispose()
+`$ctx.HoverTip = [pscustomobject]@{ Message = '' }
+`$ctx.HoverTip | Add-Member ScriptMethod Show { param(`$message, `$parent, `$x, `$y); `$this.Message = `$message }
+`$ctx.HoverTip | Add-Member ScriptMethod Hide { `$this.Message = '' }
+`$ctx.HoverTip | Add-Member ScriptMethod Dispose {}
 `$onMove = [System.Windows.Forms.Control].GetMethod('OnMouseMove', [Reflection.BindingFlags]'NonPublic,Instance')
 `$onLeave = [System.Windows.Forms.Control].GetMethod('OnMouseLeave', [Reflection.BindingFlags]'NonPublic,Instance')
 `$sx = [int](`$ctx.Ctl.LinkSetup.Left + `$ctx.Ctl.LinkSetup.Width / 2)
 `$sy = [int](`$ctx.Ctl.LinkSetup.Top + `$ctx.Ctl.LinkSetup.Height / 2)
 [void]`$onMove.Invoke(`$ctx.Ctl.Header, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::None, 0, `$sx, `$sy, 0)))
 `$setupActive = (`$ctx.ActiveDisabledTipCtl -eq `$ctx.Ctl.LinkSetup)
-`$setupTip = [string]`$ctx.Tip.GetToolTip(`$ctx.Ctl.Header)
+`$setupTip = `$ctx.HoverTip.Message
 [void]`$onMove.Invoke(`$ctx.Ctl.Header, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::None, 0, 1, 1, 0)))
 `$setupCleared = (`$null -eq `$ctx.ActiveDisabledTipCtl)
 `$px = [int](`$ctx.Ctl.BtnPrimary.Left + `$ctx.Ctl.BtnPrimary.Width / 2)
@@ -1131,9 +1249,9 @@ Sync-InboxLayout `$ctx
 [void]`$onMove.Invoke(`$ctx.Ctl.DetailCard, @([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::None, 0, `$px, `$py, 0)))
 `$priText = [string]`$ctx.Ctl.BtnPrimary.Text
 `$priActive = (`$ctx.ActiveDisabledTipCtl -eq `$ctx.Ctl.BtnPrimary)
-`$priTip = [string]`$ctx.Tip.GetToolTip(`$ctx.Ctl.DetailCard)
+`$priTip = `$ctx.HoverTip.Message
 [void]`$onLeave.Invoke(`$ctx.Ctl.DetailCard, @([EventArgs]::Empty))
-`$priCleared = (`$null -eq `$ctx.ActiveDisabledTipCtl)
+`$priCleared = (`$null -eq `$ctx.ActiveDisabledTipCtl -and -not `$ctx.HoverTip.Message)
 Close-InboxContext `$ctx
 `$f.Dispose()
 [pscustomobject]@{ SetupActive = `$setupActive; SetupTip = `$setupTip; SetupCleared = `$setupCleared; PriText = `$priText; PriActive = `$priActive; PriTip = `$priTip; PriCleared = `$priCleared } | ConvertTo-Json -Compress
@@ -1146,6 +1264,34 @@ Close-InboxContext `$ctx
         $r.PriActive | Should -BeTrue
         $r.PriTip | Should -Match 'Step 6'
         $r.PriCleared | Should -BeTrue
+    }
+
+    It 'signals the launcher splash from the child script while the Inbox is still open' {
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+`$shared = @{ State = [hashtable]::Synchronized(@{ Close = `$false; Status = '' }); Form = `$null }
+`$timer = New-Object System.Windows.Forms.Timer
+`$timer.Interval = 250
+`$timer.Tag = `$shared
+`$timer.Add_Tick({
+    param(`$sender)
+    `$window = [System.Windows.Forms.Application]::OpenForms | Select-Object -First 1
+    if (`$window -and `$window.Visible) {
+        if (-not `$sender.Tag.Seen) { `$sender.Tag.Seen = `$true; return }
+        `$sender.Stop()
+        `$sender.Tag.ClosedWhenVisible = `$sender.Tag.State.Close
+        `$window.Close()
+    }
+})
+`$timer.Start()
+try {
+    & '$script:InboxWinPath' -NoAutoStart -SkipMutex -LauncherSplash `$shared -Incoming '$TestDrive\Incoming' -Reports '$TestDrive\Reports' -StateDir '$TestDrive\State'
+} finally { `$timer.Dispose() }
+`$shared | ConvertTo-Json -Compress
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.ClosedWhenVisible | Should -BeTrue
     }
 
     It 'starts Launcher splash before invoking InboxWindow, sets AutoScaleMode None, and preserves console HWND across handoff' {

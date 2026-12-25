@@ -1543,6 +1543,9 @@ namespace QraUi
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
         [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
         [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
 
@@ -1591,6 +1594,28 @@ namespace QraUi
             }
             catch (Exception) { }
             return found.ToArray();
+        }
+
+        // The caller supplies only newly observed broker frames. A new window alone
+        // does not establish ownership: another app can be signing in at the same time.
+        public static bool IsInboxPrompt(IntPtr frame, IntPtr inbox)
+        {
+            const uint GW_OWNER = 4;
+            if (frame == IntPtr.Zero || inbox == IntPtr.Zero || !IsWindowVisible(frame)) return false;
+            IntPtr console = GetConsoleWindow();
+            IntPtr owner = GetWindow(frame, GW_OWNER);
+            for (int depth = 0; owner != IntPtr.Zero && depth < 16; depth++)
+            {
+                if (owner == inbox || owner == console) return true;
+                owner = GetWindow(owner, GW_OWNER);
+            }
+            return false;
+        }
+
+        public static bool RequestInboxPromptClose(IntPtr frame, IntPtr inbox)
+        {
+            const uint WM_CLOSE = 0x0010;
+            return IsInboxPrompt(frame, inbox) && PostMessage(frame, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
         }
 
         // Restores the window when minimized, then makes it the foreground window; when Windows refuses, borrows the input queue of the
