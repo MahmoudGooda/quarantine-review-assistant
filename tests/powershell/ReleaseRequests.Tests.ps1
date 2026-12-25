@@ -2155,7 +2155,7 @@ Describe 'ReleaseRequests: capability check and runtime access errors' {
             [pscustomobject]@{ ConnectionId='new'; Organization='new.example'; State='Connected' }
         }
         function Disconnect-ExchangeOnline {
-            [CmdletBinding()] param([string]$ConnectionId,[switch]$Confirm)
+            [CmdletBinding(SupportsShouldProcess)] param([string]$ConnectionId)
             $State.ClosedId = $ConnectionId
         }
         $session = New-RrSession @('Get-ConnectionInformation','Get-RrConnectionTenant','Disconnect-ExchangeOnline')

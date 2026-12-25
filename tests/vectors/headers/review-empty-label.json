@@ -1,0 +1,33 @@
+{
+  "note": "Synthetic sender evidence",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=fail smtp.mailfrom=corp.example; dmarc=fail action=quarantine header.from=corp.example; compauth=fail reason=000",
+    "From: a@x..c0rp.example",
+    "To: u@corp.example",
+    "Reply-To: b@other.example"
+  ],
+  "expected": {
+    "ownership": "unknown",
+    "from": {
+      "domain": "x..c0rp.example"
+    },
+    "flags": [
+      "DMARC_FAIL",
+      "COMPAUTH_FAIL",
+      "SPF_FAIL",
+      "REPLYTO_MISMATCH",
+      "LOOKALIKE_SENDER",
+      "FROM_AMBIGUOUS"
+    ]
+  },
+  "analyzer": {
+    "codes": [
+      "LOOKALIKE",
+      "REPLYTO_MISMATCH"
+    ],
+    "decision": "DELETE"
+  }
+}

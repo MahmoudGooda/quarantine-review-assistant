@@ -6,6 +6,9 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- Sender domains with an underscore inside a label keep their look-alike and reply-address warnings.
+- Malformed sender domains remain visible for review. They cannot establish ownership or alignment.
+- Exchange errors inside nested exceptions now identify expired sessions, permission failures and cancelled sign-ins. Other AADSTS codes take priority over generic token text.
 - Turning on Windows Sandbox uses the standard MSI PowerShell installation or built-in Windows PowerShell. It never elevates a Store alias.
 - The Sandbox starts built-in Windows PowerShell by its full path when the MSI engine is unavailable.
 - Engine discovery no longer selects the Store package folder.

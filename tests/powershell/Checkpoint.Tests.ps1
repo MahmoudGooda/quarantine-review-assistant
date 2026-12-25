@@ -1,7 +1,7 @@
 ﻿BeforeAll {
     $app = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'src/SecurityReview/app'
     . "$app/InboxWindow.ps1" -NoAutoStart
-    $id = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    $script:syntheticIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 }
 Describe 'Inbox checkpoint' {
     It 'drains cancelled and completed stale work before one immediate refresh' {
@@ -67,9 +67,9 @@ Describe 'Inbox checkpoint' {
     }
     It 'keeps replacements and pending hashes separate from saved decisions' {
         $a = 'a' * 64
-        $entry = @{ identity_hash = Get-QraIdentityHash $id; file_name = 'file.zip'; sha256 = $a }
+        $entry = @{ identity_hash = Get-QraIdentityHash $script:syntheticIdentity; file_name = 'file.zip'; sha256 = $a }
         foreach ($hash in @(('b' * 64), '')) {
-            $rows = @(Merge-QraInboxRow -Requests @(@{ExportIdentity=$id}) -InboxState @($entry) -Decisions @{$a=@{final_decision='Release'}} -LocalFiles @(@{Name='file.zip';Sha256=$hash}))
+            $rows = @(Merge-QraInboxRow -Requests @(@{ExportIdentity=$script:syntheticIdentity}) -InboxState @($entry) -Decisions @{$a=@{final_decision='Release'}} -LocalFiles @(@{Name='file.zip';Sha256=$hash}))
             $rows.Count | Should -Be 2
             $rows[1].Decision | Should -BeNullOrEmpty
             $rows[0].FileName | Should -BeNullOrEmpty
@@ -129,6 +129,18 @@ Describe 'Inbox checkpoint' {
             $ctx.InboxState.header_verdict | Should -Be @('problems','look_closer','no_flags')
         } finally { Close-InboxContext $ctx }
     }
+    It 'classifies nested exceptions and prioritizes non-expiry AADSTS codes' {
+        function Get-NestedRecord([string]$message, [string]$outer='wrapper') {
+            $inner = [Exception]::new($message)
+            $wrapped = [AggregateException]::new($outer, [Exception]::new('middle', $inner))
+            [Management.Automation.ErrorRecord]::new($wrapped,'Test','NotSpecified',$null)
+        }
+        Test-RrSessionError (Get-NestedRecord 'AADSTS50105' 'invalid_grant token expired') | Should -BeFalse
+        Test-RrSessionError (Get-NestedRecord 'access token is expired') | Should -BeTrue
+        Test-RrSessionError (Get-NestedRecord 'AADSTS70043') | Should -BeTrue
+        Test-RrAccessError (Get-NestedRecord 'access denied') | Should -BeTrue
+        Test-RrSignInCancel (Get-NestedRecord 'authentication_canceled') | Should -BeTrue
+    }
     It 'classifies full errors before display and gives policy priority' {
         Test-RrSessionError 'access token is expired' | Should -BeTrue
         Test-RrSessionError 'AADSTS53003 invalid_grant' | Should -BeFalse
@@ -149,7 +161,7 @@ Describe 'Inbox checkpoint' {
         }
     }
     It 'retains production copy counts and reveals direction controls' {
-        $msg = Group-RrMessages @([pscustomobject]@{Identity=$id;MessageId='a@example.invalid';Subject=('A&B'+[char]0x202e);ReleaseStatus='Requested';ReceivedTime=[datetime]'2026-01-01';RecipientAddress=@('a@example.invalid')})
+        $msg = Group-RrMessages @([pscustomobject]@{Identity=$script:syntheticIdentity;MessageId='a@example.invalid';Subject=('A&B'+[char]0x202e);ReleaseStatus='Requested';ReceivedTime=[datetime]'2026-01-01';RecipientAddress=@('a@example.invalid')})
         $row = Merge-QraInboxRow -Requests @($msg)
         $row.CopiesText | Should -Not -BeNullOrEmpty
         $row.CopiesText | Should -Be $msg.CopiesText

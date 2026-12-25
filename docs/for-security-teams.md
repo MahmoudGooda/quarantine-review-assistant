@@ -116,7 +116,7 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 | Sandbox profile | `Profiles\QuarantineReview.wsb` | Rewritten at each launch. |
 | Desktop shortcut (optional) | One `Quarantine Review Assistant.lnk` on the user's Desktop, and one `QuarantineReviewAssistant.ico` in the tool folder | Written only when the user clicks **Create desktop shortcut** in step 1. The shortcut starts `Start-Here.cmd`. Delete both files to remove it. |
 
-- **Disconnect** (when the intake dialog closes) ends the Exchange Online session in that window. The Windows account stays signed in to Windows, as with any other Microsoft sign-in, so a later sign-in in the same Windows session is faster.
+- **Disconnect** ends the intake dialog’s Exchange Online session. In the inbox, use Sign out before closing for the most reliable cleanup. Closing the inbox starts disconnect in the background. The process can exit before it finishes. The Windows account stays signed in to Windows, as with any other Microsoft sign-in, so a later sign-in in the same Windows session is faster.
 - **Encoding:** runtime PowerShell scripts use UTF-8 with BOM. `decisions-log.csv` intentionally keeps its UTF-8 BOM for Excel and is the data-file exception; existing logs are not rewritten. New response JSON and text in the planned response pack will be UTF-8 without BOM, including on Windows PowerShell 5.1.
 - **Clean-up:** after acting in Defender, close the Sandbox and click **Delete Incoming...** in the launcher (step 5). Remove saved reports, the CSV and `State\inbox.json` separately when their retention period ends. The tool sends nothing off the PC.
 

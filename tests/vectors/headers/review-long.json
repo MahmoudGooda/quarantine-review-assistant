@@ -10,7 +10,7 @@
   "expected": {
     "ownership": "unknown",
     "from": {
-      "domain": ""
+      "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.corp.example"
     }
   }
 }

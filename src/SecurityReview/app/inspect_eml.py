@@ -1435,7 +1435,15 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     origin_ip = ff.get('CIP') or (public_ips[-1] if public_ips else '')
 
     from_name, from_addr = parseaddr(h('From'))
-    from_dom = domain_of(from_addr) if header_analysis.valid_domain(from_addr.rsplit('@', 1)[-1]) else ''
+    raw_from = [str(value) for name, value in msg.raw_items() if name.lower() == 'from']
+    boxes = header_analysis.parse_mailboxes(header_analysis.unfold(raw_from[0]))[0] if raw_from else []
+    written = boxes[0][1] if boxes else ''
+    host = written.rpartition('@')[2]
+    valid_sender = header_analysis.valid_domain(host) and domain_of(written) == domain_of(from_addr)
+    from_dom = domain_of(from_addr)
+    if host and not valid_sender:
+        from_dom = header_analysis.ascii_lower(host).removesuffix('.')
+        rep.add('medium', 'FROM_AMBIGUOUS', 'Malformed sender domain', 'Sender ownership cannot be confirmed.', where)
     reply_dom = domain_of(parseaddr(h('Reply-To'))[1])
     rp_dom = domain_of(parseaddr(h('Return-Path'))[1])
     rcpts = []
@@ -1456,9 +1464,8 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     ctx['recipients'] = list(dict.fromkeys(ctx.get('recipients', []) + rcpts))[:20]
     rcpt_doms = {domain_of(a) for a in rcpts if domain_of(a)}
     domains = configured_domains(ctx.get('config', {}))
-    raw_from = [str(value) for name, value in msg.raw_items() if name.lower() == 'from']   # structure before decoding
     ownership = 'unknown' if cut else header_analysis.sender_ownership(raw_from, domains)
-    if ownership != 'unknown' and from_dom != header_analysis.domain_of(header_analysis.parse_mailboxes(header_analysis.unfold(raw_from[0]))[0][0][1]):
+    if not valid_sender:
         ownership = 'unknown'   # the two readings of From disagree
 
     # --- Microsoft verdict ---------------------------------------------------
@@ -1525,7 +1532,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     for rd in rcpt_doms:
         if from_dom and header_analysis.valid_domain(rd) and from_dom != rd:
             a, b = registrable(from_dom).split('.')[0], registrable(rd).split('.')[0]
-            if len(b) >= 4 and 0 < levenshtein(a, b) <= 2:
+            if len(a) <= 63 and len(b) >= 4 and 0 < levenshtein(a, b) <= 2:
                 rep.add('high', 'LOOKALIKE', 'Sender domain looks like the recipient domain',
                         f'{from_dom} vs {rd} - possible look-alike / typo-squat.', where)
             elif from_dom.endswith('.' + rd) is False and b in from_dom and registrable(from_dom) != registrable(rd):
@@ -1547,7 +1554,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
         rep.add('medium', 'HIDDEN_CHARS_HDR', 'Hidden control characters in Subject/From', '', where)
 
     dkim_sigs = [m.group(1) for v in h_all('DKIM-Signature') for m in [re.search(r'(?i)\bd=([^\s;]+)', v)] if m]
-    align = alignment(auth_full if microsoft and not cut else {}, from_dom, dkim_sigs)
+    align = alignment(auth_full if microsoft and not cut and valid_sender else {}, from_dom, dkim_sigs)
     sfty = {}
     for code in re.findall(r'9\.\d+', ff.get('SFTY', '')):
         sfty[code] = SFTY_MEANING.get(code, 'Safety tip (undocumented value)')

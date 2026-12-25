@@ -571,7 +571,7 @@ Close-InboxContext `$ctx
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
         $r.Status | Should -Be 'Decided'
-        Write-Host "500 decisions. First paint $($r.PaintMs) ms, decided after paint $($r.DecidedMs) ms, longest pump $($r.MaxGapMs) ms"
+        Write-Information -InformationAction Continue "500 decisions. First paint $($r.PaintMs) ms, decided after paint $($r.DecidedMs) ms, longest pump $($r.MaxGapMs) ms"
         $r.PaintMs | Should -BeGreaterThan 0
         $r.ScanPumps | Should -BeGreaterOrEqual 1
         $r.MaxGapMs | Should -BeLessThan 750

@@ -47,9 +47,16 @@ def test_real_analyzer_review_vectors(tmp_path, path):
     expected = vector['expected']
     if 'ownership' in expected:
         assert info['ownership'] == expected['ownership']
+    if 'from' in expected:
+        assert info['from_domain'] == expected['from']['domain']
+    if 'analyzer' in vector:
+        assert set(vector['analyzer']['codes']) <= codes(result)
+        assert not info['alignment']['aligned']
+        if 'decision' in vector['analyzer']:
+            assert result['decision']['outcome'] == vector['analyzer']['decision']
     for flag in expected.get('flags', []):
-        assert flag in codes(result)
-    if path.stem in {'review-third-party', 'review-unknown', 'review-encoded', 'review-method', 'review-malformed'}:
+        assert {'LOOKALIKE_SENDER': 'LOOKALIKE'}.get(flag, flag) in codes(result)
+    if path.stem in {'review-long', 'review-third-party', 'review-unknown', 'review-encoded', 'review-method', 'review-malformed'}:
         assert not info['alignment']['aligned']
         assert result['decision']['outcome'] != 'RELEASE'
         assert result['decision']['scorecard'][0]['status'] != 'green'

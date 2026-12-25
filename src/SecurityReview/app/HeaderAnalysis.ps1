@@ -6,7 +6,7 @@
 $script:HaMaxChars = 256KB
 $script:HaMaxFields = 1000
 $script:HaMaxHops = 100
-$script:HaDomain = '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z'
+$script:HaDomain = '^(?:[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?\z'
 $script:HaAddress = '^(?:"(?:\\.|[^"\\])*"|[^\s<>"(),;:\\@\[\]]+)@[^\s<>"(),;:\\@\[\]]+\z'
 $script:HaQuoted = '"(?:\\.|[^"\\])*"'
 $script:HaQuotedHere = [regex]'\G"(?:\\.|[^"\\])*"'
@@ -206,10 +206,11 @@ function Split-QraHaMailbox([string]$Value) {
             } else { $name = $segment }
             if ($name.Length -gt 1 -and $name[0] -eq '"' -and $name[$name.Length - 1] -eq '"') { $name = [regex]::Replace($name.Substring(1, $name.Length - 2), '\\(.)', '$1') }
             $hostPart = ($address -split '@')[-1] -replace '\.\z',''
-            if ($address -notmatch $script:HaAddress -or $hostPart.Length -gt 253 -or
+            if ($address -notmatch $script:HaAddress) { $address = '' }
+            $invalidHost = $hostPart.Length -gt 253 -or
                 ($hostPart -cmatch '^[\x00-\x7F]*$' -and $hostPart -notmatch $script:HaDomain) -or
-                $hostPart -match '(?:^|\.)($|\.|-|[^.]{64})|-(?:\.|$)') { $address = '' }
-            [pscustomobject]@{ Name = $name; Address = $address }
+                $hostPart -match '(?:^|\.)($|\.|-|[^.]{64})|-(?:\.|$)'
+            [pscustomobject]@{ Name = $name; Address = $address; InvalidHost = $invalidHost }
         })
     [pscustomobject]@{ Boxes = $boxes; Broken = [bool]($quote -or $depth -or $angle -or $group) }
 }
@@ -219,7 +220,7 @@ function Get-QraHaOwnership([string[]]$FromValues, [string[]]$Domains) {
     if (-not @($Domains).Count -or @($FromValues).Count -ne 1) { return 'unknown' }
     $parsed = Split-QraHaMailbox $FromValues[0]
     $domain = ''
-    if ($parsed.Boxes.Count -eq 1 -and -not $parsed.Broken) { $domain = Get-QraHaAddressDomain $parsed.Boxes[0].Address }
+    if ($parsed.Boxes.Count -eq 1 -and -not $parsed.Broken -and -not $parsed.Boxes[0].InvalidHost) { $domain = Get-QraHaAddressDomain $parsed.Boxes[0].Address }
     if (-not $domain) { return 'unknown' }
     $written = $parsed.Boxes[0].Address.Substring($parsed.Boxes[0].Address.LastIndexOf([char]'@') + 1)
     if ($written -cmatch '[^\x00-\x7F]') { return 'unknown' }   # configured domains are ASCII: a non-ASCII domain is never internal or assumed external
@@ -403,7 +404,7 @@ function Get-QraHeaderAnalysis {
     $rawName = ''; $address = ''
     if ($parsed.Boxes.Count) { $rawName = $parsed.Boxes[0].Name; $address = $parsed.Boxes[0].Address }
     $name = ConvertFrom-QraHaEncodedText $rawName
-    $fromDomain = Get-QraHaAddressDomain $address
+    $fromDomain = if ($address) { (ConvertTo-QraHaLower ($address -split '@')[-1]) -replace '\.\z','' } else { '' }
     $replyDomain = & $firstDomain 'reply-to'
 
     $results = @(& $all 'authentication-results')
@@ -419,7 +420,7 @@ function Get-QraHeaderAnalysis {
             if (Test-QraHaSame (Get-QraHaRegistrableDomain $fromDomain) (Get-QraHaRegistrableDomain $domain)) { continue }
             $ours = (Get-QraHaRegistrableDomain $domain).Split('.')[0]
             $theirs = (Get-QraHaRegistrableDomain $fromDomain).Split('.')[0]
-            if ($ours.Length -ge 4) { $distance = Get-QraHaEditDistance $theirs $ours; if ($distance -gt 0 -and $distance -le 2) { $lookalike = $true } }
+            if ($theirs.Length -le 63 -and $ours.Length -ge 4) { $distance = Get-QraHaEditDistance $theirs $ours; if ($distance -gt 0 -and $distance -le 2) { $lookalike = $true } }
         }
     }
 
@@ -446,7 +447,7 @@ function Get-QraHeaderAnalysis {
         NO_AUTH            = -not $answered
         AUTH_NOT_MICROSOFT = $answered -and -not $auth.microsoft
         GATEWAY_IN_FRONT   = $gateway.InFront
-        FROM_AMBIGUOUS     = $senders.Count -ne 1 -or $parsed.Boxes.Count -ne 1 -or $parsed.Broken -or -not $address
+        FROM_AMBIGUOUS     = $senders.Count -ne 1 -or $parsed.Boxes.Count -ne 1 -or $parsed.Broken -or -not $address -or $parsed.Boxes[0].InvalidHost
         HEADER_CUT         = $cut
         HEADER_UNREADABLE  = $split.Unreadable
     }

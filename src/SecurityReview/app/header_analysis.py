@@ -201,7 +201,7 @@ def valid_domain(domain: str) -> bool:
     domain = domain.removesuffix('.')
     if len(domain) > 253 or any(not 0 < len(label) <= 63 for label in domain.split('.')):
         return False
-    return bool(DOMAIN_RE.fullmatch(ascii_lower(domain))) if domain.isascii() else all(
+    return bool(DOMAIN_RE.fullmatch(ascii_lower(domain).replace('_', '-'))) if domain.isascii() else all(
         not label.startswith('-') and not label.endswith('-')
         for label in domain.split('.'))
 
@@ -262,8 +262,6 @@ def parse_mailboxes(value: str) -> tuple[list, bool]:
             name = segment
         if len(name) > 1 and name[0] == name[-1] == '"':
             name = re.sub(r'\\(.)', r'\1', name[1:-1])
-        if not valid_domain(address.rsplit('@', 1)[-1]):
-            address = ''
         boxes.append((name, address if ADDRESS_RE.fullmatch(address) else ''))
     return boxes, bool(quote or depth or angle or group)
 
@@ -274,7 +272,7 @@ def sender_ownership(from_values: list, domains) -> str:
         return 'unknown'
     boxes, broken = parse_mailboxes(unfold(from_values[0]))
     domain = domain_of(boxes[0][1]) if len(boxes) == 1 and not broken else ''
-    if not domain:
+    if not domain or not valid_domain(boxes[0][1].rsplit('@', 1)[-1]):
         return 'unknown'
     if not boxes[0][1].rsplit('@', 1)[1].isascii():
         return 'unknown'   # configured domains are ASCII: a non-ASCII domain is never internal or assumed external
@@ -473,7 +471,7 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
     boxes, broken = parse_mailboxes(senders[0]) if senders else ([], False)
     raw_name, address = boxes[0] if boxes else ('', '')
     name = decode_words(raw_name)
-    from_domain = domain_of(address)
+    from_domain = ascii_lower(address.rpartition('@')[2]).removesuffix('.')
     reply_domain = first_domain('reply-to')
 
     results = values.get('authentication-results', [])
@@ -497,7 +495,7 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
             if registrable(from_domain) == registrable(domain):
                 continue
             ours, theirs = registrable(domain).split('.')[0], registrable(from_domain).split('.')[0]
-            lookalike = lookalike or (len(ours) >= 4 and 0 < levenshtein(theirs, ours) <= 2)
+            lookalike = lookalike or (len(theirs) <= 63 and len(ours) >= 4 and 0 < levenshtein(theirs, ours) <= 2)
 
     received = values.get('received', [])
     if len(received) > MAX_HOPS:
@@ -524,7 +522,7 @@ def analyze_header(text: str, org_domains, truncated: bool = False) -> dict:
         ('NO_AUTH', not answered),
         ('AUTH_NOT_MICROSOFT', answered and not microsoft),
         ('GATEWAY_IN_FRONT', gateway_in_front),
-        ('FROM_AMBIGUOUS', len(senders) != 1 or len(boxes) != 1 or broken or not address),
+        ('FROM_AMBIGUOUS', len(senders) != 1 or len(boxes) != 1 or broken or not address or not valid_domain(address.rsplit('@', 1)[-1])),
         ('HEADER_CUT', cut),
         ('HEADER_UNREADABLE', unreadable),
     )

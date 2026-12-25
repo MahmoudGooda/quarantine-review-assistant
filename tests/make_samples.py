@@ -112,15 +112,15 @@ def aes_zip(entries: list[tuple[str, bytes]], password: str) -> bytes:
 def auth_headers(ok: bool | str = True) -> dict[str, str]:
     if ok == 'blocked-type':
         # Microsoft blocked the attachment type (CAT:FTBP) and composite authentication failed; SPF, DKIM and DMARC are not reported.
-        ar = 'mx.recipient.example; compauth=fail reason=001'
+        ar = 'compauth=fail reason=001'
         ff = 'CIP:198.51.100.20;CTRY:US;LANG:en;SCL:9;SRV:;IPV:NLI;SFV:SPM;H:mail.sender.example;PTR:mail.sender.example;CAT:FTBP;DIR:INB'
     elif ok:
-        ar = ('mx.recipient.example; spf=pass (sender IP is 198.51.100.20) smtp.mailfrom=sender.example; '
+        ar = ('spf=pass (sender IP is 198.51.100.20) smtp.mailfrom=sender.example; '
               'dkim=pass (signature was verified) header.d=sender.example; '
               'dmarc=pass action=none header.from=sender.example; compauth=pass reason=100')
         ff = 'CIP:198.51.100.20;CTRY:US;LANG:en;SCL:1;SRV:;IPV:NLI;SFV:NSPM;H:mail.sender.example;PTR:mail.sender.example;CAT:NONE;DIR:INB'
     else:
-        ar = ('mx.recipient.example; spf=fail (sender IP is 198.51.100.20) smtp.mailfrom=sender.example; dkim=none (message not signed); '
+        ar = ('spf=fail (sender IP is 198.51.100.20) smtp.mailfrom=sender.example; dkim=none (message not signed); '
               'dmarc=fail action=none header.from=sender.example; compauth=fail reason=001')
         ff = 'CIP:198.51.100.20;CTRY:US;LANG:en;SCL:1;SRV:;IPV:NLI;SFV:NSPM;H:mail.hosting.example;PTR:mail.hosting.example;CAT:NONE;DIR:INB'
     return {'Authentication-Results': ar, 'X-Forefront-Antispam-Report': ff}

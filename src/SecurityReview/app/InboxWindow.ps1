@@ -339,12 +339,12 @@ function Sync-InboxWatcher($Ctx) {
             $onDirty = { param($s) if ($s -and $s.SynchronizingObject -and $s.SynchronizingObject.Tag) { $s.SynchronizingObject.Tag.LocalDirty = $true } }
             $w.Add_Created($onDirty); $w.Add_Changed($onDirty); $w.Add_Deleted($onDirty); $w.Add_Renamed($onDirty)
             $w.Add_Error({
-                param($sender)
-                $owner = $sender.SynchronizingObject.Tag
+                param($eventSource)
+                $owner = $eventSource.SynchronizingObject.Tag
                 if ($owner) {
                     $owner.LocalDirty = $true
-                    $owner.Watchers.Remove($sender.Path)
-                    $sender.Dispose()
+                    $owner.Watchers.Remove($eventSource.Path)
+                    $eventSource.Dispose()
                 }
             })
             $w.EnableRaisingEvents = $true

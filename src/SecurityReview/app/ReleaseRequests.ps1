@@ -785,20 +785,32 @@ function Get-RrCapabilitySet {
     }
 }
 
+function Get-RrExceptionChain($ErrorRecord) {
+    $ex = if ($ErrorRecord -is [Management.Automation.ErrorRecord]) { $ErrorRecord.Exception } else { $ErrorRecord }
+    if ($ex -isnot [Exception]) { return [string]$ex }
+    $pending = [Collections.Generic.Stack[Exception]]::new()
+    $pending.Push($ex)
+    $messages = while ($pending.Count) {
+        $item = $pending.Pop()
+        $item.GetType().Name
+        $item.Message
+        if ($item -is [AggregateException]) {
+            foreach ($child in $item.InnerExceptions) { $pending.Push($child) }
+        } elseif ($item.InnerException) { $pending.Push($item.InnerException) }
+    }
+    $messages -join "`n"
+}
+
 function Test-RrSessionError($ErrorRecord) {
     if ($null -eq $ErrorRecord) { return $false }
-    $msg = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
-        [string]$ErrorRecord.Exception.Message
-    } else {
-        [string]$ErrorRecord
-    }
-    if ($msg -match 'AADSTS53[0-9]+|conditional access') { return $false }
+    $msg = Get-RrExceptionChain $ErrorRecord
+    if ($msg -match 'AADSTS(?!(?:50173|50078|70008\d*|70043)\b)\d+|conditional access') { return $false }
     [bool]($msg -match '(?i)(session\s+(has\s+)?(expired|closed|ended|broken|lost|is\s+closed|is\s+not\s+active)|token\s+((has|is)\s+)?(expired|invalid|revoked)|expired\s+.*token|401\b|invalid_grant|interaction_required|login_required|AADSTS(?:50173|50078|70008\d*|70043)\b|not\s+connected\s+to\s+exchange|connect-exchangeonline|connection\s+(has\s+been\s+|is\s+|was\s+)?(closed|lost|expired|dropped|broken|terminated)|no\s+active\s+.*connection|create\s+a\s+new\s+.*session|sign[- ]?in\s+again|re-?authenticat|authentication\s+(expired|required))')
 }
 
 function Test-RrSignInCancel($ErrorRecord) {
     if ($null -eq $ErrorRecord) { return $false }
-    $msg = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) { [string]$ErrorRecord.Exception.Message } else { [string]$ErrorRecord }
+    $msg = Get-RrExceptionChain $ErrorRecord
     [bool]($msg -match '(?i)(authentication_canceled|user\s+cancel(l?ed)|AADSTS65004\b|OperationCanceledException)')
 }
 
@@ -830,13 +842,7 @@ function Get-RrConnectionTenant {
 function Test-RrAccessError($ErrorRecord) {
     if ($null -eq $ErrorRecord) { return $false }
     if (Test-RrSessionError $ErrorRecord) { return $false }
-    $msg = ''
-    if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
-        if ($ErrorRecord.Exception -is [System.Management.Automation.CommandNotFoundException]) { return $true }
-        $msg = [string]$ErrorRecord.Exception.Message
-    } else {
-        $msg = [string]$ErrorRecord
-    }
+    $msg = Get-RrExceptionChain $ErrorRecord
     [bool]($msg -match '(?i)(is not recognized|CommandNotFound|access denied|unauthorized|insufficient permissions|not authorized|rbac|does not have permission|not allowed to run|forbidden|you don''t have permissions)')
 }
 
@@ -953,7 +959,7 @@ function Get-RrConnectScript {
 }
 
 function Get-RrSessionFunctionNames {
-    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Test-RrSessionError', 'Test-RrSignInCancel', 'Get-RrConnectionTenant', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
+    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Get-RrExceptionChain', 'Test-RrSessionError', 'Test-RrSignInCancel', 'Get-RrConnectionTenant', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
         'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
         'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport')
