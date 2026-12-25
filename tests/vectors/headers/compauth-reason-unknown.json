@@ -1,0 +1,19 @@
+{
+  "note": "Undocumented compauth reason code shows 'not documented (code)'.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass smtp.mailfrom=vendor.example; dkim=pass header.d=vendor.example; dmarc=pass action=none header.from=vendor.example; compauth=none reason=888",
+    "From: billing@vendor.example"
+  ],
+  "expected": {
+    "auth": {
+      "compauth": "none",
+      "reason": "888",
+      "reasonText": "not documented (888)"
+    },
+    "flags": [],
+    "verdict": "no_flags"
+  }
+}

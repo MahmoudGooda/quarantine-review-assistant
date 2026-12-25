@@ -5,6 +5,83 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+### Fixed
+- Sender domains with an underscore inside a label keep their look-alike and reply-address warnings.
+- Malformed sender domains remain visible for review. They cannot establish ownership or alignment.
+- Exchange errors inside nested exceptions now identify expired sessions, permission failures and cancelled sign-ins. Other AADSTS codes take priority over generic token text.
+- Turning on Windows Sandbox uses the standard MSI PowerShell installation or built-in Windows PowerShell. It never elevates a Store alias.
+- The Sandbox starts built-in Windows PowerShell by its full path when the MSI engine is unavailable.
+- Engine discovery no longer selects the Store package folder.
+- Sign-in checks the Exchange module version in the connecting session, even when the command is already loaded.
+- Release builds check dedicated temporary markers so permanent step comments no longer prevent a clean build.
+- The ZIP builder writes the standard Incoming instructions even if the local placeholder was edited or removed.
+- The inbox clears old requests and their selection on every sign-in, failed connection, loss of list access and sign-out. Local files stay available.
+- Sign-in waits for the previous session to close. Cancelling in either window restores the prior view, including an expired session.
+- The inbox identifies the new Exchange connection and disconnects only that connection. If it cannot identify one, the organization stays blank.
+- Refresh waits for a cancelled list to finish and combines repeated refresh requests into one.
+- The inbox opens before reading local files and saved decisions. It reads organization settings once per change.
+- Cancel, sign-out and close leave cleanup to a background worker.
+- Replacing a file with another of the same name no longer transfers the previous decision. Files awaiting a hash show no decision.
+- Background reloads keep all three header verdicts.
+- The inbox checks full errors before shortening them and distinguishes policy blocks from expired sessions.
+- If sign-in expires while checking other copies, the inbox asks you to sign in again.
+- The inbox scans newly watched folders immediately and retries missed changes every 30 seconds.
+- A replacement decision refreshes the inbox even when its verdict is unchanged.
+- Files already open in the Sandbox cannot be queued again, alone or in a group.
+- The inbox replaces its state file in one operation and stores only a hash for manually added files.
+- Message details include copy counts next to recipients.
+- The inbox shows direction controls as character codes, displays ampersands literally and refreshes case-only changes.
+- Cancel and Esc ask only a newly opened sign-in prompt owned by the inbox to close.
+- Retry brings the previous sign-in window forward while it closes. The progress bar disappears once it closes.
+- Add files opens a picker and copies supported files into Incoming without overwriting existing files.
+- The selected message shows its recipients in the inbox detail card.
+- The launcher dismisses its splash when the inbox opens.
+- In v2.3.5, a report could add extra lines to a copied block list. In v2.5, single and combined lists use fixed headings and checked dates and times.
+- In v2.3.5, the app could suggest blocking your own domain when it used different characters, such as full-width letters. In v2.5, the host and Sandbox check equivalent spellings and skip names they cannot convert.
+- Header checks stop at the first empty line and preserve wrapped lines until parsing.
+- Both analyzers use only recognized results in the top authentication header. Each reason belongs to its own check.
+- An empty filtering field no longer hides a gateway warning.
+- The Sandbox no longer treats another server's results as evidence for a green sender check or a release recommendation.
+- Incomplete headers and malformed sender domains leave ownership unknown. Overlong domains skip look-alike checks.
+- The Sandbox checks organization settings for non-ASCII characters before converting uppercase letters.
+- Review window: after a wrong or missing download password, typing a new one and pressing Continue or Enter now moves to Analyze again.
+- Review window: the Decision tab now scrolls to its last line and wraps on small screens.
+- Inbox window (`app/InboxWindow.ps1`, Step 4b-1b): live timer ticks now scan `Incoming`, `Reports`, `State\inbox.json`, and `organization.json` off the UI thread with `FileSystemWatcher` + reusable async `Runspace` (`BgRs`), update the `ListView` in place by `Key` (preserving selection, multi-selection, focus, scroll position, and tooltips), sort `Received`/`Expires` by date value across requests and local files together, hash per file with retry and mid-run continuation, persist error text in both list and empty-card layouts, route `Enter` only to a focused button or to Primary when the list is focused, and cap `Get-QraBlockReason` lines at 20 words with full text in tooltip.
+- Inbox window (`app/InboxWindow.ps1`): replaced all `.GetNewClosure()` event handlers with `.Tag` lookups so `Launcher.ps1 -Inbox` no longer throws unhandled `Sync-InboxLayout` or `Invoke-InboxSafe` errors when invoked in a child scope.
+- Inbox window and PowerShell 7.6 handoff (`app/Launcher.ps1`, `app/InboxWindow.ps1`, `app/PowerShellEngine.ps1`, `app/QraUi.ps1`): show the launch splash when opening `-Inbox`, preserve a minimized console HWND across the 5.1 -> 7.6 handoff (hiding it with `Hide-QraConsole`) so Exchange WAM sign-in works, restore explicit control fonts shrunk by .NET 10 `HandleHighDpi` on lower-DPI secondary monitors, show hover tooltips for disabled controls via their parent containers, and expose sanitized sign-in errors in the `SignInFailed` tooltip.
+- PowerShell 7: the UI kit now builds, so both windows look as they do on Windows PowerShell 5.1 instead of falling back to plain controls.
+
+### Changed
+- Only the topmost Authentication-Results header counts. A lower copy no longer fills a missing value, and ARC-Authentication-Results is not read as a result. Text inside comments or quoted strings is not a result.
+- One invalid org_domains entry now makes sender ownership unknown in the Sandbox too, as it already did for block targets on the host. A From header that is not exactly one mailbox is also unknown.
+- A non-ASCII sender domain is reported as unknown ownership instead of external. Block protection compares exact ASCII (ordinal) names and punycode (A-label) equivalents against org_domains, so an organization's internationalized domain written in Unicode is never proposed as a block target, and Get-QraConfiguredDomain rejects non-ASCII entries.
+- Copy block list applies the Tenant Allow/Block List entry syntax: URLs are listed without protocol or fragment; values with ports, credentials, quotes, spaces, wildcard characters, non-ASCII text or more than 250 characters, and anything that is not a SHA256 hash, are left out and listed with the reason.
+- Exchange Online sign-in now passes `-CommandName` with only `Get-QuarantineMessage`, `Get-QuarantineMessageHeader`, `Export-QuarantineMessage` and `Get-AcceptedDomain` (never `Get-MessageTraceV2`), checks live cmdlet availability instead of role names, guards header fetch to `GUID\GUID` identities with in-memory header caps, and disables only the affected action on a runtime access error.
+- Permission docs (`README.md`, `docs/for-security-teams.md`) now reflect the 2026-12-24 tenant role tests: portal rights and PowerShell cmdlets differ; Security Reader is recommended as the least-privilege setup (with Defender download and Add files); Security Administrator, Hygiene Management and Organization Management carry PowerShell export but can also change settings; Security Operator carries no quarantine cmdlet.
+- Inbox state model (`app/InboxState.ps1`): local files now apply queue status and decision before `Analyze in Sandbox` in every sign-in state; when listing is unavailable and a local file is selected, `Analyze in Sandbox` is primary and `Open Defender quarantine` is secondary; multi-selection skips decided, waiting, analyzing, starting, or unexportable rows via `Get-QraQueueableSelection` so nothing is queued twice; empty-list wording uses the actual day window (`-Days`).
+- Exchange session errors (expired token or lost connection) are now separated from missing permissions via `Test-RrSessionError`, keeping capabilities intact and asking the reviewer to sign in again (`SessionExpired` phase) instead of showing "Your role cannot...".
+- Header analysis (`app/HeaderAnalysis.ps1`, `app/header_analysis.py`): a shortened (`Truncated`) header now preserves `HEADER_CUT` and always reaches `Look closer` (or `Problems`), never `No header flags`.
+
+### Added
+- Open Setup in the inbox to check this PC. Press F5 to check again or Esc to return to the inbox.
+- On small high-DPI desktops, the Setup cards scroll so status text and actions remain accessible.
+- Setup opens automatically only when a problem blocks Sandbox analysis. You can still sign in and use decided rows.
+- Setup can download and verify Python, enable Windows Sandbox with administrator approval and create a desktop shortcut.
+- Setup checks the optional Exchange module again after its installation window closes.
+- Setup saves the report and Protected Client options in `State\settings.json`.
+- Compatibility mode starts off every time. Turning it on clears and disables Protected Client mode.
+- Step 4b-1 review inbox window (`src/SecurityReview/app/InboxWindow.ps1`, behind temporary `Launcher.ps1 -Inbox` switch that survives the Windows PowerShell 5.1 to PowerShell 7.6 handoff and shares the single-instance lock with the current launcher).
+- Step 4b-2 live Exchange session in `app/InboxWindow.ps1`: `Sign in`, live capability check, cancellable list load (`Cancel`/`Esc`), `Refresh`/`F5`, tenant domain via local `Get-ConnectionInformation` (never user name), tenant-switch clearing, `Sign out`, narrowed `Test-RrSessionError` (so policy blocks like `AADSTS53003` map to `SignInFailed` instead of `SessionExpired`), user-cancel detection (`Test-RrSignInCancel`), and late-result discarding via session/list generations.
+- Step 4b-2 follow-ups (`app/InboxState.ps1`, `app/InboxWindow.ps1`): `SigningIn` now offers **Show sign-in window** (Primary) and **Cancel** (Secondary; `Esc` also cancels, closes the attempt session, restores the prior state, and discards late results); `RawPending >= 1000` shows **Showing the first 1000 requests.** in the toolbar without displacing selected-row text; selecting a local file during `SigningIn`, `SignInFailed`, `SessionExpired`, or `ListFailed` keeps the local file's own status, detail, and Primary action while surfacing the session notice and buttons in the notice bar (one Primary total); post-sign-in clears all previous remote rows; `SessionExpired` now shows `Session expired` in the header and disables `Refresh`.
+- `tools/build-release.ps1` now blocks release builds while dedicated `# QRA-TEMP:` markers exist; pass `-TestBuild` to build a `-test.zip`.
+
+### Internal
+- Header rules moved to app/header_analysis.py, with the matching host module app/HeaderAnalysis.ps1 (not used by a window yet). Both are tested on tests/vectors/headers.
+- `app/InboxState.ps1`: added `ModuleInstalled=$false` (`Open setup` with Exchange module notice), `SigningIn` and `SignInFailed` phases, and `Get-QraBlockTargetSet`/`Get-QraBlockReason` checks on decided `Delete and block` rows via `-ConfigPath`.
+- Pester runs its window tests on the engine under test, so PowerShell 7 and 5.1 are both covered.
+- Shared PowerShell engine selection (`app/PowerShellEngine.ps1`): prefers PowerShell 7.6+ (mapping MSI read-only into Sandbox as `C:\Pwsh`), falls back to Windows PowerShell 5.1 (including for older 7.x, Store installs with a readiness notice, and one-session `QRA_USE_PS51=1`), enforces `ExchangeOnlineManagement` 3.7.0+ in the active engine, and checks UTF-8 BOM + CRLF on all `.ps1` files.
+- Pure inbox state model and `State\inbox.json` persistence (`app/InboxState.ps1`, not used by a window yet), with word-budget, 20-word line-limit, and static Exchange cmdlet allow-list tests.
+
 ## [2.3.5] - 2026-11-30
 
 ### Fixed

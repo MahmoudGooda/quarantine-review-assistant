@@ -85,7 +85,7 @@ The full diagram and a description of each step are in [docs/architecture.md](do
 ## Requirements and quick start
 
 **Requirements:** Windows 10 (1903 or later) or Windows 11, **Pro, Enterprise or Education** (Home has no Windows Sandbox),
-CPU virtualization turned on, 4 GB RAM, and access to the Microsoft Defender quarantine page. The only download is the
+CPU virtualization turned on, 4 GB RAM, and access to the Microsoft Defender quarantine page. Supported engines: **Windows PowerShell 5.1** and **PowerShell 7.6+** (recommended, and required if 5.1 is removed; older 7.x counts as not installed and falls back to 5.1; not a breaking change). Windows 10 editions where Microsoft does not support .NET 8/10 stay on 5.1. PowerShell 7 from the Microsoft Store cannot run in Sandbox and requires the MSI installer. To test the 5.1 path on a PC with 7.6 installed, set `QRA_USE_PS51=1` (or `true`) for one session only (selects built-in 5.1 only). The only download is the
 official Python embeddable package from python.org, once, checked against a pinned SHA256. The optional release-request intake
 (below) is the only other network use.
 
@@ -146,11 +146,10 @@ exports the encrypted ZIPs. Release, deny and delete stay in Defender: the intak
 credentials, no app registration and no secrets. The tool disconnects when the dialog closes. The Windows account itself stays signed in to Windows, so a second sign-in
 in the same Windows session is usually faster.
 
-**The module.** The intake needs the `ExchangeOnlineManagement` PowerShell module. If it is missing, the dialog shows an install
-button. Nothing is installed unless you click it. It opens a visible Windows PowerShell 5.1 window that runs:
+**The module.** The intake needs `ExchangeOnlineManagement` **3.7.0 or later** in the engine QRA runs on. If missing or older, the dialog shows a button that opens a visible window in that engine and runs:
 
 ```powershell
-Install-Module ExchangeOnlineManagement -Scope CurrentUser
+Install-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -Scope CurrentUser
 ```
 
 You answer the prompts in that window. It installs for your account only and needs no admin rights.
@@ -158,12 +157,19 @@ You answer the prompts in that window. It installs for your account only and nee
 ### Permissions
 
 Per [Microsoft Learn](https://learn.microsoft.com/defender-office-365/quarantine-admin-manage-messages-files), previewing and
-downloading quarantined messages for all users needs **Global Reader**, **Security Reader** or **Security Operator**. No release
-rights are needed. Verify this in your tenant, because roles and quarantine policies differ.
+downloading quarantined messages in the Defender portal covers Global Reader, Security Reader and Security Operator. However,
+portal rights and PowerShell cmdlets differ. **Recommended least-privilege setup: Security Reader**, which can list messages
+(`Get-QuarantineMessage`), read headers (`Get-QuarantineMessageHeader`) and read accepted domains (`Get-AcceptedDomain`), paired
+with downloading the message in the Defender portal and choosing **Add files** in QRA. Role groups that carry
+`Export-QuarantineMessage` in PowerShell are **Security Administrator**, **Hygiene Management** and **Organization Management**;
+they can also change settings, so nobody should receive a higher role just for QRA. **Security Operator** carries no quarantine
+cmdlet in PowerShell (it can still preview and download in the Defender portal). **No release rights are needed.** Tested in one
+tenant (without Defender for Office 365, PowerShell 7.6.11 and Windows PowerShell 5.1) on **2026-12-24**; verify permissions in
+your own tenant, because roles and quarantine policies differ.
 
 Manual check before you rely on it:
 
-- [ ] Confirm with a least-privileged reviewer account (for example Security Reader) that listing and export work.
+- [ ] Confirm with your least-privileged reviewer account which PowerShell cmdlets are available (list, headers, export).
 
 The one-page description for an approver, with the full list of network calls, is in [docs/for-security-teams.md](docs/for-security-teams.md).
 
@@ -206,6 +212,7 @@ The same Python file also runs on Linux and macOS for testing. See [CONTRIBUTING
 ## Troubleshooting
 
 - **Sandbox will not start:** untick *Protected Client*, then try *Compatibility mode* (weaker isolation).
+- **Sandbox window looks blurry after moving to another monitor:** Windows Sandbox keeps the display scaling of the monitor it opened on and scales the image on monitors with a different scale; use it on the monitor where it opened or match both monitors' scaling.
 - **Review window did not appear:** in the Sandbox, run `C:\Review\Start-Review.cmd`.
 - **"Wrong password":** use the password typed in Defender's *Download message* dialog. Check Caps Lock, or download the message again.
 - **PowerShell scripts blocked by policy:** ask IT security to allow the tool folder. Do not weaken policy globally.

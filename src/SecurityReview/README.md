@@ -21,6 +21,7 @@ extracted to disk.
    | Pending restart | **Restart now** button |
    | Analysis runtime | **Download** button: official Python embeddable package from python.org, SHA256-verified, no install |
    | Tool folder | Warns if the folder is cloud-synced or on a network share |
+   | PowerShell engine | Uses PowerShell 7.6+ (MSI in Sandbox) or Windows PowerShell 5.1; warns on Store installs with a **How?** guide |
 
 3. Follow the five steps in the rail on the left of the launcher. The current step opens by itself, a green check marks
    each finished step, and you can click any step to look back at it:
@@ -188,6 +189,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 ## Troubleshooting
 
 * **Sandbox will not start:** untick *Protected Client*, then try *Compatibility mode*.
+* **Sandbox window looks blurry after moving to another monitor:** Windows Sandbox keeps the display scaling of the monitor it opened on and scales the image on monitors with a different scale; use it on the monitor where it opened or match both monitors' scaling.
 * **Review window did not appear:** in the Sandbox, run `C:\Review\Start-Review.cmd`.
 * **"Wrong password":** the password is the one typed in Defender's *Download message* dialog. Check Caps Lock,
   or download the message again with a new password.
@@ -202,9 +204,13 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\Launcher.ps1` | Host GUI |
 | `app\Enable-Sandbox.ps1` | Elevated helper, only used for the Install button |
 | `app\QraUi.ps1` | Shared UI kit for both windows (scaling, colours, fonts, painted controls) |
+| `app\PowerShellEngine.ps1` | Shared PowerShell 7.6+ / 5.1 engine selection and relaunch guard |
+| `app\InboxState.ps1` | Pure inbox state model, `State\inbox.json` persistence, and word-budget logic (not used by a window yet) |
 | `app\QuarantineReview.ps1` | Review GUI (Sandbox) |
 | `app\inspect_eml.py` | Offline analyzer (standard library only) |
 | `app\attachment_explain.py` | Static attachment evidence and explanation formatting (standard library only) |
+| `app\header_analysis.py` | Header, authentication and sender ownership rules (standard library only) |
+| `app\HeaderAnalysis.ps1` | The same header rules for the host (not used by a window yet) |
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |
 | `Reports\`, `Profiles\`, `Tools\Python\` | Created by the launcher |

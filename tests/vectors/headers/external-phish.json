@@ -1,0 +1,36 @@
+{
+  "note": "DMARC and compauth failed, Microsoft high-confidence phishing, replies go elsewhere.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=invoice-pay.example; dmarc=fail action=quarantine header.from=invoice-pay.example;compauth=fail reason=000",
+    "X-Forefront-Antispam-Report: CIP:192.0.2.10;CTRY:US;LANG:en;SCL:9;IPV:NLI;SFV:SPM;CAT:HPHISH;DIR:INB",
+    "X-Microsoft-Antispam: BCL:0;ARA:1",
+    "From: Billing <billing@invoice-pay.example>",
+    "Reply-To: desk@pay-desk.example",
+    "Subject: Invoice 4471"
+  ],
+  "expected": {
+    "ownership": "external",
+    "replyToDomain": "pay-desk.example",
+    "auth": {
+      "dmarc": "fail",
+      "dmarcAction": "quarantine",
+      "compauth": "fail",
+      "reason": "000",
+      "dkim": ""
+    },
+    "filtering": {
+      "CAT": "HPHISH",
+      "BCL": "0"
+    },
+    "flags": [
+      "DMARC_FAIL",
+      "COMPAUTH_FAIL",
+      "MS_PHISH",
+      "REPLYTO_MISMATCH"
+    ],
+    "verdict": "problems"
+  }
+}

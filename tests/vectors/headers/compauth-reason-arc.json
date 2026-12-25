@@ -1,0 +1,19 @@
+{
+  "note": "Documented compauth reason code 130 (ARC override).",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass smtp.mailfrom=vendor.example; dkim=pass header.d=vendor.example; dmarc=pass action=none header.from=vendor.example; compauth=pass reason=130",
+    "From: billing@vendor.example"
+  ],
+  "expected": {
+    "auth": {
+      "compauth": "pass",
+      "reason": "130",
+      "reasonText": "pass: trusted ARC sealer overrode DMARC failure (130)"
+    },
+    "flags": [],
+    "verdict": "no_flags"
+  }
+}

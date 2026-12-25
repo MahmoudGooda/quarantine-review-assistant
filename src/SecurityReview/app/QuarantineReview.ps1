@@ -3,6 +3,18 @@
 # The analysis itself is done by inspect_eml.py (offline, in memory).
 param([switch]$AllowHost, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotResult, [string]$ScreenshotSize)
 
+if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSpace($Screenshot) -or $Screenshot.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Screenshot -match '[\x00-\x1F"<>|*?]' )) {
+    [Console]::Error.WriteLine("Invalid -Screenshot path: '$Screenshot'. Pass a folder path, not a boolean.")
+    exit 1
+}
+
+. (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
+if (-not $Screenshot -and $env:USERNAME -ne 'WDAGUtilityAccount') {
+    $handoffArgs = if ($AllowHost) { @('-AllowHost') } else { @() }
+    $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath -ScriptArgs $handoffArgs
+    if (-not $handoff.Continue) { exit $handoff.ExitCode }
+}
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 # Labels, check boxes and buttons draw their text with GDI (crisp ClearType) like the kit's painted text, not the .NET Framework GDI+ default.
@@ -594,7 +606,7 @@ $script:EffectiveOutcome = $null
 function New-WrapLabel([string]$text, [float]$size = 9.5, [string]$style = 'Regular', $color = $null) {
     $l = New-Object System.Windows.Forms.Label
     $l.UseMnemonic = $false; $l.Text = $text; $l.AutoSize = $true; $l.Font = New-Font $size $style
-    $l.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 400), $decPanel.ClientSize.Width - (S 60)), 0)
+    $l.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 180), $decPanel.ClientSize.Width - (S 40)), 0)
     $l.Margin = (SPad 0 2 0 2)
     $l.Tag = 'wrap'
     if ($color) { $l.ForeColor = $color }
@@ -608,29 +620,53 @@ function New-Section([string]$title) {
 function Set-WrapIn($ctl, [int]$w) {
     foreach ($inner in $ctl.Controls) {
         if ($inner -is [System.Windows.Forms.Label] -and $inner.Tag -eq 'wrap') {
-            $inner.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 200), $w - $inner.Left - (S 24)), 0)
+            $inner.MaximumSize = New-Object System.Drawing.Size([Math]::Max((S 40), $w - $inner.Left - (S 12)), 0)
         } elseif ($inner.Controls.Count) { Set-WrapIn $inner $w }
     }
 }
-function Set-DecWidths {
-    $w = [Math]::Max((S 400), $decPanel.ClientSize.Width - (S 40))
-    $decPanel.SuspendLayout()
+$script:InDecWidths = $false
+function Sync-DecScrollExtent {
+    if (-not $decPanel -or -not $decPanel.Controls.Count) { return }
+    # AutoScrollPosition.Y is negative when scrolled down; subtract it to get document coordinates.
+    $scrollY = $decPanel.AutoScrollPosition.Y
+    $maxBot = 0
     foreach ($ctl in $decPanel.Controls) {
-        if ($ctl -is [System.Windows.Forms.Label] -and $ctl.Tag -eq 'wrap') { $ctl.MaximumSize = New-Object System.Drawing.Size(($w - (S 10)), 0); continue }
-        if ($ctl -is [System.Windows.Forms.Panel] -and $ctl.AutoSize) {
-            $ctl.MinimumSize = New-Object System.Drawing.Size($w, 0); $ctl.MaximumSize = New-Object System.Drawing.Size($w, 0)
-            Set-WrapIn $ctl ($w - (S 30))
-        } elseif ($ctl -is [System.Windows.Forms.Panel] -or $ctl -is [System.Windows.Forms.TextBox]) {
-            $ctl.Width = $w
-            Set-WrapIn $ctl $w
-            $lbl = @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.Tag -eq 'wrap' }) | Select-Object -First 1
-            if ($lbl -and @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.RadioButton] }).Count) {
-                $ctl.Height = [Math]::Max((S 40), $lbl.Top + $lbl.PreferredHeight + (S 10))
+        if (-not $ctl.Visible) { continue }
+        $b = ($ctl.Bottom - $scrollY) + $ctl.Margin.Bottom
+        if ($b -gt $maxBot) { $maxBot = $b }
+    }
+    $padB = [Math]::Max((S 20), $decPanel.Padding.Bottom)
+    $decPanel.HorizontalScroll.Maximum = 0
+    $decPanel.HorizontalScroll.Visible = $false
+    $decPanel.AutoScrollMinSize = New-Object System.Drawing.Size(0, ($maxBot + $padB))
+}
+function Set-DecWidths {
+    if ($script:InDecWidths) { return }
+    $script:InDecWidths = $true
+    $w = [Math]::Max((S 120), $decPanel.ClientSize.Width - (S 28))
+    $decPanel.SuspendLayout()
+    try {
+        foreach ($ctl in $decPanel.Controls) {
+            if ($ctl -is [System.Windows.Forms.Label] -and $ctl.Tag -eq 'wrap') { $ctl.MaximumSize = New-Object System.Drawing.Size(($w - (S 10)), 0); continue }
+            if ($ctl -is [System.Windows.Forms.Panel] -and $ctl.AutoSize) {
+                $ctl.MinimumSize = New-Object System.Drawing.Size($w, 0); $ctl.MaximumSize = New-Object System.Drawing.Size($w, 0)
+                Set-WrapIn $ctl ($w - (S 30))
+            } elseif ($ctl -is [System.Windows.Forms.Panel] -or $ctl -is [System.Windows.Forms.TextBox]) {
+                $ctl.Width = $w
+                Set-WrapIn $ctl $w
+                $lbl = @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.Tag -eq 'wrap' }) | Select-Object -First 1
+                if ($lbl -and @($ctl.Controls | Where-Object { $_ -is [System.Windows.Forms.RadioButton] }).Count) {
+                    $ctl.Height = [Math]::Max((S 40), $lbl.Top + $lbl.PreferredHeight + (S 10))
+                }
             }
         }
+        Fit-StepsBox
+    } finally {
+        $decPanel.ResumeLayout($true)
+        $decPanel.PerformLayout()
+        Sync-DecScrollExtent
+        $script:InDecWidths = $false
     }
-    Fit-StepsBox
-    $decPanel.ResumeLayout()
 }
 
 $decPanel.Add_Resize({ Set-DecWidths })   # registered here: the handler needs the function above to exist
@@ -812,6 +848,10 @@ function Fit-StepsBox {
     $flags = [System.Windows.Forms.TextFormatFlags]::WordBreak -bor [System.Windows.Forms.TextFormatFlags]::NoPadding -bor [System.Windows.Forms.TextFormatFlags]::TextBoxControl
     $sz = [System.Windows.Forms.TextRenderer]::MeasureText($decSteps.Text, $decSteps.Font, (New-Object System.Drawing.Size($wText, 0)), $flags)
     $decSteps.Height = [Math]::Max((S 40), $sz.Height + (S 12))
+    if (-not $script:InDecWidths -and $decPanel.Controls.Contains($decSteps)) {
+        $decPanel.PerformLayout()
+        Sync-DecScrollExtent
+    }
 }
 
 # Size a list view's columns to their text (header or content), within a minimum and a maximum (96-dpi pixels).
@@ -979,6 +1019,8 @@ function Show-Decision($r) {
     $incomplete = Test-IncompleteReview $r
     $decPanel.SuspendLayout()
     $decPanel.Controls.Clear()
+    $decPanel.AutoScrollMinSize = [System.Drawing.Size]::Empty
+    $decPanel.AutoScrollPosition = [System.Drawing.Point]::Empty
     $decRecorded.Text = ''
     [void]$decPanel.Controls.Add($decRecorded)
     $script:CheckRows = @()
@@ -1134,8 +1176,9 @@ function Show-Decision($r) {
 
     [void]$decPanel.Controls.Add((New-WrapLabel ([string]$d.disclaimer) 8.5 'Italic' $C.TextMuted))
     $decPanel.ResumeLayout()
-    Set-DecWidths
     Update-DecisionOutcome
+    Set-DecWidths
+    $decPanel.AutoScrollPosition = [System.Drawing.Point]::Empty
 }
 
 function Get-ReviewRestriction($r) {
@@ -1325,10 +1368,17 @@ function Get-ReviewStepState([hashtable]$Facts) {
     # The package was opened but its password was refused (or absent): the next thing to do is step 2 again, not the decision.
     $rejected = [string]$Facts.PasswordRejected
     if ($result -and $rejected -in 'wrong', 'missing') {
-        $steps[1].State = 'Warning'
-        foreach ($i in 2, 3) { if ($steps[$i].State -eq 'Current') { $steps[$i].State = 'Pending' } }   # the step after a refused password waits
-        $steps[1].Summary = if ($rejected -eq 'wrong') { 'Wrong password - enter it again' } else { 'Password missing - enter it' }
-        $current = 2
+        if ($Facts.NewPassword) {
+            # The box is cleared when a run starts, so text in it is a new password: the next thing to do is to analyze again.
+            $steps[2].State = 'Current'; $steps[2].Summary = ''
+            $steps[3].State = 'Pending'
+            $current = 3
+        } else {
+            $steps[1].State = 'Warning'
+            foreach ($i in 2, 3) { if ($steps[$i].State -eq 'Current') { $steps[$i].State = 'Pending' } }   # the step after a refused password waits
+            $steps[1].Summary = if ($rejected -eq 'wrong') { 'Wrong password - enter it again' } else { 'Password missing - enter it' }
+            $current = 2
+        }
     }
     [pscustomobject]@{ Steps = $steps; Current = $current }
 }
@@ -1339,7 +1389,7 @@ function Get-ReviewFacts {
         $it = $script:ConfirmedPackage; $name = $it.Text
         if ($it.SubItems.Count -gt 1) { $size = $it.SubItems[1].Text }
     }
-    @{ FileName = $name; FileSize = $size; PasswordEntered = (($pwdBox.Text.Length -gt 0) -or $script:PwdUsed); Analyzing = [bool]$script:Run
+    @{ FileName = $name; FileSize = $size; PasswordEntered = (($pwdBox.Text.Length -gt 0) -or $script:PwdUsed); NewPassword = ($pwdBox.Text.Length -gt 0); Analyzing = [bool]$script:Run
        ResultShown = [bool]$script:Result; PasswordRejected = $(if ($script:Result) { [string]$script:Result.container.password_status } else { $null }); ElapsedSeconds = [int]$script:LastElapsed; RecordedDecision = $script:RecordedDecision }
 }
 

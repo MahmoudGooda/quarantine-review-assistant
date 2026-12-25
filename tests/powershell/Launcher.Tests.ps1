@@ -3,15 +3,22 @@
 # dot-sourced here: only its function definitions are extracted with the parser and defined.
 
 BeforeAll {
+    $script:EngineExe = (Get-Process -Id $PID).Path   # GUI child processes use the engine under test, so the suite covers both
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:LauncherPath = Join-Path $script:Repo 'src\SecurityReview\app\Launcher.ps1'
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     . (Join-Path $script:Repo 'src\SecurityReview\app\QraUi.ps1')
+    . (Join-Path $script:Repo 'src\SecurityReview\app\PowerShellEngine.ps1')
 
     $tokens = $null; $errs = $null
     $script:LauncherAst = [System.Management.Automation.Language.Parser]::ParseFile($script:LauncherPath, [ref]$tokens, [ref]$errs)
     $script:LauncherFunctions = @{}
+    $script:HostSource = [IO.File]::ReadAllText((Join-Path (Split-Path $script:LauncherPath) 'HostSetup.ps1'))
+    $shared = [System.Management.Automation.Language.Parser]::ParseInput($script:HostSource, [ref]$tokens, [ref]$errs)
+    foreach ($fd in $shared.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
+        $script:LauncherFunctions[$fd.Name] = $fd
+    }
     foreach ($fd in $script:LauncherAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
         $script:LauncherFunctions[$fd.Name] = $fd
     }
@@ -54,19 +61,60 @@ Describe 'Launcher: non-blocking readiness' {
     }
     It 'readiness checks run in a runspace' {
         Import-LauncherFunction 'Get-ReadinessVariables'
-        $fns = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess')
+        $fns = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-SandboxProcess', 'Get-PowerShellEngineCheck')
         Import-LauncherFunction $fns
-        $fns += 'Get-QraConfiguredDomain'
+        $fns += @('Get-QraConfiguredDomain', 'Test-QraUseWindowsPowerShellOverride', 'Test-QraStorePowerShellPath', 'ConvertTo-QraPowerShellVersion', 'Get-QraWindowsPowerShellExe', 'Get-QraPwshFileVersion', 'Get-QraInstalledPowerShell7Candidates', 'Get-QraPowerShellEngine')
         $work = Start-QraWork { Get-ReadinessChecks } -Variables (Get-ReadinessVariables) -Functions $fns
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
         while (-not (Test-QraWork $work) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
         Test-QraWork $work | Should -BeTrue
         $res = Complete-QraWork $work
         # the real checks may report a non-terminating error on some PCs: the rows are what matters, not an empty Error
-        @($res.Output).Count | Should -BeGreaterOrEqual 5
+        @($res.Output).Count | Should -BeGreaterOrEqual 6
         $py = @($res.Output | Where-Object { $_.Id -eq 'python' })
         $py.Count | Should -Be 1
         $py[0].Status | Should -Be 'FAIL'
+        $pe = @($res.Output | Where-Object { $_.Id -eq 'psengine' })
+        $pe.Count | Should -Be 1
+    }
+    It 'reports PowerShell engine readiness accurately including the Store MSI notice' {
+        Import-LauncherFunction 'New-Check', 'Get-PowerShellEngineCheck', 'Get-StoreInstallHelpText'
+        $msi = [pscustomobject]@{ Supported = $true; Engine = 'PowerShell7'; Version = '7.6.11'; InstallKind = 'MSI'; StoreDetected = $false; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $rMsi = Get-PowerShellEngineCheck $msi
+        $rMsi.Id | Should -Be 'psengine'
+        $rMsi.Status | Should -Be 'OK'
+        $rMsi.Detail | Should -Match '7\.6\.11'
+
+        $store = [pscustomobject]@{ Supported = $true; Engine = 'PowerShell7'; Version = '7.6.11'; InstallKind = 'Store'; StoreDetected = $true; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $rStore = Get-PowerShellEngineCheck $store
+        $rStore.Status | Should -Be 'WARN'
+        $rStore.Blocking | Should -BeFalse
+        $rStore.Action | Should -Be 'How?'
+        $rStore.Detail | Should -Be 'PowerShell 7 from Microsoft Store cannot run in Sandbox; install PowerShell 7 from the MSI.'
+        ($rStore.Detail -split '\s+').Count | Should -BeLessOrEqual 20
+        $help = Get-StoreInstallHelpText
+        @($help -split '\r?\n' | Where-Object { $_ -match '^\d+\.' }).Count | Should -BeLessOrEqual 5
+        @($help -split '\r?\n' | Where-Object { $_ -match '^\d+\.' }).Count | Should -BeGreaterOrEqual 1
+        $help | Should -Match 'MSI'
+        $help | Should -Match 'Program Files\\PowerShell\\7'
+        $help | Should -Not -Match 'https?://'
+
+        $forced = [pscustomobject]@{ Supported = $true; Engine = 'WindowsPowerShell'; Version = '5.1'; InstallKind = 'BuiltIn'; StoreDetected = $false; ForcedWindowsPowerShell = $true; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $rForced = Get-PowerShellEngineCheck $forced
+        $rForced.Status | Should -Be 'OK'
+        $rForced.Detail | Should -Match 'QRA_USE_PS51'
+        $rForced.Detail | Should -Match '5\.1'
+
+        $win51 = [pscustomobject]@{ Supported = $true; Engine = 'WindowsPowerShell'; Version = '5.1'; InstallKind = 'BuiltIn'; StoreDetected = $false; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = ''; ErrorMessage = '' }
+        $r51 = Get-PowerShellEngineCheck $win51
+        $r51.Status | Should -Be 'OK'
+        $r51.Detail | Should -Match 'Windows PowerShell 5\.1'
+
+        $old7 = [pscustomobject]@{ Supported = $true; Engine = 'WindowsPowerShell'; Version = '5.1'; InstallKind = 'BuiltIn'; StoreDetected = $false; ForcedWindowsPowerShell = $false; IgnoredOlderPowerShell7Version = '7.4.6'; ErrorMessage = '' }
+        $rOld = Get-PowerShellEngineCheck $old7
+        $rOld.Status | Should -Be 'OK'
+        $rOld.Detail | Should -Match 'Windows PowerShell 5\.1'
+        $rOld.Detail | Should -Match '7\.4\.6'
     }
     It 'readiness work failure becomes a WARN row' {
         Import-LauncherFunction 'ConvertTo-ReadinessResult', 'New-Check'
@@ -355,7 +403,7 @@ Describe 'Launcher: decision cards (step 5)' {
 
 Describe 'Launcher: verify the package before copying' {
     BeforeAll {
-        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-BlockListText', 'Get-CombinedBlockListText'
+        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText'
     }
     BeforeEach {
         $inbox = Join-Path $TestDrive 'Incoming'
@@ -450,7 +498,7 @@ Describe 'Launcher: several packages in Incoming' {
     BeforeAll {
         Import-LauncherFunction 'Get-LauncherStepState', 'Format-WaitSeconds'
         Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingFileKey', 'Get-IncomingPackageKey', 'Get-IncomingPackagePaths', 'Read-DecisionMap', 'Get-DecisionInputHash',
-            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
+            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
             'Get-ReviewedDecisionsText', 'Get-LastDecisionText'
         function New-Facts([hashtable]$over = @{}) {
             $f = @{
@@ -666,9 +714,9 @@ Describe 'Launcher: several packages in Incoming' {
     Context 'the combined block list' {
         BeforeAll {
             $script:RecA = [pscustomobject]@{ final_decision = 'Delete and block'; recorded_local = '2026-11-25 10:58'
-                iocs = [pscustomobject]@{ sender = 'b@y.example'; sender_domain = 'y.example'; domains = @('shared.example', 'y.example'); urls = @('hxxp://x[.]example/p'); sha256 = @('BBBB name.exe') } }
+                iocs = [pscustomobject]@{ sender = 'b@y.example'; sender_domain = 'y.example'; domains = @('shared.example', 'y.example'); urls = @('hxxp://x[.]example/p'); sha256 = @((('B' * 64) + ' name.exe')) } }
             $script:RecB = [pscustomobject]@{ final_decision = 'Delete and block'; recorded_local = '2026-11-25 11:06'
-                iocs = [pscustomobject]@{ sender = 'a@x.example'; sender_domain = 'x.example'; domains = @('shared.example', 'x.example'); urls = @('http://x.example/p', 'http://z.example/'); sha256 = @('bbbb other.exe', 'AAAA') } }
+                iocs = [pscustomobject]@{ sender = 'a@x.example'; sender_domain = 'x.example'; domains = @('shared.example', 'x.example'); urls = @('http://x.example/p', 'http://z.example/'); sha256 = @((('b' * 64) + ' other.exe'), ('A' * 64)) } }
         }
         It 'one record gives exactly the single block list' {
             Get-CombinedBlockListText @($script:RecA) | Should -BeExactly (Get-BlockListText $script:RecA)
@@ -694,13 +742,13 @@ Describe 'Launcher: several packages in Incoming' {
             $one | Should -BeExactly $two
             $lines = $one -split "`r`n"
             @($lines | Where-Object { $_ -eq 'shared.example' }).Count | Should -Be 1
-            @($lines | Where-Object { $_ -eq 'http://x.example/p' }).Count | Should -Be 1
+            @($lines | Where-Object { $_ -eq 'x.example/p' }).Count | Should -Be 1
             @($lines | Where-Object { $_ -like 'bbbb*' }).Count | Should -Be 1
             $lines[0] | Should -Match '2 decisions, newest recorded 2026-11-25 11:06'
             $lines.IndexOf('a@x.example') | Should -BeLessThan $lines.IndexOf('b@y.example')
             $lines.IndexOf('# Sender') | Should -BeLessThan $lines.IndexOf('# Link domains (URLs tab)')
             $lines | Should -Contain 'x.example'
-            $lines | Should -Contain 'aaaa'
+            $lines | Should -Contain ('a' * 64)
         }
         It 'a legacy release decision contributes no allow pair or block targets' {
             $rel = [pscustomobject]@{ final_decision = 'Release'; recorded_local = '2026-11-25 11:10'; spoof_pair = 'spoofed@x.example, sender.example'; iocs = [pscustomobject]@{ sender = 'never@x.example' } }
@@ -865,7 +913,7 @@ Describe 'Launcher: readiness start failure' {
 
 Describe 'Launcher: step texts' {
     It 'step 3 sub-steps are exact' {
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t.Contains('In the portal, select the message.') | Should -BeTrue -Because 'In the portal, select the message.'
         $t.Contains('... More > Download message') | Should -BeTrue -Because '... More > Download message'
         $t.Contains('Choose ... More > Download message.') | Should -BeTrue -Because 'Choose ... More > Download message.'
@@ -873,7 +921,7 @@ Describe 'Launcher: step texts' {
         $t.Contains('Save the ZIP to the folder below. Do not open or extract it.') | Should -BeTrue -Because 'Save the ZIP to the folder below. Do not open or extract it.'
     }
     It 'step 3 offers the optional Fetch release requests button and sub-step' {
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t.Contains("New-QraButton 'Fetch release requests' 'Secondary'") | Should -BeTrue
         $t.Contains("(New-SubStep 'Optional: Fetch release requests saves the messages you select straight into this folder.' 'Fetch release requests')") | Should -BeTrue
         $t.Contains("Show-ReleaseRequestDialog -Incoming `$Incoming -Owner `$form") | Should -BeTrue
@@ -888,8 +936,10 @@ Describe 'Launcher: sandbox profile settings' {
         $global:Reports = Join-Path $TestDrive 'Reports'
         $global:Root = Join-Path $TestDrive 'tool root & more'
         New-Item -ItemType Directory -Force -Path $global:Root | Out-Null
-        function Get-Wsb([bool]$exportOn, [bool]$protectedClient, [bool]$compat) {   # not named $reports: the launcher function reads $Reports (PowerShell names are case-insensitive)
-            $path = Write-SandboxProfile $exportOn $protectedClient $compat
+        $script:Win51Engine = [pscustomobject]@{ SandboxEngine = 'WindowsPowerShell'; SandboxExe = 'powershell.exe'; SandboxPwshHostDir = $null }
+        $script:Pwsh7Engine = [pscustomobject]@{ SandboxEngine = 'PowerShell7'; SandboxExe = 'C:\Pwsh\pwsh.exe'; SandboxPwshHostDir = 'C:\Program Files\PowerShell\7' }
+        function Get-Wsb([bool]$exportOn, [bool]$protectedClient, [bool]$compat, $engine = $script:Win51Engine) {   # not named $reports: the launcher function reads $Reports (PowerShell names are case-insensitive)
+            $path = Write-SandboxProfile $exportOn $protectedClient $compat $engine
             [xml][IO.File]::ReadAllText($path)
         }
         function Get-Mapping($xml, [string]$sandboxFolder) {
@@ -935,7 +985,69 @@ Describe 'Launcher: sandbox profile settings' {
     }
     It 'starts the review window in the Sandbox and nothing else' {
         $x = Get-Wsb $true $false $false
-        $x.Configuration.LogonCommand.Command | Should -Be 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        $x.Configuration.LogonCommand.Command | Should -Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        (Get-Mapping $x 'C:\Pwsh').Count | Should -Be 0
+    }
+    It 'maps host MSI PowerShell 7 read-only into C:\Pwsh and keeps networking disabled' {
+        foreach ($combo in @(@($true, $false, $false), @($true, $true, $false), @($false, $false, $true))) {
+            $x = Get-Wsb $combo[0] $combo[1] $combo[2] $script:Pwsh7Engine
+            $x.Configuration.Networking | Should -Be 'Disable'
+            $pm = @(Get-Mapping $x 'C:\Pwsh')
+            $pm.Count | Should -Be 1
+            $pm[0].ReadOnly | Should -Be 'true'
+            $pm[0].HostFolder | Should -Be 'C:\Program Files\PowerShell\7'
+            $x.Configuration.LogonCommand.Command | Should -Be 'C:\Pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        }
+    }
+    It 'keeps Sandbox on built-in 5.1 with no C:\Pwsh mapping for Store or forced-5.1 engines' {
+        $store = [pscustomobject]@{ SandboxEngine = 'WindowsPowerShell'; SandboxExe = 'powershell.exe'; SandboxPwshHostDir = $null; StoreDetected = $true }
+        $forced = [pscustomobject]@{ SandboxEngine = 'WindowsPowerShell'; SandboxExe = 'powershell.exe'; SandboxPwshHostDir = $null; ForcedWindowsPowerShell = $true }
+        foreach ($eng in @($store, $forced)) {
+            $x = Get-Wsb $false $false $false $eng
+            $x.Configuration.Networking | Should -Be 'Disable'
+            (Get-Mapping $x 'C:\Pwsh').Count | Should -Be 0
+            $x.Configuration.LogonCommand.Command | Should -Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        }
+    }
+}
+
+Describe 'Launcher: engine wiring' {
+    BeforeAll {
+        $script:LauncherText = [System.IO.File]::ReadAllText($script:LauncherPath)
+        $global:AppDir = Join-Path $script:Repo 'src\SecurityReview\app'
+    }
+    AfterAll { Remove-Variable -Name AppDir -Scope Global -ErrorAction SilentlyContinue }
+
+    It 'never elevates the Store alias' {
+        Import-LauncherFunction 'Get-SandboxEnableStartSpec'
+        $eng = @{ Supported=$true; InstallKind='Store'; HostExe='C:\Users\Reviewer\AppData\Local\Microsoft\WindowsApps\pwsh.exe' }
+        (Get-SandboxEnableStartSpec 'C:\Temp\result.json' $eng).FilePath | Should -Be (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
+    }
+    It 'builds Enable-Sandbox elevation arguments using the selected engine' {
+        Import-LauncherFunction 'Get-SandboxEnableStartSpec'
+        foreach ($exe in @('C:\Program Files\PowerShell\7\pwsh.exe', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))) {
+            $eng = [pscustomobject]@{ Supported = $true; HostExe = $exe; ErrorMessage = '' }
+            $spec = Get-SandboxEnableStartSpec -ResultFile 'C:\Temp\r.json' -Engine $eng
+            $spec.FilePath | Should -Be $exe
+            $spec.ArgumentList[0] | Should -Be '-NoProfile'
+            $spec.ArgumentList[1] | Should -Be '-ExecutionPolicy'
+            $spec.ArgumentList[2] | Should -Be 'Bypass'
+            $spec.ArgumentList[3] | Should -Be '-File'
+            $spec.ArgumentList[5] | Should -Be '-ResultFile'
+        }
+    }
+
+    It 'checks both powershell and pwsh in single-instance wake-up' {
+        $script:LauncherText | Should -Match "Get-Process -Name 'powershell', 'pwsh'"
+    }
+
+    It 'invokes the engine hand-off guard before Add-Type and creating windows' {
+        $srcIdx = $script:LauncherText.IndexOf("PowerShellEngine.ps1")
+        $hoIdx = $script:LauncherText.IndexOf("Invoke-QraEngineHandoff")
+        $atIdx = $script:LauncherText.IndexOf("Add-Type -AssemblyName System.Windows.Forms")
+        $srcIdx | Should -BeGreaterThan 0
+        $hoIdx | Should -BeGreaterThan $srcIdx
+        $hoIdx | Should -BeLessThan $atIdx
     }
 }
 
@@ -949,7 +1061,7 @@ Describe 'Launcher: -Screenshot' -Tag 'Screenshot' {
             $argText = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Screenshot "{1}"' -f $script, $dir
             if ($extra) { $argText += ' ' + $extra }
             $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = (Join-Path $PSHOME 'powershell.exe'); if (-not (Test-Path -LiteralPath $psi.FileName)) { $psi.FileName = 'powershell.exe' }
+            $psi.FileName = $script:EngineExe
             $psi.Arguments = $argText; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $proc = [System.Diagnostics.Process]::Start($psi)
@@ -990,7 +1102,7 @@ Describe 'Launcher: -Screenshot' -Tag 'Screenshot' {
 }
 
 Describe 'Launcher: start-up (splash, single instance, bring to front)' {
-    BeforeAll { $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath) }
+    BeforeAll { $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource }
     It 'shows a plain-WinForms splash before the UI kit is loaded, only for a real GUI run' {
         $t = $script:LauncherText
         $kit = $t.IndexOf("QraUi.ps1')")
@@ -1026,14 +1138,14 @@ Describe 'Launcher: start-up (splash, single instance, bring to front)' {
         $t.IndexOf('System.Threading.Mutex') | Should -BeLessThan $t.IndexOf('if (-not (Start-LauncherSplash))') -Because 'a second launcher must leave before it shows a splash'
     }
     It 'runs without the splash or the mutex in -NoGui mode' {
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath -NoGui 2>&1 | Out-String
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath -NoGui 2>&1 | Out-String
         $out | Should -Match 'Windows edition'
     }
 }
 
 Describe 'Launcher: layout widths' {
     It 'lead and sub-steps use the content width up to a reading width of 900, not 620' {
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t.Contains('$tw = [Math]::Min($cw, (S 900))') | Should -BeTrue
         $t.Contains('(S 620)') | Should -BeFalse
         $t.Contains('$rw = [Math]::Min($cw, (S 760))') | Should -BeTrue -Because 'the step-3 list and button row keep their own width'
@@ -1049,7 +1161,7 @@ Describe 'Launcher: wording' {
 
 Describe 'Launcher: animated splash (own thread) and desktop shortcut wiring' {
     BeforeAll {
-        $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath)
+        $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t = $script:LauncherText
         $script:SplashBlockText = $t.Substring($t.IndexOf('$script:LauncherSplashBlock = {'), $t.IndexOf('function Start-LauncherSplash') - $t.IndexOf('$script:LauncherSplashBlock = {'))
     }
@@ -1114,7 +1226,7 @@ Describe 'Launcher: animated splash (own thread) and desktop shortcut wiring' {
                 if ($image) { $env:QRA_SPLASH_IMAGE = $image }
                 if ($dpi) { $env:QRA_SPLASH_DPI = [string]$dpi }
                 try {
-                    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath 2>&1
+                    $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $script:LauncherPath 2>&1
                     [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($out | Out-String) }
                 } finally { Remove-Item Env:\QRA_SPLASH_SHOT, Env:\QRA_SPLASH_IMAGE, Env:\QRA_SPLASH_DPI -ErrorAction SilentlyContinue }
             }
@@ -1190,7 +1302,7 @@ Describe 'Launcher: animated splash (own thread) and desktop shortcut wiring' {
 }
 
 Describe 'Launcher: per-monitor DPI wiring' {
-    BeforeAll { $script:PmText = [IO.File]::ReadAllText($script:LauncherPath) }
+    BeforeAll { $script:PmText = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource }
     It 'review pictures (-Screenshot) keep one fixed system DPI, set before the kit is loaded' {
         $t = $script:PmText
         $t.Contains("if (`$Screenshot) { `$env:QRA_DPI_MODE = 'system' }") | Should -BeTrue
@@ -1237,7 +1349,7 @@ Describe 'Launcher: per-monitor DPI wiring' {
 Describe 'Launcher: GDI text rendering for standard controls' {
     It 'switches labels and buttons to GDI text before any control or the splash exists' {
         # .NET Framework defaults to GDI+ text (UseCompatibleTextRendering), which drew plain labels thin and grey next to the kit's own GDI text.
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $call = $t.IndexOf('SetCompatibleTextRenderingDefault($false)')
         $call | Should -BeGreaterThan 0
         $call | Should -BeLessThan $t.IndexOf('New-Object System.Windows.Forms.') -Because 'it is only allowed before the first control exists'
@@ -1245,6 +1357,6 @@ Describe 'Launcher: GDI text rendering for standard controls' {
     }
     It 'makes a plain Label use GDI text in a fresh Windows PowerShell 5.1 process' {
         $probe = 'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false); (New-Object System.Windows.Forms.Label).UseCompatibleTextRendering'
-        (& powershell.exe -NoProfile -Command $probe | Select-Object -Last 1) | Should -Be 'False'
+        (& $script:EngineExe -NoProfile -Command $probe | Select-Object -Last 1) | Should -Be 'False'
     }
 }

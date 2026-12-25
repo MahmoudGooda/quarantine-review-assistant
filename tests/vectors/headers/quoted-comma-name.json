@@ -1,0 +1,19 @@
+{
+  "note": "A comma inside a quoted display name is not a second mailbox.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: \"Doe, Alex\" <alex@corp.example>"
+  ],
+  "expected": {
+    "ownership": "internal",
+    "fromMailboxes": 1,
+    "from": {
+      "name": "Doe, Alex",
+      "address": "alex@corp.example"
+    },
+    "flags": []
+  }
+}

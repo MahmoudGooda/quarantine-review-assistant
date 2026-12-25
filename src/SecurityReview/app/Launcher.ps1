@@ -2,7 +2,24 @@
 # Checks that this PC can run Windows Sandbox, prepares the portable Python runtime,
 # guides the Defender download, and launches the isolated review session.
 # It hashes opaque package bytes on the host. Extraction and message parsing run in the Sandbox.
-param([switch]$NoGui, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotSize)
+# QRA-TEMP: Inbox
+param([switch]$NoGui, [switch]$Inbox, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotSize)
+
+if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSpace($Screenshot) -or $Screenshot.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Screenshot -match '[\x00-\x1F"<>|*?]' )) {
+    [Console]::Error.WriteLine("Invalid -Screenshot path: '$Screenshot'. Pass a folder path, not a boolean.")
+    exit 1
+}
+
+. (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
+if ((-not $Screenshot) -and (-not $NoGui) -and (-not $env:QRA_SPLASH_SHOT) -and ($env:USERNAME -ne 'WDAGUtilityAccount')) {
+    $handoffArgs = if ($Inbox) { @('-Inbox') } else { @() }
+    $handoff = Invoke-QraEngineHandoff -ScriptPath $PSCommandPath -ScriptArgs $handoffArgs
+    if (-not $handoff.Continue) { exit $handoff.ExitCode }
+}
+if ($Inbox -and $env:QRA_INBOX_PROBE_OUT) {
+    & (Join-Path $PSScriptRoot 'InboxWindow.ps1')
+    exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 })
+}
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -324,7 +341,7 @@ if ($startGui) {
     if (-not $mutexMine) {
         # Another launcher is running: bring its window forward and leave without building anything.
         try {
-            $other = @(Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.MainWindowTitle -like 'Quarantine Review Assistant * - Host Launcher' })[0]
+            $other = @(Get-Process -Name 'powershell', 'pwsh' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and ($_.MainWindowTitle -like 'Quarantine Review Assistant * - Host Launcher' -or $_.MainWindowTitle -like 'Quarantine Review Assistant * - Inbox') })[0]
             if ($other -and $other.MainWindowHandle -ne [IntPtr]::Zero -and [string]$ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
                 if (-not ('QRA.Wake' -as [type])) {
                     Add-Type -Namespace QRA -Name Wake -ErrorAction Stop -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'
@@ -366,6 +383,25 @@ if ($startGui) {
 function Set-LauncherSplashStatus([string]$text) {
     if ($script:SplashState) { try { $script:SplashState.Status = $text } catch { $null = $_ } } # cosmetic
 }
+if ($Inbox) {
+    $iwArgs = @{}
+    if ($Screenshot) { $iwArgs['Screenshot'] = $Screenshot }
+    if ($ScreenshotDpi -gt 0) { $iwArgs['ScreenshotDpi'] = $ScreenshotDpi }
+    if ($ScreenshotSize) { $iwArgs['ScreenshotSize'] = $ScreenshotSize }
+    if ($startGui) {
+        $iwArgs['SkipMutex'] = $true
+        # InboxWindow runs in its own script scope. Share the actual splash handles.
+        $iwArgs['LauncherSplash'] = @{ State = $script:SplashState; Form = $script:Splash }
+    }
+    try {
+        & (Join-Path $PSScriptRoot 'InboxWindow.ps1') @iwArgs
+        $iwExit = $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 })
+    } finally {
+        Close-LauncherSplash -Wait
+        Exit-LauncherMutex
+    }
+    exit $iwExit
+}
 
 # Shared UI kit: DPI helpers, design tokens, fonts, painted controls (with plain fallbacks) and background work.
 Set-LauncherSplashStatus 'Loading the interface...'
@@ -373,6 +409,7 @@ if ($Screenshot) { $env:QRA_DPI_MODE = 'system' }   # the review pictures emulat
 . (Join-Path $PSScriptRoot 'QraUi.ps1')
 # Optional release-request intake (Exchange Online). Dot-sourced WITHOUT arguments: its parameters are aliased so this script's $Incoming and $Screenshot stay untouched.
 . (Join-Path $PSScriptRoot 'ReleaseRequests.ps1')
+. (Join-Path $PSScriptRoot 'HostSetup.ps1')
 Set-LauncherSplashStatus 'Building the window...'
 if ($script:Splash) { [System.Windows.Forms.Application]::DoEvents() }
 # -ScreenshotDpi: emulate another display scale. Must run before any window exists.
@@ -389,21 +426,15 @@ trap {
 
 # ---------------------------------------------------------------- configuration ($AppVersion is set at the top: the splash shows it)
 $Root         = Split-Path -Parent $PSScriptRoot
-$AppDir       = $PSScriptRoot
+$script:AppDir = $PSScriptRoot
 $Incoming     = Join-Path $Root 'Incoming'
 $Reports      = Join-Path $Root 'Reports'
-$ProfilesDir  = Join-Path $Root 'Profiles'
+$script:ProfilesDir = Join-Path $Root 'Profiles'
 $ConfigDir    = Join-Path $Root 'config'
 $ConfigFile   = Join-Path $ConfigDir 'organization.json'
 $PyDir        = Join-Path $Root 'Tools\Python'
 $PyExe        = Join-Path $PyDir 'python.exe'
-$PyVersion    = '3.14.8'
-$PyUrl        = 'https://www.python.org/ftp/python/3.14.8/python-3.14.8-embed-amd64.zip'
-$PySha256     = 'a93abe456ab01bd96d7a085b3cdb6566b3063f4241360d114142fbdb07f0a310'
 $QuarantineUrl = 'https://security.microsoft.com/quarantine'
-$SandboxFeature = 'Containers-DisposableClientVM'
-# Functions the background readiness runspace needs (Get-ReadinessChecks and everything it calls).
-$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess')
 
 # ---------------------------------------------------------------- layout (runs after scaling, so everything here uses S())
 $script:LayoutReady = $false
@@ -424,167 +455,6 @@ function Fit-CheckRow($row) {
 }
 # ---------------------------------------------------------------- environment checks
 function Test-InsideSandbox { return ($env:USERNAME -eq 'WDAGUtilityAccount') }
-
-function Get-SandboxProcess {
-    Get-Process -Name 'WindowsSandbox', 'WindowsSandboxClient', 'WindowsSandboxRemoteSession', 'WindowsSandboxServer' -ErrorAction SilentlyContinue
-}
-
-function Test-RebootPending {
-    $keys = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
-    )
-    foreach ($k in $keys) { if (Test-Path -LiteralPath $k) { return $true } }
-    return $false
-}
-
-function Get-SandboxFeatureState {
-    # Win32_OptionalFeature is readable without admin rights. InstallState: 1 Enabled, 2 Disabled, 3 Absent.
-    try {
-        $f = Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='$SandboxFeature'" -ErrorAction Stop
-        if ($null -eq $f) { return 'Absent' }
-        switch ([int]$f.InstallState) { 1 { return 'Enabled' } 2 { return 'Disabled' } 3 { return 'Absent' } default { return 'Unknown' } }
-    } catch {
-        if (Test-SandboxClient) { return 'Enabled' }
-        return 'Unknown'
-    }
-}
-
-function Test-SandboxClient {
-    if (Test-Path -LiteralPath (Join-Path $env:windir 'System32\WindowsSandbox.exe')) { return $true }
-    if (Get-Command 'WindowsSandbox.exe', 'wsb.exe' -ErrorAction SilentlyContinue) { return $true }
-    return (Test-Path -LiteralPath 'Registry::HKEY_CLASSES_ROOT\.wsb')
-}
-
-function New-Check($id, $name, $status, $detail, $actionText = $null, $blocking = $false) {
-    [pscustomobject]@{ Id = $id; Name = $name; Status = $status; Detail = $detail; Action = $actionText; Blocking = $blocking }
-}
-
-function Get-ReadinessChecks {
-    $checks = New-Object System.Collections.Generic.List[object]
-    $os = $null; $cs = $null; $cpu = $null
-    try { $os = Get-CimInstance Win32_OperatingSystem } catch { $null = $_ } # callers handle $null CIM results
-    try { $cs = Get-CimInstance Win32_ComputerSystem } catch { $null = $_ } # callers handle $null CIM results
-    try { $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 } catch { $null = $_ } # callers handle $null CIM results
-
-    # 1. Windows edition / build
-    if ($os) {
-        $caption = [string]$os.Caption
-        $build = [int]$os.BuildNumber
-        if ($caption -match 'Home') {
-            $checks.Add((New-Check 'edition' 'Windows edition' 'FAIL' "$caption - Windows Sandbox needs Pro, Enterprise or Education. Use another PC or upgrade the edition." $null $true))
-        } elseif ($build -lt 18362) {
-            $checks.Add((New-Check 'edition' 'Windows edition' 'FAIL' "$caption (build $build) - needs Windows 10 1903 or later." $null $true))
-        } else {
-            $checks.Add((New-Check 'edition' 'Windows edition' 'OK' "$caption, build $build"))
-        }
-    } else {
-        $checks.Add((New-Check 'edition' 'Windows edition' 'WARN' 'Could not read OS information.'))
-    }
-
-    # 2. Virtualization
-    $virtStatus = 'WARN'; $virtDetail = 'Could not determine virtualization support.'
-    $isVm = $cs -and ([string]$cs.Model -match 'Virtual|VMware|KVM|HVM domU|Parallels')
-    if ($cs -and $cs.HypervisorPresent) {
-        $virtStatus = 'OK'; $virtDetail = 'Hardware virtualization active (hypervisor running).'
-    } elseif ($cpu -and $null -ne $cpu.VirtualizationFirmwareEnabled) {
-        if ($cpu.VirtualizationFirmwareEnabled) { $virtStatus = 'OK'; $virtDetail = 'Enabled in BIOS/UEFI.' }
-        else {
-            $virtStatus = 'FAIL'
-            $virtDetail = 'Disabled in BIOS/UEFI. Restart, open firmware setup and enable Intel VT-x / AMD-V (SVM), then try again.'
-        }
-    }
-    if ($isVm -and $virtStatus -ne 'OK') { $virtDetail += ' This PC is a virtual machine: the host must expose nested virtualization.' }
-    $checks.Add((New-Check 'virt' 'CPU virtualization' $virtStatus $virtDetail $null ($virtStatus -eq 'FAIL')))
-
-    # 3. Resources
-    if ($cs) {
-        $ramGb = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
-        $cores = [int]$cs.NumberOfLogicalProcessors
-        $sysDrive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
-        $freeGb = if ($sysDrive) { [math]::Round($sysDrive.FreeSpace / 1GB, 1) } else { 0 }
-        $st = if ($ramGb -ge 4 -and $cores -ge 2 -and $freeGb -ge 1) { 'OK' } else { 'WARN' }
-        $checks.Add((New-Check 'res' 'Memory / CPU / disk' $st "$ramGb GB RAM, $cores logical CPUs, $freeGb GB free on $($env:SystemDrive) (minimum 4 GB, 2 CPUs, 1 GB)."))
-    }
-
-    # 4. Windows Sandbox feature
-    $state = Get-SandboxFeatureState
-    $pending = Test-RebootPending
-    $exe = Test-SandboxClient
-    switch ($state) {
-        'Enabled' {
-            if (-not $exe) {
-                $checks.Add((New-Check 'sandbox' 'Windows Sandbox' 'WARN' 'Turned on, but Windows must RESTART before it can be used.' 'Restart now' $true))
-            } elseif ($pending) {
-                $checks.Add((New-Check 'sandbox' 'Windows Sandbox' 'WARN' 'Installed. Windows has a pending restart - restart first if the Sandbox fails to open.' 'Restart now'))
-            } else {
-                $checks.Add((New-Check 'sandbox' 'Windows Sandbox' 'OK' 'Installed and ready.'))
-            }
-        }
-        'Disabled' {
-            $checks.Add((New-Check 'sandbox' 'Windows Sandbox' 'FAIL' 'Not installed. Click "Install" (asks for administrator approval). A RESTART of this PC is required afterwards.' 'Install' $true))
-        }
-        'Absent' {
-            $checks.Add((New-Check 'sandbox' 'Windows Sandbox' 'FAIL' 'Not available on this Windows installation (edition or virtualization requirement not met).' $null $true))
-        }
-        default {
-            if ($exe) { $checks.Add((New-Check 'sandbox' 'Windows Sandbox' 'OK' 'WindowsSandbox.exe found.')) }
-            else { $checks.Add((New-Check 'sandbox' 'Windows Sandbox' 'WARN' 'Could not confirm the feature state. Click "Install" to enable it (admin + restart).' 'Install')) }
-        }
-    }
-    if ($pending -and $state -ne 'Enabled') {
-        $checks.Add((New-Check 'reboot' 'Pending restart' 'WARN' 'Windows has a pending restart. Restart before installing or using Sandbox.' 'Restart now'))
-    }
-
-    # 5. Python runtime
-    if (Test-Path -LiteralPath $PyExe) {
-        $checks.Add((New-Check 'python' 'Analysis runtime' 'OK' "Portable Python found in Tools\Python (used only inside the Sandbox)."))
-    } else {
-        $checks.Add((New-Check 'python' 'Analysis runtime' 'FAIL' "Portable Python $PyVersion is missing (about 12 MB from python.org, SHA256-verified, no install)." 'Download' $true))
-    }
-
-    # 6. Tool folder location
-    $cloudRoots = @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer) | Where-Object { $_ }
-    $synced = ($cloudRoots | Where-Object { $Root.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) -or ($Root -match '\\(OneDrive|Dropbox|Google Drive|iCloudDrive|Box)( |\\|$)')
-    if ($Root.StartsWith('\\')) {
-        $checks.Add((New-Check 'folder' 'Tool folder' 'WARN' "Network path ($Root). Copy the tool to a local folder such as D:\SecurityReview."))
-    } elseif ($synced) {
-        $checks.Add((New-Check 'folder' 'Tool folder' 'FAIL' "Inside a cloud-synced folder ($Root): downloaded samples would be uploaded. Move the tool to a local folder such as D:\SecurityReview." $null $true))
-    } else {
-        $checks.Add((New-Check 'folder' 'Tool folder' 'OK' $Root))
-    }
-
-    # 7. Organisation settings
-    $checks.Add((Get-OrgConfigCheck))
-
-    # 8. Running sandbox
-    if (Get-SandboxProcess) {
-        $checks.Add((New-Check 'running' 'Sandbox session' 'INFO' 'A Windows Sandbox window is already open. Only one session can run at a time - close it before launching a new review.'))
-    }
-    return $checks
-}
-
-# Every script variable that Get-ReadinessChecks (and the functions it calls) reads; handed to the background runspace.
-function Get-ReadinessVariables {
-    @{ Root = $Root; PyExe = $PyExe; PyVersion = $PyVersion; ConfigFile = $ConfigFile; SandboxFeature = $SandboxFeature }
-}
-
-# Turns the finished background work into check rows. A failed run becomes one WARN row instead of an exception.
-function ConvertTo-ReadinessResult($result) {
-    $rows = @(@($result.Output) | Where-Object { $_ })
-    if (-not $result.Error) { return $rows }
-    if ($rows.Count -gt 0) {
-        # A non-terminating error in the checks: keep every row the checks produced and add a warning that says so.
-        return @($rows) + @(New-Check 'checks' 'Readiness checks' 'WARN' "Some checks reported an error: $($result.Error). Click Check again.")
-    }
-    # Nothing came back at all: the PC cannot be called ready, so Launch stays disabled.
-    return @(New-Check 'checks' 'Readiness checks' 'WARN' "Could not complete the checks: $($result.Error). Click Check again." $null $true)
-}
-# Which display path the kit chose (painted controls or plain WinForms). Runs on the UI thread, not in the runspace.
-function Get-DisplayCheck([bool]$native = $script:UiNative, [string]$reason = $script:QraDisplayReason) {
-    if ($native) { return }
-    return (New-Check 'display' 'Display: basic' 'INFO' "Basic ($reason)")
-}
 
 # True when the file's last-write time differs from $lastStamp (which is then updated). Used to notice a save in Notepad
 # even when a Store Notepad outlives the process the launcher started.
@@ -730,50 +600,6 @@ function Initialize-OrgConfig {
 }
 '@
     [System.IO.File]::WriteAllText($ConfigFile, $tpl, (New-Object System.Text.UTF8Encoding($false)))
-}
-function Get-OrgConfigCheck {
-    $missing = New-Check 'orgcfg' 'Organization domains not configured' 'WARN' 'Set org_domains to get block entries. In config\organization.json, replace example.com with your organization domains. Missing, unreadable, malformed or empty settings give no block entries; review can still run.' 'Edit'
-    $issue = ''
-    $doms = @(Get-QraConfiguredDomain $ConfigFile ([ref]$issue))
-    if ($issue) { return (New-Check 'orgcfg' 'Invalid organization domain' 'WARN' $issue 'Edit') }
-    if (-not $doms.Count) { return $missing }
-    try {
-        $cfg = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    } catch {
-        return $missing
-    }
-    $vips = @($cfg.vip_display_names | Where-Object { $_ -and $_ -notmatch '^First Last' })
-    if (-not $doms.Count) { return $missing }
-    return (New-Check 'orgcfg' 'Organisation settings' 'OK' "$($doms.Count) domain(s): $(($doms | Select-Object -First 3) -join ', ')$(if ($doms.Count -gt 3) { '...' }); $($vips.Count) executive name(s)." 'Edit')
-}
-
-# ---------------------------------------------------------------- sandbox profile
-function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$compat) {
-    New-Item -ItemType Directory -Force -Path $ProfilesDir | Out-Null
-    $hostRoot = [System.Security.SecurityElement]::Escape($Root)
-    $hostReports = [System.Security.SecurityElement]::Escape($Reports)
-    $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('<Configuration>')
-    [void]$sb.AppendLine('  <Networking>Disable</Networking>')
-    if (-not $compat) {
-        foreach ($opt in 'vGPU', 'ClipboardRedirection', 'PrinterRedirection', 'AudioInput', 'VideoInput') {
-            [void]$sb.AppendLine("  <$opt>Disable</$opt>")
-        }
-        if ($protected) { [void]$sb.AppendLine('  <ProtectedClient>Enable</ProtectedClient>') }
-    }
-    [void]$sb.AppendLine('  <MappedFolders>')
-    [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostRoot</HostFolder><SandboxFolder>C:\Review</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>")
-    if ($allowReports) {
-        New-Item -ItemType Directory -Force -Path $Reports | Out-Null
-        [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostReports</HostFolder><SandboxFolder>C:\Reports</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>")
-    }
-    [void]$sb.AppendLine('  </MappedFolders>')
-    [void]$sb.AppendLine("  <LogonCommand><Command>$cmd</Command></LogonCommand>")
-    [void]$sb.AppendLine('</Configuration>')
-    $path = Join-Path $ProfilesDir 'QuarantineReview.wsb'
-    [System.IO.File]::WriteAllText($path, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
-    return $path
 }
 
 # ---------------------------------------------------------------- inside-sandbox guard
@@ -1481,7 +1307,7 @@ function Render-Checks {
         }
         $btn = $null
         if ($ch.Action) {
-            $variant = 'Secondary'
+            $variant = if ($ch.Action -eq 'How?') { 'Link' } else { 'Secondary' }
             if (-not $primaryTaken -and $ch.Blocking -and $ch.Status -in 'FAIL', 'WARN') { $variant = 'Primary'; $primaryTaken = $true }
             $btn = New-QraButton ([string]$ch.Action) $variant
             $btn.Tag = $ch.Id
@@ -1505,27 +1331,6 @@ function Render-Checks {
 }
 
 # Puts "Quarantine Review Assistant.lnk" on the user's Desktop (the real one, also when OneDrive redirects it). Asks before replacing. Nothing else is touched.
-function Invoke-CreateDesktopShortcut {
-    $title = 'Quarantine Review Assistant'
-    try {
-        $desktop = [Environment]::GetFolderPath('Desktop')
-        $lnkPath = Join-Path $desktop 'Quarantine Review Assistant.lnk'
-        $force = $false
-        if (Test-Path -LiteralPath $lnkPath) {
-            if ([System.Windows.Forms.MessageBox]::Show('Replace the existing desktop shortcut?', $title, 'YesNo', 'Question') -ne 'Yes') { return }
-            $force = $true
-        }
-        $icoPath = Join-Path $Root 'QuarantineReviewAssistant.ico'
-        if (-not (Test-Path -LiteralPath $icoPath)) {
-            try { if (-not (Write-QraIcoFile $icoPath)) { $icoPath = '' } } catch { $icoPath = '' }   # no icon file: the shortcut still works, with the default icon
-        }
-        $res = New-QraDesktopShortcut -ShortcutPath $lnkPath -Target (Join-Path $Root 'Start-Here.cmd') -WorkingDirectory $Root -IconPath $icoPath -Force:$force
-        if ($res.Status -in 'Created', 'Replaced') { Show-QraCopied $bShortcut 'Shortcut created'; return }
-        [System.Windows.Forms.MessageBox]::Show("The desktop shortcut could not be created.`r`n`r`n$($res.Message)", $title, 'OK', 'Warning') | Out-Null
-    } catch {
-        [System.Windows.Forms.MessageBox]::Show("The desktop shortcut could not be created.`r`n`r`n$($_.Exception.Message)", $title, 'OK', 'Warning') | Out-Null
-    }
-}
 function Set-RowButtons([bool]$enabled) {
     foreach ($row in @($checksPanel.Controls)) { if ($row.Tag -and $row.Tag.Btn) { $row.Tag.Btn.Enabled = $enabled } }
 }
@@ -2037,51 +1842,54 @@ function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $display
         return (Get-CombinedBlockListText @($current.Values))
     } catch { $null = $_ } finally { foreach ($s in $streams) { $s.Dispose() } } # hash/read failure falls back to no block list
 }
+# The copied text: one section per kind of value, then everything left out of the Tenant Allow/Block List and why (comment lines only).
+function Format-BlockListText([string]$Title, $Set) {
+    $sections = @(
+        @('# Sender', $Set.Senders), @('# Sender domain', $Set.SenderDomains), @('# Link domains (URLs tab)', $Set.LinkDomains),
+        @('# Full URLs (live - do not click)', $Set.UrlEntries), @('# File SHA256 (Files tab)', $Set.Files))
+    if (-not (@($sections | Where-Object { @($_[1]).Count }).Count -or $Set.LeftOut.Count)) { return '' }
+    $L = @($Title, '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
+    foreach ($section in $sections) { if (@($section[1]).Count) { $L += $section[0]; $L += @($section[1]); $L += '' } }
+    if ($Set.LeftOut.Count) {
+        $L += '# Left out - add nothing for these'
+        $L += @($Set.LeftOut | ForEach-Object { "# $($_.Group): $($_.Value) - $($_.Reason)" })
+        $L += ''
+    }
+    return (($L -join "`r`n").TrimEnd())
+}
+
+function Format-BlockTime($Value) {
+    $time = [datetime]::MinValue
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    if ($Value -is [string] -and $Value -cnotmatch '[^0-9: -]') {
+        foreach ($format in 'yyyy-MM-dd HH:mm:ss','yyyy-MM-dd HH:mm') {
+            if ([datetime]::TryParseExact($Value, $format, $culture, 'None', [ref]$time)) {
+                return $time.ToString($format, $culture)
+            }
+        }
+    }
+    return ''
+}
+
 function Get-BlockListText($d) {
     if ($d.final_decision -ne 'Delete and block') { return '' }
     $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
     if (-not $io) { return '' }
-    $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
-    $L = @("# Block list from Quarantine Review Assistant - $($d.recorded_local) - decision: $($d.final_decision)",
-           '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
-    if ($io.sender) { $L += '# Sender'; $L += [string]$io.sender; $L += '' }
-    if ($io.sender_domain) { $L += '# Sender domain'; $L += [string]$io.sender_domain; $L += '' }
-    $doms = @($io.domains | Where-Object { $_ }); if ($doms.Count) { $L += '# Link domains (URLs tab)'; $L += $doms; $L += '' }
-    $urls = @($io.urls | Where-Object { $_ }); if ($urls.Count) { $L += '# Full URLs (live - do not click)'; $L += ($urls | ForEach-Object { & $refang $_ }); $L += '' }
-    $sh = @($io.sha256 | Where-Object { $_ }); if ($sh.Count) { $L += '# File SHA256 (Files tab)'; $L += ($sh | ForEach-Object { ([string]$_).Split(' ')[0] }) }
-    return ($L -join "`r`n")
+    $time = Format-BlockTime $d.recorded_local
+    if (-not $time) { $time = 'time unknown' }
+    Format-BlockListText "# Block list from Quarantine Review Assistant - $time - decision: Delete and block" (Get-QraBlockEntrySet @($io))
 }
 
-# One block list for several decisions: the union of their IOCs (senders, domains and hashes lower-cased), each value once, every section sorted. One record gives
+# One block list for several decisions: the union of their values (senders and domains lower-cased), each value once, every section sorted. One record gives
 # exactly Get-BlockListText.
 function Get-CombinedBlockListText($records) {
     $recs = @($records | Where-Object { $_.final_decision -eq 'Delete and block' })
     if (-not $recs.Count) { return '' }
     if ($recs.Count -eq 1) { return (Get-BlockListText $recs[0]) }
-    $refang = { param($u) ([string]$u -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') }
-    $newSet = { param($cmp) New-Object 'System.Collections.Generic.SortedSet[string]' $cmp }
-    $senders = & $newSet ([StringComparer]::OrdinalIgnoreCase)
-    $sdoms = & $newSet ([StringComparer]::OrdinalIgnoreCase); $doms = & $newSet ([StringComparer]::OrdinalIgnoreCase)
-    $urls = & $newSet ([StringComparer]::Ordinal); $shas = & $newSet ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($d in $recs) {
-        $io = Get-QraBlockTargetSet $d.iocs $ConfigFile
-        if (-not $io) { continue }
-        if ($io.sender) { [void]$senders.Add(([string]$io.sender).ToLowerInvariant()) }
-        if ($io.sender_domain) { [void]$sdoms.Add(([string]$io.sender_domain).ToLowerInvariant()) }
-        foreach ($x in @($io.domains | Where-Object { $_ })) { [void]$doms.Add(([string]$x).ToLowerInvariant()) }
-        foreach ($x in @($io.urls | Where-Object { $_ })) { [void]$urls.Add([string](& $refang $x)) }
-        foreach ($x in @($io.sha256 | Where-Object { $_ })) { [void]$shas.Add(([string]$x).Split(' ')[0].ToLowerInvariant()) }
-    }
-    $newest = ($recs | ForEach-Object { [string]$_.recorded_local } | Sort-Object | Select-Object -Last 1)
-    if (-not ($senders.Count -or $sdoms.Count -or $doms.Count -or $urls.Count -or $shas.Count)) { return '' }
-    $L = @("# Block list from Quarantine Review Assistant - $($recs.Count) decisions, newest recorded $newest",
-           '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', '')
-    if ($senders.Count) { $L += '# Sender'; $L += @($senders); $L += '' }
-    if ($sdoms.Count) { $L += '# Sender domain'; $L += @($sdoms); $L += '' }
-    if ($doms.Count) { $L += '# Link domains (URLs tab)'; $L += @($doms); $L += '' }
-    if ($urls.Count) { $L += '# Full URLs (live - do not click)'; $L += @($urls); $L += '' }
-    if ($shas.Count) { $L += '# File SHA256 (Files tab)'; $L += @($shas) }
-    return ($L -join "`r`n")
+    $targets = @($recs | ForEach-Object { Get-QraBlockTargetSet $_.iocs $ConfigFile })
+    $newest = ($recs | ForEach-Object { Format-BlockTime $_.recorded_local } | Sort-Object | Select-Object -Last 1)
+    if (-not $newest) { $newest = 'time unknown' }
+    Format-BlockListText "# Block list from Quarantine Review Assistant - $($recs.Count) decisions, newest recorded $newest" (Get-QraBlockEntrySet $targets -Combined)
 }
 
 function Set-RowBusy([string]$id, [string]$text) {
@@ -2095,42 +1903,6 @@ function Start-Restart {
         Start-Process -FilePath "$env:windir\System32\shutdown.exe" -ArgumentList '/r', '/t', '30', '/c', '"Restarting to finish enabling Windows Sandbox (Quarantine Review Assistant)"' -WindowStyle Hidden
         $form.Close()
     }
-}
-
-# Downloads the portable Python in a runspace. Reports $work.State.Stage ('Downloading' | 'Verifying' | 'Extracting')
-# and $work.State.BytesDone / BytesTotal (long; BytesTotal is 0 while the size is unknown).
-function Start-PythonDownload([string]$Url = $PyUrl, [string]$Sha = $PySha256, [string]$Dest = $PyDir) {
-    Start-QraWork {
-        $ErrorActionPreference = 'Stop'
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $zip = Join-Path $env:TEMP ('qra-python-' + [guid]::NewGuid().ToString('N') + '.zip')
-        $State.Stage = 'Downloading'; $State.BytesDone = [long]0; $State.BytesTotal = [long]0
-        try {
-            $req = [System.Net.WebRequest]::Create($url)
-            if ($req -is [System.Net.HttpWebRequest]) { $req.Method = 'GET'; $req.Timeout = 30000; $req.ReadWriteTimeout = 30000 }
-            $resp = $req.GetResponse()
-            try {
-                if ($resp.ContentLength -gt 0) { $State.BytesTotal = [long]$resp.ContentLength }
-                $inStream = $resp.GetResponseStream()
-                $outStream = [System.IO.File]::Create($zip)
-                try {
-                    $buf = New-Object byte[] 65536
-                    while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
-                        $outStream.Write($buf, 0, $n)
-                        $State.BytesDone = [long]($State.BytesDone + $n)
-                    }
-                } finally { $outStream.Dispose(); $inStream.Dispose() }
-            } finally { $resp.Close() }
-            $State.Stage = 'Verifying'
-            $h = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($h -ne $sha) { throw "SHA256 mismatch (expected $sha, got $h). Nothing was installed." }
-            $State.Stage = 'Extracting'
-            New-Item -ItemType Directory -Force -Path $dest | Out-Null
-            Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
-            if (-not (Test-Path -LiteralPath (Join-Path $dest 'python.exe'))) { throw 'python.exe missing after extraction.' }
-            'OK'
-        } finally { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
-    } -Variables @{ url = $Url; sha = $Sha; dest = $Dest }
 }
 
 # Updates the busy row's text (and the row height) without rebuilding the rows.
@@ -2178,6 +1950,9 @@ function Invoke-CheckAction([string]$id, [string]$label) {
             Set-OverallBusy 'Waiting for you to close Notepad...'
             $timer.Start()
         }
+        'psengine' {
+            [System.Windows.Forms.MessageBox]::Show((Get-StoreInstallHelpText), 'Install PowerShell 7 from the MSI', 'OK', 'Information') | Out-Null
+        }
         'sandbox' {
             $msg = "This turns on the Windows feature 'Windows Sandbox'.`r`n`r`n" +
                    "- Windows will ask for administrator approval (UAC).`r`n" +
@@ -2186,8 +1961,8 @@ function Invoke-CheckAction([string]$id, [string]$label) {
             if ([System.Windows.Forms.MessageBox]::Show($msg, 'Install Windows Sandbox', 'OKCancel', 'Information') -ne 'OK') { return }
             $result = Join-Path $env:TEMP ('qra-enable-' + [guid]::NewGuid().ToString('N') + '.json')
             try {
-                $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -PassThru -ArgumentList @(
-                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $AppDir 'Enable-Sandbox.ps1') + '"'), '-ResultFile', ('"' + $result + '"'))
+                $spec = Get-SandboxEnableStartSpec -ResultFile $result
+                $p = Start-Process -FilePath $spec.FilePath -Verb RunAs -PassThru -ArgumentList $spec.ArgumentList
             } catch {
                 [System.Windows.Forms.MessageBox]::Show("Administrator approval was cancelled or is not available.`r`n`r`nAsk an administrator to run (elevated PowerShell):`r`nEnable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All", 'Not installed', 'OK', 'Warning') | Out-Null
                 return

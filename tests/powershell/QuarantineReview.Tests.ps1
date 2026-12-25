@@ -3,6 +3,7 @@
 # so it is never dot-sourced here: only its function definitions are extracted with the parser and defined.
 
 BeforeAll {
+    $script:EngineExe = (Get-Process -Id $PID).Path   # GUI child processes use the engine under test, so the suite covers both
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:ReviewPath = Join-Path $script:Repo 'src\SecurityReview\app\QuarantineReview.ps1'
     Add-Type -AssemblyName System.Windows.Forms
@@ -83,6 +84,15 @@ Describe 'Review window: source conventions' {
     }
     It 'defines the helpers Task 5 builds on' {
         foreach ($n in 'ConvertTo-AnalysisStage', 'Stop-Analysis', 'Set-ResultsMode') { $script:ReviewFunctions.ContainsKey($n) | Should -BeTrue }
+    }
+    It 'invokes the engine hand-off guard before Add-Type and creating windows (skipping inside Sandbox)' {
+        $srcIdx = $script:Text.IndexOf("PowerShellEngine.ps1")
+        $hoIdx = $script:Text.IndexOf("Invoke-QraEngineHandoff")
+        $atIdx = $script:Text.IndexOf("Add-Type -AssemblyName System.Windows.Forms")
+        $srcIdx | Should -BeGreaterThan 0
+        $hoIdx | Should -BeGreaterThan $srcIdx
+        $hoIdx | Should -BeLessThan $atIdx
+        $script:Text.Substring($srcIdx, $atIdx - $srcIdx) | Should -Match "WDAGUtilityAccount"
     }
 }
 
@@ -175,6 +185,27 @@ Describe 'Review window: refused password' {
             $s.Steps[1].Summary | Should -Be 'Password entered'
         }
     }
+    It "'<Status>' with a new password in the box makes step 3 current" -ForEach @(
+        @{ Status = 'wrong' }
+        @{ Status = 'missing' }
+    ) {
+        # The box is cleared when a run starts, so any text in it after a refusal is a new password.
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; NewPassword = $true; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = $Status }
+        $s.Current | Should -Be 3
+        $s.Steps[1].State | Should -Be 'Done'
+        $s.Steps[1].Summary | Should -BeExactly 'Password entered'
+        $s.Steps[2].State | Should -Be 'Current'
+        $s.Steps[2].Summary | Should -BeExactly ''
+        $s.Steps[3].State | Should -Be 'Pending'
+    }
+    It "'wrong' with an empty box stays on step 2" {
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; NewPassword = $false; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = 'wrong' }
+        $s.Current | Should -Be 2
+        $s.Steps[1].State | Should -Be 'Warning'
+    }
+    It 'a new password changes nothing when the last one was accepted' {
+        (Get-ReviewStepState @{ FileName = 'a.zip'; PasswordEntered = $true; NewPassword = $true; ResultShown = $true; PasswordRejected = 'ok' }).Current | Should -Be 4
+    }
     It 'a rejection is only meaningful once a result is shown' {
         (Get-ReviewStepState @{ FileName = 'a.zip'; PasswordEntered = $true; PasswordRejected = 'wrong' }).Current | Should -Be 3
     }
@@ -224,7 +255,7 @@ function N(`$col) { (@(foreach (`$n in 'WindowText','HighlightText','GrayText','
 'answered=' + (N `$dc.red.Text) + '/' + (N `$dc.red.Soft) + ',' + (N `$dc.green.Text) + '/' + (N `$dc.green.Soft)
 "@
         [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
+        $out = @(& $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
         $pairs = @($out | Where-Object { $_ -match '^(footer|warnbar|evidence|checkrow|checkresult|answered)=' })
         $pairs.Count | Should -Be 6 -Because ($out -join "`n")
         foreach ($line in $pairs) {
@@ -265,7 +296,7 @@ foreach (`$w in 80, 120, 120) { [void]`$lv.Columns.Add('c', `$w) }
 `$form.Close()
 "@
         [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
+        $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { "$_" })
         $all = $out -join "`n"
         $out | Should -Contain 'sev=' -Because $all
         $out | Should -Contain 'title=A finding title that is much too long for a narrow column' -Because $all
@@ -411,7 +442,7 @@ Describe 'Review window: decision publication' {
         $tokens = $null; $parseErrors = $null
         $launcher = [Management.Automation.Language.Parser]::ParseFile($launcherPath,[ref]$tokens,[ref]$parseErrors)
         foreach ($fn in $launcher.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -in 'Get-CopyBlockState','Test-DecisionHasIocs','Get-BlockListText'},$true)) {
+            $node.Name -in 'Get-CopyBlockState','Test-DecisionHasIocs','Format-BlockTime','Format-BlockListText','Get-BlockListText'},$true)) {
             . ([scriptblock]::Create($fn.Extent.Text))
         }
         $ConfigFile = Join-Path $Work 'organization.json'
@@ -491,7 +522,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         function Invoke-ReviewShots([string]$dir) {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:ReviewPath, '-Screenshot', $dir, '-ScreenshotResult', $script:ResultJson)
-            $out = & powershell.exe @psArgs 2>&1
+            $out = & $script:EngineExe @psArgs 2>&1
             [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($out | Out-String) }
         }
     }
@@ -507,7 +538,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         $root = Join-Path $TestDrive 'tool-root'
         New-Item -ItemType Directory -Force -Path $root | Out-Null
         Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $root 'app') -Recurse
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'app\QuarantineReview.ps1') -Screenshot (Join-Path $TestDrive 'shots-noio') -ScreenshotResult $script:ResultJson 2>&1
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'app\QuarantineReview.ps1') -Screenshot (Join-Path $TestDrive 'shots-noio') -ScreenshotResult $script:ResultJson 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
         Test-Path -LiteralPath (Join-Path $root 'Incoming') | Should -BeFalse
     }
@@ -589,7 +620,7 @@ Describe 'Review window: -Screenshot' -Tag 'Screenshot' {
         } finally { Pop-Location }
         $result = Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json
         $result.container.password_status | Should -Be 'ok'
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1
+        $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $copy -Screenshot $dir -ScreenshotResult $json 2>&1
         $LASTEXITCODE | Should -Be 0 -Because ($out | Out-String)
         $copied = [IO.File]::ReadAllText((Join-Path $dir 'copied.txt'))
         $saved = [IO.File]::ReadAllText($report)
@@ -741,13 +772,34 @@ $o.ContinueBelowPwd = ($bContinue.Top -gt $pwdBox.Bottom)
 $o.ContinueAboveAtt = ($bContinue.Bottom -lt $attLbl.Top)
 $o.ContinueVisible = $bContinue.Visible
 $o.AccessName = $bContinue.AccessibleName
+# a refused password, then a new one: Continue and Enter must both reach Analyze again
+$script:Result = [pscustomobject]@{ container = [pscustomobject]@{ password_status = 'wrong' } }
+$script:PwdUsed = $true; $pwdBox.Clear(); Update-ReviewStepper; [System.Windows.Forms.Application]::DoEvents()
+$o.RefusedCurrent = $script:StepState.Current
+$pwdBox.Text = 'probe-retry'
+$bContinue.PerformClick(); [System.Windows.Forms.Application]::DoEvents()
+$o.RetryClickExpanded = $script:Expanded
+$o.RetryClickAnalyzeVisible = $bAnalyze.Visible
+$o.RetryClickActiveIsAnalyze = [bool]((Get-ActiveLeaf) -eq $bAnalyze)
+Open-ReviewStep 2; [void]$pwdBox.Focus(); [System.Windows.Forms.Application]::DoEvents()
+$ke3 = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Enter)
+[System.Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic,Instance').Invoke($pwdBox, @($ke3))
+[System.Windows.Forms.Application]::DoEvents()
+$o.RetryEnterExpanded = $script:Expanded
+$script:Result = $null
 ($o | ConvertTo-Json -Compress)
 $form.Dispose(); exit 0
 '@
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         $idx | Should -BeGreaterThan 0
         [IO.File]::WriteAllText($script:ContScript, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $script:ContScript 2>&1 | ForEach-Object { "$_" })
+        $prevOverride = $env:QRA_USE_PS51
+        if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+        try {
+            $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script:ContScript 2>&1 | ForEach-Object { "$_" })
+        } finally {
+            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+        }
         $script:ContOut = $out -join "`n"
         $json = @($out | Where-Object { $_ -like '{*' }) | Select-Object -Last 1
         if ($json) { $script:ContR = $json | ConvertFrom-Json }
@@ -789,6 +841,13 @@ $form.Dispose(); exit 0
         $script:ContR.EnterCalls | Should -Be 0
         $script:ContR.AnalyzeCalls | Should -Be 1
         $script:ContR.EmptyEnterExpanded | Should -Be 2   # Enter with an empty box does nothing
+    }
+    It 'after a refused password, a new one plus Continue or Enter reaches Analyze' {
+        $script:ContR.RefusedCurrent | Should -Be 2 -Because $script:ContOut
+        $script:ContR.RetryClickExpanded | Should -Be 3 -Because $script:ContOut
+        $script:ContR.RetryClickAnalyzeVisible | Should -BeTrue
+        $script:ContR.RetryClickActiveIsAnalyze | Should -BeTrue -Because $script:ContOut
+        $script:ContR.RetryEnterExpanded | Should -Be 3 -Because $script:ContOut
     }
     It 'keeps the tab order password box, Show, Continue and places Continue under the box and above the attachment passwords' {
         $script:ContR.TabPwd | Should -BeLessThan $script:ContR.TabShow
@@ -838,7 +897,13 @@ $form.Dispose(); exit 0
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         $idx | Should -BeGreaterThan 0
         [IO.File]::WriteAllText($script, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $script 2>&1 | ForEach-Object { "$_" })
+        $prevOverride = $env:QRA_USE_PS51
+        if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+        try {
+            $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $script 2>&1 | ForEach-Object { "$_" })
+        } finally {
+            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+        }
         $all = $out -join "`n"
         function Get-Probe([string]$key) { [int](($out | Where-Object { $_ -like "$key=*" } | Select-Object -First 1) -replace '^[^=]+=', '') }
         $w = Get-Probe 'width'; $d = Get-Probe 'dist'
@@ -888,7 +953,13 @@ $form.Dispose(); exit 0
 '@
         $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
         [IO.File]::WriteAllText($file, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
-        $out = @(& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
+        $prevOverride = $env:QRA_USE_PS51
+        if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+        try {
+            $out = @(& $script:EngineExe -NoProfile -STA -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
+        } finally {
+            if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+        }
         $script:RecOut = $out -join "`n"
         $json = @($out | Where-Object { $_ -like '{*' }) | Select-Object -Last 1
         if ($json) { $script:RecR = $json | ConvertFrom-Json }
@@ -921,5 +992,154 @@ Describe 'Review window: GDI text rendering for standard controls' {
         $call | Should -BeGreaterThan 0
         $call | Should -BeLessThan $t.IndexOf('New-Object System.Windows.Forms.') -Because 'it is only allowed before the first control exists'
         $call | Should -BeGreaterThan $t.IndexOf('Add-Type -AssemblyName System.Windows.Forms')
+    }
+}
+
+Describe 'Review window: Decision tab scroll reachability (child process)' {
+    BeforeAll {
+        $script:DecHavePython = [bool](Get-Command python -ErrorAction SilentlyContinue)
+        $script:DecScrollRows = @()
+        $script:DecScrollOut = ''
+        if ($script:DecHavePython) {
+            $sampleDir = Join-Path $TestDrive 'dec-scroll-samples'
+            New-Item -ItemType Directory -Force -Path $sampleDir | Out-Null
+            Push-Location $script:Repo
+            try {
+                & python tests/make_samples.py *> $null
+                if ($LASTEXITCODE -ne 0) { throw "Could not generate Decision scroll fixtures (Python exit $LASTEXITCODE)." }
+                $secrets = '{"zip_password":"Sample-Pass-123","attachment_passwords":[]}'
+                foreach ($name in 'benign_plain', 'exe_in_zip') {
+                    $outJson = Join-Path $sampleDir "$name.json"
+                    $secrets | & python -I src/SecurityReview/app/inspect_eml.py --input "tests/.samples/$name.zip" --secrets-stdin --json-out $outJson *> $null
+                    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outJson -PathType Leaf)) {
+                        throw "Could not create Decision scroll report for $name (Python exit $LASTEXITCODE)."
+                    }
+                }
+            } finally { Pop-Location }
+
+            $root = Join-Path $TestDrive 'dec-scroll-root'
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            Copy-Item -LiteralPath (Join-Path $script:Repo 'src\SecurityReview\app') -Destination (Join-Path $root 'app') -Recurse
+            $file = Join-Path $root 'app\QuarantineReview.ps1'
+            $text = [IO.File]::ReadAllText($file)
+            $probe = @'
+function Find-RightOverflows($parent) {
+    $hits = New-Object System.Collections.Generic.List[string]
+    $pw = $parent.ClientSize.Width
+    foreach ($c in $parent.Controls) {
+        if (-not $c.Visible) { continue }
+        if ($c.Right -gt $pw) {
+            $t = ([string]$c.Text -replace '\r?\n', ' ')
+            if ($t.Length -gt 24) { $t = $t.Substring(0, 24) }
+            [void]$hits.Add("$($parent.GetType().Name)($pw)->$($c.GetType().Name)(L=$($c.Left),W=$($c.Width),R=$($c.Right),T=$t)")
+        }
+        if ($c.Controls.Count -gt 0) {
+            foreach ($sub in (Find-RightOverflows $c)) { [void]$hits.Add($sub) }
+        }
+    }
+    return $hits.ToArray()
+}
+$warnBar.Visible = $false
+$form.ShowInTaskbar = $false; $form.Opacity = 0; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-32000, -32000)
+$form.MinimumSize = New-Object System.Drawing.Size(600, 400)
+$form.Show(); [System.Windows.Forms.Application]::DoEvents()
+$rows = @()
+foreach ($sz in @(@(1366, 768), @(1024, 768))) {
+    $form.Size = New-Object System.Drawing.Size($sz[0], $sz[1])
+    [System.Windows.Forms.Application]::DoEvents()
+    foreach ($sp in @('benign_plain.json', 'exe_in_zip.json')) {
+        $r = Get-Content -LiteralPath (Join-Path $env:QRA_DEC_SAMPLES $sp) -Raw | ConvertFrom-Json
+        $script:Result = $r
+        Show-Decision $r
+        Set-ResultsMode 'Result'
+        $tabs.SelectedTab = $tDecision
+        [System.Windows.Forms.Application]::DoEvents()
+        $initY = $decPanel.VerticalScroll.Value
+        $decPanel.AutoScrollPosition = New-Object System.Drawing.Point(0, 99999)
+        [System.Windows.Forms.Application]::DoEvents()
+        $disc = @($decPanel.Controls | Where-Object { $_.Text -like 'Confidence reflects*' })[0]
+        $ovs = @(Find-RightOverflows $decPanel)
+        $rows += [pscustomobject]@{
+            Win         = "$($sz[0])x$($sz[1])"
+            Sample      = $sp
+            InitScrollY = $initY
+            DiscFound   = [bool]$disc
+            DiscRight   = if ($disc) { $disc.Right } else { -1 }
+            DiscBottom  = if ($disc) { $disc.Bottom } else { -1 }
+            ClientW     = $decPanel.ClientSize.Width
+            ClientH     = $decPanel.ClientSize.Height
+            HScroll     = [bool]$decPanel.HorizontalScroll.Visible
+            Overflows   = $ovs
+        }
+    }
+}
+($rows | ConvertTo-Json -Compress -Depth 4)
+$form.Dispose(); exit 0
+'@
+            $idx = $text.LastIndexOf('[void]$form.ShowDialog()')
+            [IO.File]::WriteAllText($file, ($text.Substring(0, $idx) + $probe), (New-Object Text.UTF8Encoding($true)))
+            $prevSamples = $env:QRA_DEC_SAMPLES
+            $prevOverride = $env:QRA_USE_PS51
+            $env:QRA_DEC_SAMPLES = $sampleDir
+            if ($PSVersionTable.PSVersion.Major -eq 5) { $env:QRA_USE_PS51 = '1' }
+            try {
+                foreach ($dpi in @(96, 120, 144)) {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $script:EngineExe
+                    $psi.Arguments = ('-NoProfile -STA -ExecutionPolicy Bypass -File "{0}" -ScreenshotDpi {1}' -f $file, $dpi)
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+                    $proc = [System.Diagnostics.Process]::Start($psi)
+                    try {
+                        $stdout = $proc.StandardOutput.ReadToEnd()
+                        $stderr = $proc.StandardError.ReadToEnd()
+                        $proc.WaitForExit()
+                    } finally { $proc.Dispose() }
+                    $out = @($stdout -split '\r?\n')
+                    $script:DecScrollOut += "DPI $dpi`: $stdout`n$stderr`n"
+                    $json = @($out | Where-Object { $_ -match '^[\[{]' }) | Select-Object -Last 1
+                    if ($json) {
+                        $parsed = $json | ConvertFrom-Json
+                        foreach ($row in $parsed) {
+                            $script:DecScrollRows += [pscustomobject]@{
+                                Dpi         = $dpi
+                                Win         = [string]$row.Win
+                                Sample      = [string]$row.Sample
+                                InitScrollY = [int]$row.InitScrollY
+                                DiscFound   = [bool]$row.DiscFound
+                                DiscRight   = [int]$row.DiscRight
+                                DiscBottom  = [int]$row.DiscBottom
+                                ClientW     = [int]$row.ClientW
+                                ClientH     = [int]$row.ClientH
+                                HScroll     = [bool]$row.HScroll
+                                Overflows   = @($row.Overflows | Where-Object { $_ })
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if ($null -eq $prevSamples) { Remove-Item Env:\QRA_DEC_SAMPLES -ErrorAction SilentlyContinue } else { $env:QRA_DEC_SAMPLES = $prevSamples }
+                if ($null -eq $prevOverride) { Remove-Item Env:\QRA_USE_PS51 -ErrorAction SilentlyContinue } else { $env:QRA_USE_PS51 = $prevOverride }
+            }
+        }
+    }
+
+    It 'starts scrolled to the top and scrolls all the way past the disclaimer without horizontal overflow at 96, 120 and 144 DPI' {
+        if (-not $script:DecHavePython) { Set-ItResult -Skipped -Because 'python is not on PATH'; return }
+        $script:DecScrollRows.Count | Should -Be 12 -Because $script:DecScrollOut
+        foreach ($row in $script:DecScrollRows) {
+            $ctx = "$($row.Sample) @ $($row.Win) $($row.Dpi) DPI"
+            $row.InitScrollY | Should -Be 0 -Because "$ctx should start at the top"
+            $row.DiscFound | Should -BeTrue -Because "$ctx disclaimer label must exist"
+            $row.DiscRight | Should -BeLessOrEqual $row.ClientW -Because "$ctx disclaimer right ($($row.DiscRight)) must fit inside ClientSize.Width ($($row.ClientW))"
+            if ($row.ClientH -gt 0) {
+                $row.DiscBottom | Should -BeGreaterThan 0 -Because "$ctx disclaimer bottom must be positive when ClientSize.Height ($($row.ClientH)) > 0"
+            }
+            $row.DiscBottom | Should -BeLessOrEqual $row.ClientH -Because "$ctx disclaimer bottom ($($row.DiscBottom)) must fit inside ClientSize.Height ($($row.ClientH))"
+            $row.HScroll | Should -BeFalse -Because "$ctx must not show a horizontal scrollbar"
+            $row.Overflows.Count | Should -Be 0 -Because "$ctx nested right-edge overflows: $($row.Overflows -join '; ')"
+        }
     }
 }

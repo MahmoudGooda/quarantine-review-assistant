@@ -1,0 +1,22 @@
+{
+  "note": "At most 100 hops are listed: the newest 100.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: alex@corp.example"
+  ],
+  "pad": {
+    "line": "Received: from a.example.net by b.example.net",
+    "count": 105,
+    "then": []
+  },
+  "expected": {
+    "hopCount": 100,
+    "truncated": true,
+    "flags": [
+      "HEADER_CUT"
+    ]
+  }
+}

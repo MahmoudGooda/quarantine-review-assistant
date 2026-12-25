@@ -1,0 +1,18 @@
+{
+  "note": "No header text.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [],
+  "expected": {
+    "ownership": "unknown",
+    "fromHeaders": 0,
+    "fromMailboxes": 0,
+    "flags": [
+      "NO_AUTH",
+      "FROM_AMBIGUOUS",
+      "HEADER_UNREADABLE"
+    ],
+    "verdict": "look_closer"
+  }
+}

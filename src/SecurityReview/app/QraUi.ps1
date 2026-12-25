@@ -139,6 +139,45 @@ function Add-QraFontTable($Form, [hashtable]$Table) {
 function Unregister-QraDpiWindow($Form) {
     if ($null -ne $Form) { $script:QraDpiForms.Remove($Form) }
 }
+function Get-QraBaseFontMap($Form, [int]$Dpi) {
+    # Normalizes explicit control fonts to 96 DPI so late .NET HandleHighDpi rescales can be corrected without drift.
+    $base = @{}
+    if (-not $Form -or $Dpi -le 0) { return $base }
+    foreach ($c in @(Get-QraControlList $Form)) {
+        if (-not [object]::ReferenceEquals($c, $Form) -and -not (Test-QraFontExplicit $c)) { continue }
+        $f = $c.Font
+        if ($null -eq $f) { continue }
+        $base[$c] = @{
+            Family     = $f.FontFamily
+            Size96     = ($f.Size * 96.0 / $Dpi)
+            Style      = $f.Style
+            Unit       = $f.Unit
+            GdiCharSet = $f.GdiCharSet
+        }
+    }
+    $base
+}
+function Sync-QraFormFonts($Form, [hashtable]$Map = $null) {
+    # Restores any explicit control font whose size drifted away from its normalized 96-DPI base at the window's stored DPI.
+    if ($null -eq $Form) { return $false }
+    $st = $script:QraDpiForms[$Form]
+    if (-not $st -or -not $st.BaseFonts -or $st.Dpi -le 0) { return $false }
+    if ($null -eq $Map) { $Map = @{} }
+    $changed = $false
+    foreach ($c in @($st.BaseFonts.Keys)) {
+        if (-not $c -or $c.IsDisposed -or $null -eq $c.Font) { continue }
+        $spec = $st.BaseFonts[$c]
+        $target = [single]($spec.Size96 * $st.Dpi / 96.0)
+        if ([Math]::Abs($c.Font.Size - $target) -le 0.05) { continue }
+        $key = 't|{0}|{1}|{2}|{3}' -f $spec.Family.Name, [Math]::Round($target, 2), [int]$spec.Style, [int]$spec.Unit
+        if (-not $Map.ContainsKey($key)) {
+            $Map[$key] = New-Object System.Drawing.Font($spec.Family, $target, $spec.Style, $spec.Unit, $spec.GdiCharSet)
+        }
+        $c.Font = $Map[$key]
+        $changed = $true
+    }
+    $changed
+}
 function Register-QraDpiWindow {
     # Makes $Form follow the screen it is on: its DPI is stored (default: the current scale), WM_DPICHANGED rescales it (Invoke-QraDpiChange) and
     # $Relayout runs once afterwards (called with the form as its only argument). A no-op (returns $false) unless the process is per-monitor aware
@@ -146,24 +185,40 @@ function Register-QraDpiWindow {
     param($Form, [scriptblock]$Relayout = $null, [int]$Dpi = 0, [hashtable[]]$FontTables = @())
     if (-not $script:QraPerMonitor -or -not $script:UiNative -or -not $Form) { return $false }
     if ($Dpi -le 0) { $Dpi = [int][Math]::Round($script:DpiScale * 96) }
-    $st = @{ Dpi = $Dpi; Relayout = $Relayout; Tables = @($FontTables); Watcher = $null; Busy = $false; Missed = $false; Changes = 0; LastError = '' }
+    $st = @{ Dpi = $Dpi; Relayout = $Relayout; Tables = @($FontTables); Watcher = $null; Busy = $false; Missed = $false; Changes = 0; LastError = ''; BaseFonts = (Get-QraBaseFontMap $Form $Dpi) }
     try {
         $watcher = New-Object QraUi.DpiWatcher($Form)
         $watcher.add_DpiChanged({ param($s, $e) try { Invoke-QraDpiChange $s.Target $e.Dpi $e.Bounds } catch { $script:QraDpiLastError = $_.Exception.Message + ' ' + $_.InvocationInfo.PositionMessage } }) # never let an error reach the message loop
         $st.Watcher = $watcher
     } catch { return $false }
     $script:QraDpiForms[$Form] = $st
-    $Form.Add_Shown({ param($s, $e) Resolve-QraDpiDrift $s })
-    $Form.Add_Disposed({ param($s, $e) Unregister-QraDpiWindow $s })
+    $onChildHandle = {
+        param($s, $e)
+        $null = $e
+        $frm = $s.FindForm()
+        if ($frm -and $script:QraDpiForms[$frm] -and -not $script:QraDpiForms[$frm].Busy) { [void](Sync-QraFormFonts $frm) }
+    }
+    foreach ($ctl in @($st.BaseFonts.Keys)) {
+        if (-not [object]::ReferenceEquals($ctl, $Form)) { $ctl.Add_HandleCreated($onChildHandle) }
+    }
+    $Form.Add_Load({ param($s, $e) $null = $e; Resolve-QraDpiDrift $s })
+    $Form.Add_Shown({ param($s, $e) $null = $e; Resolve-QraDpiDrift $s })
+    $Form.Add_Disposed({ param($s, $e) $null = $e; Unregister-QraDpiWindow $s })
     $true
 }
 function Resolve-QraDpiDrift($Form) {
     # The window opened on another screen than the one it was built for (a start position quirk, a screen that went away): rescale once from where it really is.
+    # Also corrects .NET 10 Control.HandleHighDpi shrinking explicit fonts when opening on a secondary screen with a lower DPI.
     try {
         $st = $script:QraDpiForms[$Form]
         if (-not $st) { return }
         $now = Get-QraWindowDpi $Form
         if ($now -gt 0 -and $now -ne $st.Dpi) { Invoke-QraDpiChange $Form $now $null }
+        $fixed = Sync-QraFormFonts $Form
+        if ($fixed -and $st.Relayout) {
+            Use-QraFormDpi $Form
+            try { & $st.Relayout $Form } catch { $st.LastError = $_.Exception.Message }
+        }
     } catch { $null = $_ } # cosmetic: the window keeps its scale
 }
 function Get-QraControlList($Root) {
@@ -202,16 +257,36 @@ function Update-QraFonts {
     # not touched, so an ambient font is scaled once, not once for the parent and again for each child. Cached font tables get the same new fonts.
     param($Form, [double]$Ratio, [hashtable[]]$Tables = @(), [hashtable]$Map = $null)
     if ($null -eq $Map) { $Map = @{} }
+    $st = $script:QraDpiForms[$Form]
+    $useBase = ($st -and $st.Busy -and $st.BaseFonts -and $st.Dpi -gt 0)
     $all = @(Get-QraControlList $Form)
     $orig = @{}
     foreach ($c in $all) { $orig[$c] = $c.Font }
+    if ($useBase) { [void](Sync-QraFormFonts $Form $Map) }
     foreach ($c in $all) {
         if (-not [object]::ReferenceEquals($c, $Form) -and -not (Test-QraFontExplicit $c)) { continue }
-        $c.Font = ConvertTo-QraScaledFont $orig[$c] $Ratio $Map
+        if ($useBase -and $st.BaseFonts.ContainsKey($c)) { continue }
+        $scaled = ConvertTo-QraScaledFont $orig[$c] $Ratio $Map
+        $c.Font = $scaled
+        if ($useBase -and $null -ne $scaled) {
+            $st.BaseFonts[$c] = @{ Family = $scaled.FontFamily; Size96 = ($scaled.Size * 96.0 / $st.Dpi); Style = $scaled.Style; Unit = $scaled.Unit; GdiCharSet = $scaled.GdiCharSet }
+        }
     }
     foreach ($t in $Tables) {
         foreach ($key in @($t.Keys)) {
-            if ($t[$key] -is [System.Drawing.Font]) { $t[$key] = ConvertTo-QraScaledFont $t[$key] $Ratio $Map }
+            $tf = $t[$key]
+            if ($tf -is [System.Drawing.Font]) {
+                if ($useBase) {
+                    $tgt = [single]($tf.Size * $Ratio)
+                    $tk = 't|{0}|{1}|{2}|{3}' -f $tf.Name, [Math]::Round($tgt, 2), [int]$tf.Style, [int]$tf.Unit
+                    if (-not $Map.ContainsKey($tk)) {
+                        $Map[$tk] = New-Object System.Drawing.Font($tf.FontFamily, $tgt, $tf.Style, $tf.Unit, $tf.GdiCharSet)
+                    }
+                    $t[$key] = $Map[$tk]
+                } else {
+                    $t[$key] = ConvertTo-QraScaledFont $tf $Ratio $Map
+                }
+            }
         }
     }
 }
@@ -1415,6 +1490,19 @@ namespace QraUi
     // Thin wrappers over the DPI calls. Each one returns a plain value and never throws (a missing entry point on an older Windows gives false / 0 / -1).
     public static class Native
     {
+        // Dispose off the UI thread. Runspace.CloseAsync alone can leave its reusable thread alive.
+        public static void FinishWorker(IAsyncResult work, IDisposable pipeline, IDisposable runspace)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state) {
+                try { work.AsyncWaitHandle.WaitOne(); pipeline.Dispose(); runspace.Dispose(); } catch (Exception) { }
+            });
+        }
+        public static void DisposeLater(IDisposable resource)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state) {
+                try { resource.Dispose(); } catch (Exception) { }
+            });
+        }
         [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
         [DllImport("user32.dll")] static extern IntPtr GetThreadDpiAwarenessContext();
         [DllImport("user32.dll")] static extern int GetAwarenessFromDpiAwarenessContext(IntPtr value);
@@ -1468,6 +1556,9 @@ namespace QraUi
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
         [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
         [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
 
@@ -1516,6 +1607,28 @@ namespace QraUi
             }
             catch (Exception) { }
             return found.ToArray();
+        }
+
+        // The caller supplies only newly observed broker frames. A new window alone
+        // does not establish ownership: another app can be signing in at the same time.
+        public static bool IsInboxPrompt(IntPtr frame, IntPtr inbox)
+        {
+            const uint GW_OWNER = 4;
+            if (frame == IntPtr.Zero || inbox == IntPtr.Zero || !IsWindowVisible(frame)) return false;
+            IntPtr console = GetConsoleWindow();
+            IntPtr owner = GetWindow(frame, GW_OWNER);
+            for (int depth = 0; owner != IntPtr.Zero && depth < 16; depth++)
+            {
+                if (owner == inbox || owner == console) return true;
+                owner = GetWindow(owner, GW_OWNER);
+            }
+            return false;
+        }
+
+        public static bool RequestInboxPromptClose(IntPtr frame, IntPtr inbox)
+        {
+            const uint WM_CLOSE = 0x0010;
+            return IsInboxPrompt(frame, inbox) && PostMessage(frame, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
         }
 
         // Restores the window when minimized, then makes it the foreground window; when Windows refuses, borrows the input queue of the
@@ -1586,7 +1699,7 @@ namespace QraUi
         public Rectangle Bounds { get { return bounds; } }
     }
 
-    // Listens to WM_DPICHANGED of one form (the form does nothing with it by itself): LOWORD(wParam) is the new DPI, lParam the rectangle Windows suggests.
+    // Handles WM_DPICHANGED for one form and consumes it (returns 0), so WinForms on PowerShell 7 does not rescale a second time after Invoke-QraDpiChange.
     // It follows the form's handle, so it keeps working when the handle is recreated.
     public class DpiWatcher : NativeWindow
     {
@@ -1627,6 +1740,8 @@ namespace QraUi
                 if (handler != null)
                 {
                     try { handler(this, new DpiChangedEventArgs(dpi, r)); } catch (Exception) { }
+                    m.Result = IntPtr.Zero;
+                    return;
                 }
             }
             base.WndProc(ref m);
@@ -1642,6 +1757,20 @@ function Get-QraGlyphText([string]$kind) {
     }
 }
 
+function Get-QraCompileReference {
+    # Windows PowerShell resolves the kit from these two names. PowerShell 7 splits the same types over many assemblies, and
+    # -ReferencedAssemblies replaces its default list, so every reference assembly and the desktop assemblies are named.
+    if ($PSVersionTable.PSEdition -ne 'Core') { return 'System.Windows.Forms', 'System.Drawing' }
+    $refs = [ordered]@{}
+    foreach ($file in [IO.Directory]::GetFiles([IO.Path]::Combine($PSHOME, 'ref'), '*.dll')) { $refs[[IO.Path]::GetFileName($file)] = $file }
+    foreach ($name in 'System.Windows.Forms', 'System.Windows.Forms.Primitives', 'System.Drawing', 'System.Drawing.Common', 'System.Drawing.Primitives',
+        'System.Private.Windows.Core', 'System.Private.Windows.GdiPlus', 'Microsoft.Win32.SystemEvents', 'Accessibility') {
+        $file = [IO.Path]::Combine($PSHOME, "$name.dll")
+        if ([IO.File]::Exists($file)) { $refs["$name.dll"] = $file }   # not every .NET version ships every one
+    }
+    @($refs.Values)
+}
+
 if ((Get-QraCompileDecision) -ne 'compile') {
     $script:QraDisplayReason = "language mode $($script:QraLanguageMode)"
 } elseif ($env:QRA_UI_FALLBACK -eq '1') {
@@ -1650,7 +1779,7 @@ if ((Get-QraCompileDecision) -ne 'compile') {
     try {
         # Compile at most once per process: a second dot-source reuses the type.
         if (-not ('QraUi.Spinner' -as [type])) {
-            Add-Type -TypeDefinition $script:QraSource -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing' -ErrorAction Stop
+            Add-Type -TypeDefinition $script:QraSource -ReferencedAssemblies (Get-QraCompileReference) -ErrorAction Stop
         }
         [QraUi.Theme]::HighContrast = $script:QraHighContrast
         $script:UiNative = $true
@@ -1945,27 +2074,45 @@ function Get-QraConfiguredDomain([string]$ConfigPath, [ref]$Issue) {
         foreach ($item in $settings.org_domains) {
             $index++
             $invalid = "org_domains entry $index is not a valid domain; no block entries until it is fixed"
-            if ($item -isnot [string]) { if ($Issue) { $Issue.Value = $invalid }; return }
-            $domain = $item.Trim().TrimEnd('.').ToLowerInvariant()
-            if ($domain.Length -gt 253 -or $domain -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') { if ($Issue) { $Issue.Value = $invalid }; return }
-            if ($domain -ne 'example.com') { $domains += $domain }
+            if ($item -isnot [string] -or $item -cmatch '[^\x00-\x7F]') { if ($Issue) { $Issue.Value = $invalid }; return }
+            $domain = [regex]::Replace($item.Trim().TrimEnd('.'), '[A-Z]', [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.ToLowerInvariant() })
+            if ($domain.Length -gt 253 -or $domain -cnotmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z') { if ($Issue) { $Issue.Value = $invalid }; return }
+            if (-not [string]::Equals($domain, 'example.com', [StringComparison]::Ordinal)) { $domains += $domain }
         }
     } catch { return } # An unreadable protection list cannot authorize block targets.
     # Publish only after the entire configuration has passed validation.
     $domains | Select-Object -Unique
 }
-function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
+function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason, [string[]]$ConfiguredDomains) {
     if ($Reason) { $Reason.Value = 'organization_domains_not_configured' }
-    $domains = @(Get-QraConfiguredDomain $ConfigPath)
+    $domains = if ($PSBoundParameters.ContainsKey('ConfiguredDomains')) { $ConfiguredDomains } else { Get-QraConfiguredDomain $ConfigPath }
     if (-not $domains.Count) { return }
     if ($Reason) { $Reason.Value = 'no_blockable_values' }
     if (-not $Iocs) { return }
+    $idn = New-Object System.Globalization.IdnMapping
     $permitted = {
         param([string]$DomainName, [bool]$WholeDomain)
-        $name = $DomainName.Trim().TrimEnd('.').ToLowerInvariant()
+        $name = [regex]::Replace($DomainName.Trim().TrimEnd('.'), '[A-Z]', [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.ToLowerInvariant() })
         if (-not $name -or $name.Contains('[redacted]')) { return $false }
-        foreach ($domain in $domains) {
-            if ($name -eq $domain -or $name.EndsWith('.' + $domain) -or ($WholeDomain -and $domain.EndsWith('.' + $name))) { return $false }
+        $candidates = @($name)
+        if ($name -cmatch '[^\x00-\x7F]') {
+            try {
+                $alabel = [regex]::Replace($idn.GetAscii($name).TrimEnd('.'), '[A-Z]', [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Value.ToLowerInvariant() })
+                $candidates += $alabel
+                # Older runtimes can only return the transitional form. Do not authorize
+                # a sharp-s target when its other spelling cannot be checked.
+                if ($name -match '[\u00df\u1e9e]' -and -not $alabel.Contains('xn--')) { return $false }
+                # IDNA transitional mappings can turn sharp s into two ASCII letters.
+                $mapped = $name.Normalize([Text.NormalizationForm]::FormKC).ToLowerInvariant().Replace([string][char]0xdf, 'ss')
+                $candidates += $idn.GetAscii($mapped).TrimEnd('.').ToLowerInvariant()
+            } catch { return $false }
+        }
+        foreach ($candidate in $candidates) {
+            foreach ($domain in $domains) {
+                if ([string]::Equals($candidate, $domain, [StringComparison]::Ordinal) -or
+                    $candidate.EndsWith('.' + $domain, [StringComparison]::Ordinal) -or
+                    ($WholeDomain -and $domain.EndsWith('.' + $candidate, [StringComparison]::Ordinal))) { return $false }
+            }
         }
         return $true
     }
@@ -1979,7 +2126,9 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
         if (-not $url) { continue }
         $uri = $null
         $live = ([string]$url -replace '^hxxp','http' -replace '^fxp','ftp' -replace '\[\.\]','.')
-        if ([Uri]::TryCreate($live, [UriKind]::Absolute, [ref]$uri) -and $uri.Host -and (& $permitted $uri.IdnHost $false)) { $url }
+        try {
+            if ([Uri]::TryCreate($live, [UriKind]::Absolute, [ref]$uri) -and $uri.Host -and (& $permitted $uri.IdnHost $false) -and (& $permitted $uri.Host $false)) { $url }
+        } catch { continue }
     })
     $hashes = @($Iocs.sha256 | Where-Object { $_ })
     if ($senderAddress -or $senderDomain -or $linkDomains.Count -or $urls.Count -or $hashes.Count) {
@@ -1989,11 +2138,111 @@ function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
     }
 }
 
+# ---- Tenant Allow/Block List entry syntax. A value that cannot be listed as it is gets left out with a reason: never rewritten into something broader.
+# How a left-out value is shown: defanged, one printable line, without credentials or mail addresses from links.
+function Format-QraLeftOutValue([string]$Value) {
+    $text = ($Value -replace '\[\.\]', '.') -replace '(?<=://)[^/?#]*@', '<credentials removed>@' -replace '\A(mailto:).+', '$1<address removed>'
+    $text = $text -replace '\Ahttp', 'hxxp' -replace '\Aftp', 'fxp'
+    $parts = [regex]::Match($text, '(?s)\A([a-zA-Z]+://)([^/?#]*)(.*)\z')
+    $text = if ($parts.Success) { $parts.Groups[1].Value + $parts.Groups[2].Value.Replace('.', '[.]') + $parts.Groups[3].Value } else { $text.Replace('.', '[.]') }
+    $text = [regex]::Replace($text, '[^\x20-\x7e]', [Text.RegularExpressions.MatchEvaluator] { param($m) '<U+{0:X4}>' -f [int][char]$m.Value })
+    if ($text.Length -gt 300) { $text = $text.Substring(0, 300) + '...' }
+    $text
+}
+# Why a live URL (fragment already removed) cannot be listed, or '' when it can. * and ~ are wildcards in the list, so a URL that holds one would block more.
+function Get-QraUrlEntryProblem([string]$Url) {
+    if ($Url.Contains('[redacted]')) { return 'contains redacted text' }
+    if ($Url -cmatch '[^\x20-\x7e]') { return 'not printable ASCII' }   # -cmatch: ignoring case, the Kelvin sign passes for k
+    if ($Url -match '["'']') { return 'contains a quote' }
+    if ($Url -notmatch '\Ahttps?://') { return 'only http and https URLs can be listed' }
+    if ($Url.Contains(' ')) { return 'contains a space' }
+    $parts = [regex]::Match($Url, '(?i)\Ahttps?://([^/?#]*)(.*)\z')
+    if (-not $parts.Success) { return 'not a URL' }
+    $authority = $parts.Groups[1].Value; $rest = $parts.Groups[2].Value
+    if ($authority.Contains('@')) { return 'contains credentials' }
+    if ($authority -match ':[0-9]*\z') { return 'includes a port' }
+    if (($authority + $rest) -match '[*~]') { return 'contains a wildcard character (* or ~)' }
+    if ($authority -notmatch '\A([a-z0-9._-]+|\[[0-9a-f:.]+\])\z') { return 'the host is not a plain host name' }
+    if (($authority + $rest).Length -gt 250) { return 'longer than 250 characters without the protocol' }
+    ''
+}
+# The values of one or more protected target sets, ready for the three Defender tabs, plus everything left out and why.
+# -Combined lower-cases senders and domains and sorts every list, so the order of the decisions never matters.
+function Get-QraBlockEntrySet($TargetSets, [switch]$Combined) {
+    $lists = @{}
+    foreach ($name in 'Senders', 'SenderDomains', 'LinkDomains', 'UrlEntries', 'Files') { $lists[$name] = New-Object System.Collections.Generic.List[string] }
+    $leftOut = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $keep = {
+        param([string]$List, [string]$Tab, [string]$Value)
+        $key = if ($Tab -eq 'URLs') { "$Tab`n$Value" } else { "$Tab`n$($Value.ToLowerInvariant())" }   # a URL path keeps its case
+        if ($seen.Add($key)) { $lists[$List].Add($Value) }
+    }
+    $drop = {
+        param([string]$Tab, [string]$Value, [string]$Reason)
+        $shown = Format-QraLeftOutValue $Value
+        if ($seen.Add("out`n$Tab`n$shown")) { $leftOut.Add([pscustomobject]@{ Group = $Tab; Value = $shown; Reason = $Reason }) }
+    }
+    $domainProblem = {
+        param([string]$Name)
+        if ($Name.Contains('[redacted]')) { return 'contains redacted text' }
+        if ($Name -cmatch '[^\x20-\x7e]') { return 'not printable ASCII' }
+        if ($Name.Contains(' ')) { return 'contains a space' }
+        if ($Name -match '[*~]') { return 'contains a wildcard character (* or ~)' }
+        if ($Name.Length -gt 250 -or $Name -notmatch '\A([a-z0-9_-]+(\.[a-z0-9_-]+)+|\[[0-9a-f:.]+\])\z') { return 'not a domain name' }
+        ''
+    }
+    foreach ($set in @($TargetSets | Where-Object { $_ })) {
+        $mail = [string]$set.sender
+        if ($mail) {
+            $reason = if ($mail.Contains('[redacted]')) { 'contains redacted text' } elseif ($mail -cmatch '[^\x20-\x7e]') { 'not printable ASCII' }
+            elseif ($mail.Contains(' ')) { 'contains a space' } elseif ($mail -match '[*~]') { 'contains a wildcard character (* or ~)' }
+            elseif ($mail -notmatch '\A[^@]+@[^@]+\z') { 'not an email address' } else { '' }
+            if ($reason) { & $drop 'Domains and addresses' $mail $reason }
+            else { & $keep 'Senders' 'Domains and addresses' $(if ($Combined) { $mail.ToLowerInvariant() } else { $mail }) }
+        }
+        foreach ($source in @(@{ Value = $set.sender_domain; List = 'SenderDomains'; Tab = 'Domains and addresses' }, @{ Value = $set.domains; List = 'LinkDomains'; Tab = 'URLs' })) {
+            foreach ($raw in @($source.Value | Where-Object { $_ })) {
+                $name = ([string]$raw).ToLowerInvariant().TrimEnd('.')
+                $reason = & $domainProblem ([string]$raw).TrimEnd('.')   # as written: lower-casing first could turn a look-alike into ASCII
+                if ($reason) { & $drop $source.Tab ([string]$raw) $reason } else { & $keep $source.List $source.Tab $name }
+            }
+        }
+    }
+    # Link domains first (above), then URLs: a URL that is only a link domain is not listed twice in the same form.
+    foreach ($set in @($TargetSets | Where-Object { $_ })) {
+        foreach ($url in @($set.urls | Where-Object { $_ })) {
+            $live = (([string]$url -replace '^hxxp', 'http' -replace '^fxp', 'ftp' -replace '\[\.\]', '.') -split '#', 2)[0]
+            $problem = Get-QraUrlEntryProblem $live
+            if ($problem) { & $drop 'URLs' ([string]$url) $problem; continue }
+            $parts = [regex]::Match($live, '(?i)\Ahttps?://([^/?#]+)(.*)\z')
+            if ($parts.Success) { & $keep 'UrlEntries' 'URLs' ($parts.Groups[1].Value.ToLowerInvariant() + $parts.Groups[2].Value) }
+            else { & $drop 'URLs' ([string]$url) 'not a URL' }
+        }
+        foreach ($hash in @($set.sha256 | Where-Object { $_ })) {
+            $value = ([string]$hash).Split(' ')[0]
+            if ($value -match '\A[0-9a-fA-F]{64}\z') { & $keep 'Files' 'Files' $value.ToLowerInvariant() }
+            else { & $drop 'Files' $value 'not a SHA256 hash' }
+        }
+    }
+    if ($Combined) {
+        foreach ($name in @($lists.Keys)) { $lists[$name].Sort($(if ($name -eq 'UrlEntries') { [StringComparer]::Ordinal } else { [StringComparer]::OrdinalIgnoreCase })) }
+    }
+    [pscustomobject]@{
+        Senders = $lists.Senders.ToArray(); SenderDomains = $lists.SenderDomains.ToArray(); LinkDomains = $lists.LinkDomains.ToArray()
+        UrlEntries = $lists.UrlEntries.ToArray(); Files = $lists.Files.ToArray()
+        Addresses = @($lists.Senders.ToArray()) + @($lists.SenderDomains.ToArray())
+        Urls = @($lists.LinkDomains.ToArray()) + @($lists.UrlEntries.ToArray())
+        LeftOut = $leftOut.ToArray()
+    }
+}
+
 # An empty saved target set is never reconstructed from message evidence on the host.
-function Get-QraBlockReason($Record, [string]$ConfigPath) {
+function Get-QraBlockReason($Record, [string]$ConfigPath, [string[]]$ConfiguredDomains) {
+    if (-not $PSBoundParameters.ContainsKey('ConfiguredDomains')) { $ConfiguredDomains = @(Get-QraConfiguredDomain $ConfigPath) }
     if (-not $Record -or $Record.final_decision -ne 'Delete and block') { return '' }
-    if (Get-QraBlockTargetSet $Record.iocs $ConfigPath) { return '' }
-    if ($Record.block_entries_reason -eq 'organization_domains_not_configured' -or -not @(Get-QraConfiguredDomain $ConfigPath).Count) {
+    if (Get-QraBlockTargetSet $Record.iocs $ConfigPath -ConfiguredDomains $ConfiguredDomains) { return '' }
+    if ($Record.block_entries_reason -eq 'organization_domains_not_configured' -or -not $ConfiguredDomains.Count) {
         return 'No block entries: organization domains not configured. Set org_domains on the host, then review this message again.'
     }
     return 'No blockable values (all protected or none found).'

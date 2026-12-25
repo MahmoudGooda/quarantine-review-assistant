@@ -67,6 +67,8 @@ jobs:
       - name: Pester (PowerShell 7)
         shell: pwsh
         run: |
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) on $([System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription)"
+          if ($PSVersionTable.PSVersion -lt [version]'7.6.0') { throw "PowerShell 7.6.0 or newer is required (found $($PSVersionTable.PSVersion))." }
           Import-Module Pester -RequiredVersion 5.7.1
           $cfg = New-PesterConfiguration
           $cfg.Run.Path = 'tests/powershell'
@@ -77,6 +79,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: |
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) on $([System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription)"
           Import-Module $env:QRA_PESTER_MANIFEST
           $cfg = New-PesterConfiguration
           $cfg.Run.Path = 'tests/powershell'

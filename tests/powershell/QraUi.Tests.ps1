@@ -2,6 +2,7 @@
 # Pester 5. Shared UI kit (src/SecurityReview/app/QraUi.ps1). Run from the repo root:  Invoke-Pester tests/powershell
 
 BeforeAll {
+    $script:EngineExe = (Get-Process -Id $PID).Path   # GUI child processes use the engine under test, so the suite covers both
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:KitPath = Join-Path $script:Repo 'src\SecurityReview\app\QraUi.ps1'
     Add-Type -AssemblyName System.Windows.Forms
@@ -13,7 +14,7 @@ BeforeAll {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('qra-ui-test-' + [guid]::NewGuid().ToString('N') + '.ps1')
         try {
             [IO.File]::WriteAllText($tmp, $Body, (New-Object Text.UTF8Encoding($true)))
-            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1
+            $out = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1
             @($out | ForEach-Object { "$_" })
         } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }
@@ -959,6 +960,79 @@ $w = $script:QraDpiForms[$f].Watcher
         $r.bounds | Should -Be '30,40,500,375'
         $r.panel | Should -Be '125x50'
     }
+    It 'a WM_DPICHANGED round trip (96 -> 120 -> 144 -> 96) scales every control type and pixel font once per step' {
+        $r = Get-LastJson (Invoke-ChildPs ($script:DpiHead + @'
+Set-QraEmulatedDpi 96
+$f = New-Object System.Windows.Forms.Form
+$f.SuspendLayout(); Initialize-QraForm $f; $f.Size = New-Object System.Drawing.Size(500, 400); $f.Font = New-Font 10
+$p = New-Object System.Windows.Forms.Panel; $p.SetBounds(10, 10, 100, 40)
+$lv = New-Object System.Windows.Forms.ListView; $lv.View = 'Details'; $lv.SetBounds(10, 60, 200, 80); [void]$lv.Columns.Add('a', 80)
+$cb = New-Object System.Windows.Forms.ComboBox; $cb.DropDownStyle = 'DropDownList'; [void]$cb.Items.Add('one'); $cb.SelectedIndex = 0; $cb.SetBounds(10, 150, 140, 24)
+$chk = New-Object System.Windows.Forms.CheckBox; $chk.Text = 'Std'; $chk.SetBounds(10, 190, 100, 24)
+$qchk = New-QraCheckBox 'Qra'; $qchk.SetBounds(120, 190, 100, 24)
+$btn = New-QraButton 'OK' 'Primary'; $btn.SetBounds(10, 230, 80, 28)
+$tb = New-Object System.Windows.Forms.TextBox; $tb.Text = 'hello'; $tb.SetBounds(10, 270, 140, 24)
+$f.Controls.AddRange(@($p, $lv, $cb, $chk, $qchk, $btn, $tb))
+$f.ResumeLayout($false)
+foreach ($c in @($f, $p, $lv, $cb, $chk, $qchk, $btn, $tb)) { $null = $c.Handle }
+$null = Register-QraDpiWindow $f
+$w = $script:QraDpiForms[$f].Watcher
+function Snapshot-Step {
+    [ordered]@{
+        stored = (Get-QraFormDpi $f)
+        panel = "$($p.Width)x$($p.Height)"
+        lvCol = $lv.Columns[0].Width
+        cbHeight = $cb.Height
+        cbItemHeight = $cb.ItemHeight
+        tbHeight = $tb.Height
+        tbPrefHeight = $tb.PreferredHeight
+        qchkBox = $qchk.BoxSize
+        btn = "$($btn.Width)x$($btn.Height)"
+        btnRadius = $btn.Radius
+        font = [Math]::Round($f.Font.Size, 2)
+        dpi = [ordered]@{
+            form = $f.DeviceDpi; panel = $p.DeviceDpi; listView = $lv.DeviceDpi; comboBox = $cb.DeviceDpi
+            checkBox = $chk.DeviceDpi; qraCheckBox = $qchk.DeviceDpi; button = $btn.DeviceDpi; textBox = $tb.DeviceDpi
+        }
+    }
+}
+$steps = @(Snapshot-Step)
+foreach ($next in @(
+    @{ Dpi = 120; R = 625; B = 500 },
+    @{ Dpi = 144; R = 750; B = 600 },
+    @{ Dpi = 96;  R = 500; B = 400 }
+)) {
+    [QraUi.Native]::SendDpiChanged($f.Handle, $next.Dpi, 30, 40, (30 + $next.R), (40 + $next.B))
+    $steps += Snapshot-Step
+}
+[ordered]@{ err = $script:QraDpiLastError; count = $w.Count; steps = $steps } | ConvertTo-Json -Compress -Depth 5
+$f.Dispose()
+'@))
+        $r.err | Should -BeNullOrEmpty
+        $r.count | Should -Be 3
+        $expected = @(
+            @{ Dpi = 96;  Panel = '100x40'; Btn = '80x28';   LvCol = 80;  Box = 16; Font = 13.33 }
+            @{ Dpi = 120; Panel = '125x50'; Btn = '100x35';  LvCol = 100; Box = 20; Font = 16.67 }
+            @{ Dpi = 144; Panel = '150x60'; Btn = '120x42';  LvCol = 120; Box = 24; Font = 20 }
+            @{ Dpi = 96;  Panel = '100x40'; Btn = '80x28';   LvCol = 80;  Box = 16; Font = 13.33 }
+        )
+        for ($i = 0; $i -lt 4; $i++) {
+            $s = $r.steps[$i]; $e = $expected[$i]
+            $s.stored | Should -Be $e.Dpi -Because "step $i stored DPI"
+            $s.panel | Should -Be $e.Panel -Because "step $i panel size"
+            $s.btn | Should -Be $e.Btn -Because "step $i button size"
+            $s.lvCol | Should -Be $e.LvCol -Because "step $i ListView column width"
+            $s.qchkBox | Should -Be $e.Box -Because "step $i QraUi.CheckBox BoxSize"
+            $s.font | Should -Be $e.Font -Because "step $i pixel font size"
+            foreach ($prop in $s.dpi.PSObject.Properties) {
+                $prop.Value | Should -BeGreaterOrEqual 96 -Because "step $i $($prop.Name).DeviceDpi"
+            }
+        }
+        $r.steps[0].btnRadius | Should -Be 6
+        $r.steps[1].btnRadius | Should -Be 8
+        $r.steps[2].btnRadius | Should -Be 10
+        [Math]::Abs($r.steps[3].btnRadius - 6) | Should -BeLessOrEqual 1
+    }
 }
 
 Describe 'QraUi kit: Hide-QraConsole under a minimized start (Start-Here.cmd uses start /min)' {
@@ -981,7 +1055,7 @@ Hide-QraConsole
 (`$r | ConvertTo-Json -Compress) | Set-Content -LiteralPath '$out'
 "@
             [IO.File]::WriteAllText($probe, $body, (New-Object Text.UTF8Encoding($true)))
-            & cmd.exe /c "start `"`" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$probe`""
+            & cmd.exe /c "start `"`" /min `"$($script:EngineExe)`" -NoProfile -ExecutionPolicy Bypass -File `"$probe`""
             $deadline = [DateTime]::UtcNow.AddSeconds(30)
             while (-not (Test-Path -LiteralPath $out) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
             $r = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
@@ -1220,7 +1294,7 @@ while (-not (Test-Path -LiteralPath '$($script:SiDir)\stop.txt') -and [DateTime]
         $script:SiScript = Join-Path $script:SiDir 'standin.ps1'
         [IO.File]::WriteAllText($script:SiScript, $standIn, (New-Object Text.UTF8Encoding($true)))
         if (-not ([bool]$env:GITHUB_ACTIONS -or -not [Environment]::UserInteractive)) {
-            $script:SiProc = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:SiScript) -PassThru
+            $script:SiProc = Start-Process -FilePath $script:EngineExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:SiScript) -PassThru
             $deadline = [DateTime]::UtcNow.AddSeconds(30)
             while (-not (Test-Path -LiteralPath (Join-Path $script:SiDir 'handle.txt')) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
             Start-Sleep -Milliseconds 200
@@ -1253,6 +1327,16 @@ foreach (`$h in `$mine) { `$pp = [uint32]0; [void][SiProbe.P]::GetWindowThreadPr
         $r.nul | Should -Be 0
         $r.zero | Should -Be 0
     }
+    It 'BringToFront rejects a zero handle deterministically' {
+        $r = Get-ChildJson (Invoke-ChildPs (@"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$($script:KitPath)'
+[ordered]@{ bad = [QraUi.Native]::BringToFront([IntPtr]::Zero) } | ConvertTo-Json -Compress
+"@))
+        $r.bad | Should -BeFalse
+    }
     It 'BringToFront makes a window of another process the foreground window' -Skip:([bool]$env:GITHUB_ACTIONS -or -not [Environment]::UserInteractive) {
         $r = Get-ChildJson (Invoke-ChildPs (@"
 `$ErrorActionPreference = 'Stop'
@@ -1263,17 +1347,29 @@ Add-Type -Namespace SiProbe -Name W -MemberDefinition '[DllImport("user32.dll")]
 # a cover window of this process is in front, so the stand-in is behind it
 `$cover = New-Object System.Windows.Forms.Form
 `$cover.StartPosition = 'Manual'; `$cover.Location = New-Object System.Drawing.Point(20, 20); `$cover.Size = New-Object System.Drawing.Size(500, 400)
-`$cover.Show(); `$cover.Activate(); [System.Windows.Forms.Application]::DoEvents()
+`$cover.Show(); `$cover.Activate()
+`$coverAcquired = `$false
+`$waitEnd = [DateTime]::UtcNow.AddMilliseconds(300)
+while ([DateTime]::UtcNow -lt `$waitEnd) {
+    [System.Windows.Forms.Application]::DoEvents()
+    if ([SiProbe.W]::GetForegroundWindow() -eq `$cover.Handle) { `$coverAcquired = `$true; break }
+    Start-Sleep -Milliseconds 20
+}
 `$target = [IntPtr][int64]$($script:SiHandle)
 `$before = [int64][SiProbe.W]::GetForegroundWindow()
-`$ok = [QraUi.Native]::BringToFront(`$target)
-[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200
-`$after = [int64][SiProbe.W]::GetForegroundWindow()
-`$bad = [QraUi.Native]::BringToFront([IntPtr]::Zero)
+`$ok = `$false; `$after = `$before
+if (`$coverAcquired) {
+    `$ok = [QraUi.Native]::BringToFront(`$target)
+    [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200
+    `$after = [int64][SiProbe.W]::GetForegroundWindow()
+}
 `$cover.Close()
-[ordered]@{ ok = `$ok; before = `$before; after = `$after; bad = `$bad; coverHandleDiffers = (`$before -ne $($script:SiHandle)) } | ConvertTo-Json -Compress
+[ordered]@{ coverAcquired = `$coverAcquired; ok = `$ok; before = `$before; after = `$after; coverHandleDiffers = (`$before -ne $($script:SiHandle)) } | ConvertTo-Json -Compress
 "@))
-        $r.bad | Should -BeFalse
+        if (-not $r.coverAcquired) {
+            Set-ItResult -Skipped -Because 'another desktop window held foreground lock; cross-process foreground transfer requires interactive focus'
+            return
+        }
         $r.coverHandleDiffers | Should -BeTrue
         [int64]$r.after | Should -Be $script:SiHandle
         $r.ok | Should -BeTrue
@@ -1287,5 +1383,48 @@ Add-Type -Namespace SiProbe -Name W -MemberDefinition '[DllImport("user32.dll")]
         $block | Should -Match 'AttachThreadInput'
         $block | Should -Match 'ApplicationFrameWindow'
         $block | Should -Match 'Windows\.UI\.Core\.CoreWindow'
+    }
+}
+
+Describe 'QraUi kit: DPI font-drift recovery' {
+    It 'restores shrunk explicit control fonts in Resolve-QraDpiDrift when .NET HandleHighDpi rescales them' {
+        $r = Get-ChildJson (Invoke-ChildPs (@"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$($script:KitPath)'
+if (-not `$script:QraPerMonitor) {
+    [ordered]@{ skipped = `$true } | ConvertTo-Json -Compress
+    exit 0
+}
+Set-QraEmulatedDpi 96
+`$f = New-Object System.Windows.Forms.Form
+`$f.AutoScaleMode = 'None'
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$lv = New-Object System.Windows.Forms.ListView
+`$lv.Font = New-Font 9.5
+`$btn = New-QraButton 'Add files' 'Secondary'
+`$btn.Font = New-Font 9.5
+`$f.Controls.AddRange(@(`$lv, `$btn))
+`$relayouts = 0
+`$null = Register-QraDpiWindow -Form `$f -Dpi 96 -Relayout { param(`$frm) `$null = `$frm }
+`$f.Show(); [System.Windows.Forms.Application]::DoEvents()
+# Simulate .NET 10 Control.HandleHighDpi shrinking fonts 96/120 while st.Dpi remains 96
+`$lv.Font = New-Object System.Drawing.Font(`$lv.Font.FontFamily, [single](12.66667 * 0.8), `$lv.Font.Style, `$lv.Font.Unit)
+`$btn.Font = New-Object System.Drawing.Font(`$btn.Font.FontFamily, [single](12.66667 * 0.8), `$btn.Font.Style, `$btn.Font.Unit)
+`$beforeLv = [Math]::Round(`$lv.Font.Size, 2)
+`$beforeBtn = [Math]::Round(`$btn.Font.Size, 2)
+`$script:QraDpiForms[`$f].Dpi = (Get-QraWindowDpi `$f)
+`$wantLv = [Math]::Round(12.66667 * (`$script:QraDpiForms[`$f].Dpi / 96.0), 2)
+Resolve-QraDpiDrift `$f
+`$afterLv = [Math]::Round(`$lv.Font.Size, 2)
+`$afterBtn = [Math]::Round(`$btn.Font.Size, 2)
+`$f.Dispose()
+[ordered]@{ skipped = `$false; beforeLv = `$beforeLv; beforeBtn = `$beforeBtn; wantLv = `$wantLv; afterLv = `$afterLv; afterBtn = `$afterBtn } | ConvertTo-Json -Compress
+"@))
+        if ($r.skipped) { Set-ItResult -Skipped -Because 'Per-monitor DPI unavailable in this environment.'; return }
+        [double]$r.beforeLv | Should -BeLessThan 11
+        [Math]::Abs([double]$r.afterLv - [double]$r.wantLv) | Should -BeLessThan 0.2
+        [Math]::Abs([double]$r.afterBtn - [double]$r.wantLv) | Should -BeLessThan 0.2
     }
 }

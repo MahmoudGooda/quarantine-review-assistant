@@ -12,21 +12,74 @@ param(
 
 # ================================================================= pure functions (no Exchange, no window)
 
+if (-not (Get-Command Get-QraPowerShellEngine -ErrorAction SilentlyContinue)) {
+    . (Join-Path $PSScriptRoot 'PowerShellEngine.ps1')
+}
+$script:RrMinModuleVersion = [version]'3.7.0'
+
 function Get-RrInstallCommand {
-    "Install-Module ExchangeOnlineManagement -Scope CurrentUser; if (Get-Module -ListAvailable ExchangeOnlineManagement) { Write-Host ''; Write-Host 'Installed. Close this window to return to Quarantine Review Assistant.' -ForegroundColor Green } else { Write-Host ''; Write-Host 'The install did not finish. Read the message above, then close this window.' -ForegroundColor Yellow }"
+    $min = [string]$script:RrMinModuleVersion
+    "Install-Module ExchangeOnlineManagement -MinimumVersion $min -Scope CurrentUser; if (Get-Module -ListAvailable ExchangeOnlineManagement | Where-Object { `$_.Version -ge [version]'$min' }) { Write-Host ''; Write-Host 'Installed. Close this window to return to Quarantine Review Assistant.' -ForegroundColor Green } else { Write-Host ''; Write-Host 'The install did not finish. Read the message above, then close this window.' -ForegroundColor Yellow }"
+}
+
+function Find-RrOtherEngineModule {
+    param(
+        [string]$CurrentEngine = $(if ($PSVersionTable.PSVersion.Major -ge 6) { 'PowerShell7' } else { 'WindowsPowerShell' }),
+        [string[]]$SearchRoots = $null
+    )
+    $otherLabel = if ($CurrentEngine -eq 'PowerShell7') { 'Windows PowerShell 5.1' } else { 'PowerShell 7' }
+    if ($null -eq $SearchRoots) {
+        $docs = [Environment]::GetFolderPath('MyDocuments')
+        $roots = New-Object System.Collections.Generic.List[string]
+        if ($CurrentEngine -eq 'PowerShell7') {
+            if ($docs) { $roots.Add((Join-Path $docs 'WindowsPowerShell\Modules')) }
+            if ($env:ProgramFiles) { $roots.Add((Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')) }
+        } else {
+            if ($docs) { $roots.Add((Join-Path $docs 'PowerShell\Modules')) }
+            if ($env:ProgramFiles) { $roots.Add((Join-Path $env:ProgramFiles 'PowerShell\Modules')) }
+        }
+        $SearchRoots = $roots.ToArray()
+    }
+    foreach ($root in @($SearchRoots)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $modDir = Join-Path $root 'ExchangeOnlineManagement'
+        if (-not (Test-Path -LiteralPath $modDir)) { continue }
+        $hasManifest = @(Get-ChildItem -LiteralPath $modDir -Filter 'ExchangeOnlineManagement.psd1' -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0
+        if ($hasManifest) { return $otherLabel }
+    }
+    return ''
 }
 
 function Get-RrModuleState {
+    $min = $script:RrMinModuleVersion
     $mod = Get-Module -ListAvailable -Name ExchangeOnlineManagement -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
     $ver = ''
-    if ($mod) { $ver = [string]$mod.Version }
-    [pscustomobject]@{ Installed = [bool]$mod; Version = $ver; InstallCommand = (Get-RrInstallCommand) }
+    $installed = $false
+    $outdated = $false
+    $other = ''
+    if ($mod) {
+        $ver = [string]$mod.Version
+        if ($mod.Version -ge $min) { $installed = $true } else { $outdated = $true }
+    } else {
+        $other = Find-RrOtherEngineModule
+    }
+    [pscustomobject]@{
+        Installed      = $installed
+        Outdated       = $outdated
+        OtherEngine    = $other
+        Version        = $ver
+        MinVersion     = [string]$min
+        InstallCommand = (Get-RrInstallCommand)
+    }
 }
 
 function Start-RrModuleInstall {
-    # A visible Windows PowerShell 5.1 window: the user answers the prompts. The caller watches for the process to exit (never waits).
-    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    Start-Process -FilePath $exe -ArgumentList '-NoProfile', '-NoExit', '-Command', (Get-RrInstallCommand) -PassThru
+    # A visible PowerShell window using the engine QRA runs on: the user answers the prompts. The caller watches for the process to exit (never waits).
+    $engine = Get-QraPowerShellEngine
+    if (-not $engine.Supported -or -not $engine.HostExe) {
+        throw ([string]$(if ($engine.ErrorMessage) { $engine.ErrorMessage } else { 'No supported PowerShell engine was found.' }))
+    }
+    Start-Process -FilePath $engine.HostExe -ArgumentList '-NoProfile', '-NoExit', '-Command', (Get-RrInstallCommand) -PassThru
 }
 
 function Get-RrWindowDays([int]$days) {
@@ -352,6 +405,7 @@ function Get-RrMessages {
         try {
             $copiesByKey[$key] = @(Get-QuarantineMessage -MessageId $mid -ErrorAction Stop | ForEach-Object { ConvertTo-RrRow $_ })
         } catch {
+            if (Test-RrSessionError $_) { throw }
             $copiesByKey[$key] = $null
         }
     }
@@ -481,6 +535,9 @@ function Save-RrExport {
         [Parameter(Mandatory)][string]$Incoming
     )
     # Exports one message, checks the bytes in memory and writes them only when they are a password-protected ZIP.
+    if ([string]::IsNullOrWhiteSpace($Incoming) -or $Incoming.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Incoming -match '[\x00-\x1F"<>|*?]') {
+        return (New-RrResult 'Failed' '' 'Invalid Incoming folder path.' $null)
+    }
     $bytes = $null
     $disk = $null
     try {
@@ -532,7 +589,7 @@ function Save-RrExport {
 
 # ================================================================= session: one STA runspace per dialog (the Exchange connection lives in it)
 
-function New-RrSession([string[]]$Functions = @()) {
+function New-RrSession([string[]]$Functions = @(), [switch]$Async) {
     $state = [hashtable]::Synchronized(@{})
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
     $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('State', $state, 'Shared state')))
@@ -543,7 +600,7 @@ function New-RrSession([string[]]$Functions = @()) {
     $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
     $rs.ApartmentState = [System.Threading.ApartmentState]::STA
     $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
-    $rs.Open()
+    if ($Async) { $rs.OpenAsync() } else { $rs.Open() }
     [pscustomobject]@{ Runspace = $rs; State = $state; Closed = $false; Current = $null }
 }
 
@@ -566,13 +623,19 @@ function Complete-RrStep($Work) {
     try {
         $out = @($Work.PowerShell.EndInvoke($Work.Handle))
     } catch {
-        $err = Get-RrErrorText $_
+        $err = $_
     }
-    if (-not $err -and $Work.PowerShell.Streams.Error.Count -gt 0) { $err = Get-RrErrorText $Work.PowerShell.Streams.Error[0] }
+    if (-not $err -and $Work.PowerShell.Streams.Error.Count -gt 0) { $err = $Work.PowerShell.Streams.Error[0] }
     try { $Work.PowerShell.Dispose() } catch { $null = $_ } # best-effort cleanup
     $Work.Disposed = $true
     if ($Work.Session -and $Work.Session.Current -eq $Work) { $Work.Session.Current = $null }
-    $Work.Result = [pscustomobject]@{ Output = $out; Error = $err }
+    $Work.Result = [pscustomobject]@{
+        Output = $out
+        SessionExpired = Test-RrSessionError $err
+        SignInCancelled = Test-RrSignInCancel $err
+        AccessDenied = if ($err) { Test-RrAccessError $err } else { $false }
+        Error = if ($err) { Get-RrErrorText $err } else { $null }
+    }
     $Work.Result
 }
 
@@ -581,6 +644,7 @@ function Close-RrSession($Session, [int]$TimeoutMs = 5000) {
     if (-not $Session -or $Session.Closed) { return }
     $Session.Closed = $true
     $rs = $Session.Runspace
+    while ($rs.RunspaceStateInfo.State -eq 'Opening') { Start-Sleep -Milliseconds 10 }
     $clean = $true
     try {
         $cur = $Session.Current
@@ -589,12 +653,26 @@ function Close-RrSession($Session, [int]$TimeoutMs = 5000) {
             if (-not $stop.AsyncWaitHandle.WaitOne(1500)) { $clean = $false }
         }
     } catch { $clean = $false }
+    if ($clean -and $cur -and -not $cur.Disposed) {
+        try { [void]$cur.PowerShell.EndInvoke($cur.Handle) } catch { $null = $_ }
+        $cur.PowerShell.Dispose(); $cur.Disposed = $true; $Session.Current = $null
+    }
     $ps = $null
     try {
         if ($clean -and $rs.RunspaceStateInfo.State -eq [System.Management.Automation.Runspaces.RunspaceState]::Opened) {
             $ps = [powershell]::Create()
             $ps.Runspace = $rs
-            [void]$ps.AddScript('Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue')
+            $disconnect = {
+                if ($State.ContainsKey('PriorConnections')) {
+                    if (-not $State.ConnectionId) { [void](Get-RrConnectionTenant) }
+                    if ($State.ConnectionId) {
+                        Disconnect-ExchangeOnline -ConnectionId $State.ConnectionId -Confirm:$false -ErrorAction SilentlyContinue
+                    }
+                } elseif (Test-Path Function:Disconnect-ExchangeOnline) {
+                    Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue
+                }
+            }
+            [void]$ps.AddScript($disconnect.ToString())
             $done = $ps.BeginInvoke()
             if (-not $done.AsyncWaitHandle.WaitOne($TimeoutMs)) {
                 $stop = $ps.BeginStop($null, $null)
@@ -686,15 +764,203 @@ function Show-RrSignIn($d) {
     Invoke-RrBringToFront $target
 }
 
+function Get-RrAllowedCommand {
+    @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
+}
+
+function Test-RrIdentity([string]$Identity) {
+    if ([string]::IsNullOrWhiteSpace($Identity)) { return $false }
+    [bool]($Identity -cmatch '\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z')
+}
+
+function Get-RrCapabilitySet {
+    $available = @(foreach ($name in Get-RrAllowedCommand) {
+        if (Get-Command -Name $name -ErrorAction SilentlyContinue) { $name }
+    })
+    [pscustomobject]@{
+        List            = $available -contains 'Get-QuarantineMessage'
+        Header          = $available -contains 'Get-QuarantineMessageHeader'
+        Export          = $available -contains 'Export-QuarantineMessage'
+        AcceptedDomains = $available -contains 'Get-AcceptedDomain'
+    }
+}
+
+function Get-RrExceptionChain($ErrorRecord) {
+    $ex = if ($ErrorRecord -is [Management.Automation.ErrorRecord]) { $ErrorRecord.Exception } else { $ErrorRecord }
+    if ($ex -isnot [Exception]) { return [string]$ex }
+    $pending = [Collections.Generic.Stack[Exception]]::new()
+    $pending.Push($ex)
+    $messages = while ($pending.Count) {
+        $item = $pending.Pop()
+        $item.GetType().Name
+        $item.Message
+        if ($item -is [AggregateException]) {
+            foreach ($child in $item.InnerExceptions) { $pending.Push($child) }
+        } elseif ($item.InnerException) { $pending.Push($item.InnerException) }
+    }
+    $messages -join "`n"
+}
+
+function Test-RrSessionError($ErrorRecord) {
+    if ($null -eq $ErrorRecord) { return $false }
+    $msg = Get-RrExceptionChain $ErrorRecord
+    if ($msg -match 'AADSTS(?!(?:50173|50078|70008\d*|70043)\b)\d+|conditional access') { return $false }
+    [bool]($msg -match '(?i)(session\s+(has\s+)?(expired|closed|ended|broken|lost|is\s+closed|is\s+not\s+active)|token\s+((has|is)\s+)?(expired|invalid|revoked)|expired\s+.*token|401\b|invalid_grant|interaction_required|login_required|AADSTS(?:50173|50078|70008\d*|70043)\b|not\s+connected\s+to\s+exchange|connect-exchangeonline|connection\s+(has\s+been\s+|is\s+|was\s+)?(closed|lost|expired|dropped|broken|terminated)|no\s+active\s+.*connection|create\s+a\s+new\s+.*session|sign[- ]?in\s+again|re-?authenticat|authentication\s+(expired|required))')
+}
+
+function Test-RrSignInCancel($ErrorRecord) {
+    if ($null -eq $ErrorRecord) { return $false }
+    $msg = Get-RrExceptionChain $ErrorRecord
+    [bool]($msg -match '(?i)(authentication_canceled|user\s+cancel(l?ed)|AADSTS65004\b|OperationCanceledException)')
+}
+
+function Get-RrConnectionTenant {
+    # Reads local Exchange REST session metadata only (no network call); never exposes user local-part.
+    $domain = ''; $tenantKey = ''
+    try {
+        $info = @(Get-ConnectionInformation -ErrorAction Stop | Where-Object { $_ -and (-not $_.State -or $_.State -eq 'Connected') })
+        $tracking = $State -is [hashtable] -and $State.ContainsKey('PriorConnections')
+        if ($tracking) {
+            if ($null -eq $State.PriorConnections) { $info = @() }
+            else {
+                $info = @($info | Where-Object { $_.ConnectionId -and $State.PriorConnections -notcontains $_.ConnectionId })
+            }
+        }
+        if ($info.Count -eq 1) {
+            $info = $info[0]
+            if ($tracking) { $State.ConnectionId = $info.ConnectionId }
+            if ($info.TenantID) { $tenantKey = ([string]$info.TenantID).Trim() }
+            if ($info.Organization) { $domain = ([string]$info.Organization).Trim() }
+            elseif ($info.UserPrincipalName -and ([string]$info.UserPrincipalName).Contains('@')) {
+                $domain = (([string]$info.UserPrincipalName).Split('@')[-1]).Trim()
+            }
+        }
+    } catch { $null = $_ }
+    [pscustomobject]@{ TenantDomain = $domain; TenantKey = $tenantKey }
+}
+
+function Test-RrAccessError($ErrorRecord) {
+    if ($null -eq $ErrorRecord) { return $false }
+    if (Test-RrSessionError $ErrorRecord) { return $false }
+    $msg = Get-RrExceptionChain $ErrorRecord
+    [bool]($msg -match '(?i)(is not recognized|CommandNotFound|access denied|unauthorized|insufficient permissions|not authorized|rbac|does not have permission|not allowed to run|forbidden|you don''t have permissions)')
+}
+
+function Resolve-RrCapabilityOnError {
+    param(
+        [Parameter(Mandatory)]$Capabilities,
+        [Parameter(Mandatory)][ValidateSet('List', 'Header', 'Export', 'AcceptedDomains')][string]$Action,
+        $ErrorRecord,
+        [bool]$SessionConnected = $true
+    )
+    $next = [pscustomobject]@{
+        List            = [bool]$Capabilities.List
+        Header          = [bool]$Capabilities.Header
+        Export          = [bool]$Capabilities.Export
+        AcceptedDomains = [bool]$Capabilities.AcceptedDomains
+    }
+    if (-not $SessionConnected -or (Test-RrSessionError $ErrorRecord)) {
+        return [pscustomobject]@{ Capabilities = $next; Disabled = $false; SessionExpired = $true; Message = 'Your sign-in session expired. Sign in again.' }
+    }
+    if (-not (Test-RrAccessError $ErrorRecord)) {
+        return [pscustomobject]@{ Capabilities = $next; Disabled = $false; SessionExpired = $false; Message = '' }
+    }
+    $next.$Action = $false
+    $text = switch ($Action) {
+        'List'            { 'Your role cannot list messages here.' }
+        'Header'          { 'Your role cannot read message headers.' }
+        'Export'          { 'Your role cannot download here. Download it in Defender, then choose Add files.' }
+        'AcceptedDomains' { 'Your role cannot load organization domains.' }
+    }
+    [pscustomobject]@{ Capabilities = $next; Disabled = $true; SessionExpired = $false; Message = $text }
+}
+
+function Get-RrMessageHeader {
+    param([Parameter(Mandatory)][string]$Identity)
+    # Guard identity strictly before calling Exchange, require one matching result, and cap in memory only.
+    if (-not (Test-RrIdentity $Identity)) {
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Invalid quarantine message identity.' }
+    }
+    $raw = $null
+    try {
+        $raw = @(Get-QuarantineMessageHeader -Identity $Identity -ErrorAction Stop)
+    } catch {
+        if (Test-RrSessionError $_) {
+            return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $true; Message = 'Your sign-in session expired. Sign in again.' }
+        }
+        if (Test-RrAccessError $_) {
+            return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $true; SessionExpired = $false; Message = 'Your role cannot read message headers.' }
+        }
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.' }
+    }
+    if ($raw.Count -ne 1 -or $null -eq $raw[0]) {
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.' }
+    }
+    $one = $raw[0]
+    $gotId = [string]$one.Identity
+    if (-not [string]::Equals($gotId, $Identity, [StringComparison]::OrdinalIgnoreCase)) {
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.' }
+    }
+    $headerText = [string]$one.Header
+    $truncated = $false
+    if ($headerText.Length -gt 262144) {
+        $headerText = $headerText.Substring(0, 262144)
+        $truncated = $true
+    }
+    $kept = New-Object System.Collections.Generic.List[string]
+    $fields = 0; $hops = 0; $skip = $false
+    foreach ($line in ($headerText -split '\r\n|\n|\r')) {
+        if (-not $line.Length) { break }
+        if ($line -notmatch '^[ \t]') {
+            $fields++
+            if ($fields -gt 1000) { $truncated = $true; break }
+            $skip = $false
+            if ($line -match '^Received\s*:') {
+                $hops++
+                if ($hops -gt 100) { $truncated = $true; $skip = $true }
+            }
+        }
+        if (-not $skip) { $kept.Add($line) }
+    }
+    $finalHeader = $kept.ToArray() -join "`r`n"
+    if ($finalHeader.Length -gt 262144) {
+        $finalHeader = $finalHeader.Substring(0, 262144)
+        $truncated = $true
+    }
+    [pscustomobject]@{
+        Ok             = $true
+        Identity       = $gotId
+        Organization   = [string]$one.Organization
+        Header         = $finalHeader
+        Truncated      = $truncated
+        AccessDenied   = $false
+        SessionExpired = $false
+        Message        = ''
+    }
+}
+
 function Get-RrConnectScript {
     {
-        if (-not (Get-Command Connect-ExchangeOnline -ErrorAction SilentlyContinue)) { Import-Module ExchangeOnlineManagement -ErrorAction Stop }
-        Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
+        if (-not (Get-Command Connect-ExchangeOnline -ErrorAction SilentlyContinue)) { Import-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -ErrorAction Stop }
+        $loaded = Get-Module ExchangeOnlineManagement
+        $connect = Get-Command Connect-ExchangeOnline -ErrorAction Stop
+        if (($loaded -and $loaded.Version -lt [version]'3.7.0') -or
+            ($connect.Module -and $connect.Module.Version -lt [version]'3.7.0')) {
+            throw 'ExchangeOnlineManagement 3.7.0 or later is required. Restart after updating the module.'
+        }
+        if ($loaded -and $State -is [hashtable]) {
+            $State.PriorConnections = $null
+            try {
+                $State.PriorConnections = @(Get-ConnectionInformation -ErrorAction Stop | ForEach-Object { $_.ConnectionId })
+            } catch { $null = $_ }  # No reliable comparison, so never detach other connections.
+        }
+        Connect-ExchangeOnline -CommandName @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain') -ShowBanner:$false -ErrorAction Stop
     }
 }
 
 function Get-RrSessionFunctionNames {
-    @('Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
+    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Get-RrExceptionChain', 'Test-RrSessionError', 'Test-RrSignInCancel', 'Get-RrConnectionTenant', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
+        'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
         'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport')
 }
@@ -798,6 +1064,13 @@ function Update-RrView($d) {
         # ---- step summaries
         if ($null -eq $d.Module) { $d.Steps[0].Sum.Text = 'Checking whether the module is installed...' }
         elseif ($installed) { $d.Steps[0].Sum.Text = "ExchangeOnlineManagement $($d.Module.Version) is installed." }
+        elseif ($d.Module.PSObject.Properties['Outdated'] -and $d.Module.Outdated) {
+            $minVer = if ($d.Module.PSObject.Properties['MinVersion'] -and $d.Module.MinVersion) { $d.Module.MinVersion } else { '3.7.0' }
+            $d.Steps[0].Sum.Text = "ExchangeOnlineManagement $($d.Module.Version) is installed, but $minVer or later is required."
+        }
+        elseif ($d.Module.PSObject.Properties['OtherEngine'] -and $d.Module.OtherEngine) {
+            $d.Steps[0].Sum.Text = "Installed for $($d.Module.OtherEngine) only. Install it for this PowerShell engine (your account only, no admin rights)."
+        }
         else { $d.Steps[0].Sum.Text = 'Not installed yet. It installs for your Windows account only, without administrator rights.' }
         if ($connected) { $d.Steps[1].Sum.Text = 'Signed in. This window signs out again when you close it.' }
         elseif ($installed) { $d.Steps[1].Sum.Text = 'Sign in with your work account. This tool only reads the release requests.' }
@@ -1657,6 +1930,15 @@ function Set-RrScreenshotState($d, [string]$State = 'results') {
 # ================================================================= standalone mode (not dot-sourced)
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
+    foreach ($pair in @(@('RrScreenshot', '-Screenshot'), @('RrIncoming', '-Incoming'))) {
+        if ($PSBoundParameters.ContainsKey($pair[0])) {
+            $val = [string]$PSBoundParameters[$pair[0]]
+            if ([string]::IsNullOrWhiteSpace($val) -or $val.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $val -match '[\x00-\x1F"<>|*?]') {
+                [Console]::Error.WriteLine("Invalid $($pair[1]) path: '$val'. Pass a folder path, not a boolean.")
+                exit 1
+            }
+        }
+    }
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { $null = $_ } # GDI text like the launcher; too late if a control already exists

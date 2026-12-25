@@ -1,0 +1,29 @@
+{
+  "note": "Only the topmost Authentication-Results counts. A lower one cannot fill a missing value.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=fail (sender IP is 192.0.2.10) smtp.mailfrom=invoice-pay.example; dmarc=fail action=quarantine header.from=invoice-pay.example;compauth=fail reason=000",
+    "Authentication-Results: spf=pass smtp.mailfrom=invoice-pay.example; dkim=pass header.d=invoice-pay.example; arc=pass; dmarc=pass; compauth=pass reason=100",
+    "ARC-Authentication-Results: i=1; mx.example.net; spf=pass; dkim=pass; dmarc=pass",
+    "From: billing@invoice-pay.example"
+  ],
+  "expected": {
+    "auth": {
+      "spf": "fail",
+      "dkim": "",
+      "dmarc": "fail",
+      "dmarcAction": "quarantine",
+      "compauth": "fail",
+      "arc": "",
+      "otherCopies": 1
+    },
+    "flags": [
+      "DMARC_FAIL",
+      "COMPAUTH_FAIL",
+      "SPF_FAIL"
+    ],
+    "verdict": "problems"
+  }
+}

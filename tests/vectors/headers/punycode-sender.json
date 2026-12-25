@@ -1,0 +1,16 @@
+{
+  "note": "A punycode sender domain.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=xn--pay-9ua.example; dkim=pass (signature check) header.d=xn--pay-9ua.example;dmarc=pass action=none header.from=xn--pay-9ua.example;compauth=pass reason=100",
+    "From: it@xn--pay-9ua.example"
+  ],
+  "expected": {
+    "flags": [
+      "IDN_SENDER"
+    ],
+    "verdict": "look_closer"
+  }
+}
