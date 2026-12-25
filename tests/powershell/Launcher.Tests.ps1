@@ -980,7 +980,7 @@ Describe 'Launcher: sandbox profile settings' {
     }
     It 'starts the review window in the Sandbox and nothing else' {
         $x = Get-Wsb $true $false $false
-        $x.Configuration.LogonCommand.Command | Should -Be 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+        $x.Configuration.LogonCommand.Command | Should -Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
         (Get-Mapping $x 'C:\Pwsh').Count | Should -Be 0
     }
     It 'maps host MSI PowerShell 7 read-only into C:\Pwsh and keeps networking disabled' {
@@ -1001,7 +1001,7 @@ Describe 'Launcher: sandbox profile settings' {
             $x = Get-Wsb $false $false $false $eng
             $x.Configuration.Networking | Should -Be 'Disable'
             (Get-Mapping $x 'C:\Pwsh').Count | Should -Be 0
-            $x.Configuration.LogonCommand.Command | Should -Be 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
+            $x.Configuration.LogonCommand.Command | Should -Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1'
         }
     }
 }
@@ -1013,6 +1013,11 @@ Describe 'Launcher: engine wiring' {
     }
     AfterAll { Remove-Variable -Name AppDir -Scope Global -ErrorAction SilentlyContinue }
 
+    It 'never elevates the Store alias' {
+        Import-LauncherFunction 'Get-SandboxEnableStartSpec'
+        $eng = @{ Supported=$true; InstallKind='Store'; HostExe='C:\Users\Reviewer\AppData\Local\Microsoft\WindowsApps\pwsh.exe' }
+        (Get-SandboxEnableStartSpec 'C:\Temp\result.json' $eng).FilePath | Should -Be (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
+    }
     It 'builds Enable-Sandbox elevation arguments using the selected engine' {
         Import-LauncherFunction 'Get-SandboxEnableStartSpec'
         foreach ($exe in @('C:\Program Files\PowerShell\7\pwsh.exe', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))) {

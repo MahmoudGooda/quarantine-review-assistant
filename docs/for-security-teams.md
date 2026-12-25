@@ -76,8 +76,8 @@ This is the complete list. A test fails the build if a runtime file contains a U
 Calls the tool makes:
 
 - `https://www.python.org/ftp/python/3.14.8/python-3.14.8-embed-amd64.zip`: the official Python embeddable package, downloaded **once** by the launcher on the host when the reviewer clicks **Download**. The file is checked against a pinned SHA-256 in `Launcher.ps1` and nothing is installed if it does not match.
-- Optional intake (v2.3) only, and only when the reviewer opens the dialog: `login.microsoftonline.com` (the standard Microsoft sign-in) and `outlook.office365.com` (Exchange Online: message list metadata and the encrypted ZIP bytes of the messages the reviewer selects). The module chooses the exact endpoints for your cloud.
-- Optional intake only, and only if the reviewer clicks the install button: `www.powershellgallery.com` (PowerShell Gallery, to install the `ExchangeOnlineManagement` module for the current user).
+- Optional Exchange intake and the test inbox use `login.microsoftonline.com` for sign-in and `outlook.office365.com` for Exchange Online. After sign-in the inbox requests list metadata and recipient-copy counts. The intake dialog can also export selected encrypted ZIPs. The header reader can fetch selected headers into memory when invoked. The inbox header button remains disabled at this checkpoint. The module selects the endpoints for the tenant's cloud.
+- For optional Exchange setup, only if the reviewer clicks the install button: `www.powershellgallery.com` (PowerShell Gallery, to install the `ExchangeOnlineManagement` module for the current user).
 
 Nothing else. The Sandbox has no network at all.
 
@@ -88,6 +88,10 @@ These are links the reviewer's browser opens. The tool itself makes no request t
 - `https://security.microsoft.com/quarantine`: the Defender quarantine page, opened by the **Open Defender quarantine** button.
 
 ## What the host shows during intake
+
+The test inbox opens with `Launcher.ps1 -Inbox`. Local EML and ZIP files appear without sign-in. The host hashes files and joins them to saved decisions. It displays message metadata, recipients and copy counts after sign-in. Refresh reads Exchange again. Sign-out removes remote rows and keeps local files.
+
+The header reader checks the returned identity, stops before the body and limits each result to 262,144 characters, 1,000 fields and 100 Received hops. The host analyzes headers in memory. The inbox state format can retain the verdict. It does not retain the header itself. Sandbox analysis of downloaded mail remains separate.
 
 The intake list shows one row per message (Exchange keeps one quarantine row per recipient copy, and the tool groups them). It has seven columns: **Received, Sender, Recipients, Subject, Quarantine type, Copies, Expires**. **Recipients** is built only from what the list and the `-MessageId` lookups already returned (Microsoft documents that the recipient address can be empty in list results), so the tool runs no extra lookup for it; with no known address it shows the recipient count. Clicking a column header sorts the list in the window and sends nothing to Exchange. **Copies** summarises the recipient copies by status, for example `2 pending · 2 released · 3 not requested`. No message body and
 no attachment is opened or shown on the host. The reviewer selects the messages to export; none is selected by default. Saving exports one copy per selected message. The release decision for all copies stays in Defender. Microsoft lists quarantined messages either once per message or once per recipient (per-recipient since early 2026); the dialog groups both into one row per message. An optional view, **Also show released and denied messages** (off by default), adds messages that were already released or denied. To count the copies, the tool runs one more read-only `Get-QuarantineMessage -MessageId` lookup per listed message.
@@ -104,16 +108,17 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 
 | What | Where | Notes |
 |---|---|---|
-| Downloaded ZIPs | `Incoming\` in the tool folder | Password-protected ZIPs only. The intake never writes any other file type. |
-| Analysis report and decision | `C:\Work` inside the Sandbox, and `Reports\` on the host if allowed | `C:\Work` is deleted when the Sandbox closes. |
-| Audit log | `Reports\decisions-log.csv` | One row per recorded decision: reviewer, decision, recommendation, Microsoft's verdict, input SHA-256. Formula-like fields are escaped. |
+| Downloads and added files | `Incoming\` | Exchange exports encrypted ZIPs. Add files copies selected ZIP or EML files here. The original stays in place. |
+| Analysis reports and saved decisions | `C:\Work` inside the Sandbox and optionally `Reports\` on the host | Saved decisions include sender and subject. Reports can include message details and findings. Turn off report saving before analysis to keep these files inside the Sandbox. Closing it removes its working files. |
+| Audit log | `Reports\decisions-log.csv` | Saved rows include sender, subject, reviewer, decision, recommendation, Microsoft verdict and input SHA-256. Formula-like fields are escaped. |
+| Inbox state | `State\inbox.json` | When written, request entries can hold the hashed request identity, downloaded file name, SHA-256 and header verdict. Manually added files store only SHA-256. No raw headers or recipient filters are saved here. |
 | Python runtime | `Tools\Python\` in the tool folder | Downloaded once. |
 | Sandbox profile | `Profiles\QuarantineReview.wsb` | Rewritten at each launch. |
 | Desktop shortcut (optional) | One `Quarantine Review Assistant.lnk` on the user's Desktop, and one `QuarantineReviewAssistant.ico` in the tool folder | Written only when the user clicks **Create desktop shortcut** in step 1. The shortcut starts `Start-Here.cmd`. Delete both files to remove it. |
 
 - **Disconnect** (when the intake dialog closes) ends the Exchange Online session in that window. The Windows account stays signed in to Windows, as with any other Microsoft sign-in, so a later sign-in in the same Windows session is faster.
 - **Encoding:** runtime PowerShell scripts use UTF-8 with BOM. `decisions-log.csv` intentionally keeps its UTF-8 BOM for Excel and is the data-file exception; existing logs are not rewritten. New response JSON and text in the planned response pack will be UTF-8 without BOM, including on Windows PowerShell 5.1.
-- **Clean-up:** after acting in Defender, close the Sandbox and click **Delete Incoming...** in the launcher (step 5). Delete `Reports\` yourself when you no longer need the history. The tool sends nothing off the PC.
+- **Clean-up:** after acting in Defender, close the Sandbox and click **Delete Incoming...** in the launcher (step 5). Remove saved reports, the CSV and `State\inbox.json` separately when their retention period ends. The tool sends nothing off the PC.
 
 ## How to verify a release
 

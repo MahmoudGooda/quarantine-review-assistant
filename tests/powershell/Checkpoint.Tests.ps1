@@ -84,6 +84,37 @@ Describe 'Inbox checkpoint' {
             $item.sha256 | Should -Be ($c*64)
         }
     }
+    It 'marks newly watched directories dirty and reconciles missed events independently' {
+        $ctx = @{ Incoming=$TestDrive; Watchers=@{}; Form=New-Object Windows.Forms.Form; DecisionCache=@{}; StateDir=$TestDrive }
+        try {
+            [void]$ctx.Form.Handle
+            $ctx.Form.Tag = $ctx
+            Sync-InboxWatcher $ctx
+            $ctx.LocalDirty | Should -BeTrue
+            $ctx.LocalDirty = $false
+            $ctx.NextPollAt = [datetime]::MaxValue
+            $ctx.NextRescan = [datetime]::MinValue
+            function Invoke-InboxScan { $ctx.Rescanned = $true }
+            function Invoke-InboxPendingHash {}
+            Step-InboxLiveTick $ctx
+            $ctx.Rescanned | Should -BeTrue
+        } finally { Close-InboxContext $ctx; $ctx.Form.Dispose() }
+    }
+    It 'refreshes changed decision sources even if the verdict stays the same' {
+        $ctx = @{ StateDir=$TestDrive; DecisionCache=@{}; Incoming=$TestDrive; Reports=$TestDrive }
+        try {
+            Sync-InboxBgRunspace $ctx
+            foreach ($name in 'A','B') {
+                $entry = @{record_complete=$true;input_sha256='c'*64;final_decision='Delete and block';iocs=@{domains=@("$name.example")}}
+                $path = Join-Path $TestDrive "Decision-$name.json"
+                [IO.File]::WriteAllText($path, ($entry | ConvertTo-Json -Depth 4))
+                for ($i=0; $i -lt 150 -and -not $ctx.ScanWork; $i++) { Invoke-InboxScan $ctx; Start-Sleep -Milliseconds 20 }
+                $ctx.ScanWork.Handle.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
+                Step-InboxScanResult $ctx | Should -BeTrue
+                $ctx.DecisionMap[('c'*64)].iocs.domains[0] | Should -BeExactly "$name.example"
+            }
+        } finally { Close-InboxContext $ctx }
+    }
     It 'reloads every verdict in the actual background scanner' {
         $ctx = @{ StateDir=$TestDrive; DecisionCache=@{}; Incoming=$TestDrive; Reports=$TestDrive }
         $entries = foreach ($v in 'problems','look_closer','no_flags') { @{identity_hash=Get-QraIdentityHash $v; header_verdict=$v} }

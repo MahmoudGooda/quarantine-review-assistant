@@ -16,6 +16,7 @@ param(
 
 $script:InboxVersion = '2.3.5'
 $script:InboxQuarantineUrl = 'https://security.microsoft.com/quarantine'
+# QRA-TEMP: DeferredActions
 $script:QraDeferredHelp = @{
     Setup         = 'Setup view is deferred until Step 4c.'
     CheckHeaders  = 'Header check is deferred until Step 5.'
@@ -336,9 +337,19 @@ function Sync-InboxWatcher($Ctx) {
             $w.NotifyFilter = [IO.NotifyFilters]'FileName, LastWrite, Size'
             $w.SynchronizingObject = $Ctx.Form
             $onDirty = { param($s) if ($s -and $s.SynchronizingObject -and $s.SynchronizingObject.Tag) { $s.SynchronizingObject.Tag.LocalDirty = $true } }
-            $w.Add_Created($onDirty); $w.Add_Changed($onDirty); $w.Add_Deleted($onDirty); $w.Add_Renamed($onDirty); $w.Add_Error($onDirty)
+            $w.Add_Created($onDirty); $w.Add_Changed($onDirty); $w.Add_Deleted($onDirty); $w.Add_Renamed($onDirty)
+            $w.Add_Error({
+                param($sender)
+                $owner = $sender.SynchronizingObject.Tag
+                if ($owner) {
+                    $owner.LocalDirty = $true
+                    $owner.Watchers.Remove($sender.Path)
+                    $sender.Dispose()
+                }
+            })
             $w.EnableRaisingEvents = $true
             $Ctx.Watchers[$d] = $w
+            $Ctx.LocalDirty = $true
         } catch { $null = $_ }
     }
 }
@@ -376,9 +387,9 @@ function Step-InboxScanResult($Ctx) {
         $Ctx.LocalDirty = $true
         return $false
     }
-    if ($res.Error) { return $false }
+    if ($res.Error) { $Ctx.LocalDirty = $true; return $false }
     $out = @($res.Output | Where-Object { $_ -and $_.PSObject.Properties['Files'] }) | Select-Object -Last 1
-    if (-not $out) { return $false }
+    if (-not $out) { $Ctx.LocalDirty = $true; return $false }
     $Ctx.LocalFiles = @($out.Files)
     $Ctx.DecisionMap = $out.DecMap
     $Ctx.DecisionCache = $out.DecCache

@@ -114,19 +114,6 @@ function Get-QraInstalledPowerShell7Candidates {
         $kind = if (Test-QraStorePowerShellPath $p) { 'Store' } else { 'MSI' }
         $candidates.Add([pscustomobject]@{ Path = $p; Version = $ver; InstallKind = $kind })
     }
-    # If AppX reports Microsoft.PowerShell even when the alias path was missing, still surface it as Store.
-    if (-not @($candidates | Where-Object { $_.InstallKind -eq 'Store' }).Count) {
-        try {
-            $pkg = Get-AppxPackage -Name 'Microsoft.PowerShell' -ErrorAction SilentlyContinue | Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
-            if ($pkg -and $pkg.InstallLocation) {
-                $ver = ConvertTo-QraPowerShellVersion ([string]$pkg.Version)
-                $alias = Join-Path $pkg.InstallLocation 'pwsh.exe'
-                if ($ver -and $ver.Major -ge 7) {
-                    $candidates.Add([pscustomobject]@{ Path = $alias; Version = $ver; InstallKind = 'Store' })
-                }
-            }
-        } catch { $null = $_ } # AppX lookup is best effort
-    }
     return $candidates.ToArray()
 }
 
@@ -157,7 +144,7 @@ function Get-QraPowerShellEngine {
                 Version                       = ''
                 InstallKind                   = 'BuiltIn'
                 SandboxEngine                 = 'WindowsPowerShell'
-                SandboxExe                    = 'powershell.exe'
+                SandboxExe                    = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
                 SandboxPwshHostDir            = $null
                 StoreDetected                 = $false
                 ForcedWindowsPowerShell       = $true
@@ -172,7 +159,7 @@ function Get-QraPowerShellEngine {
             Version                       = '5.1'
             InstallKind                   = 'BuiltIn'
             SandboxEngine                 = 'WindowsPowerShell'
-            SandboxExe                    = 'powershell.exe'
+            SandboxExe                    = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
             SandboxPwshHostDir            = $null
             StoreDetected                 = $false
             ForcedWindowsPowerShell       = $true
@@ -215,7 +202,7 @@ function Get-QraPowerShellEngine {
             Version                       = [string]$best.Version
             InstallKind                   = 'Store'
             SandboxEngine                 = 'WindowsPowerShell'
-            SandboxExe                    = 'powershell.exe'
+            SandboxExe                    = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
             SandboxPwshHostDir            = $null
             StoreDetected                 = $true
             ForcedWindowsPowerShell       = $false
@@ -232,7 +219,7 @@ function Get-QraPowerShellEngine {
             Version                       = '5.1'
             InstallKind                   = 'BuiltIn'
             SandboxEngine                 = 'WindowsPowerShell'
-            SandboxExe                    = 'powershell.exe'
+            SandboxExe                    = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
             SandboxPwshHostDir            = $null
             StoreDetected                 = $false
             ForcedWindowsPowerShell       = $false

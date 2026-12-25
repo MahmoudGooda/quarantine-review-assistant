@@ -6,9 +6,15 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- Turning on Windows Sandbox uses the standard MSI PowerShell installation or built-in Windows PowerShell. It never elevates a Store alias.
+- The Sandbox starts built-in Windows PowerShell by its full path when the MSI engine is unavailable.
+- Engine discovery no longer selects the Store package folder.
+- Sign-in checks the Exchange module version in the connecting session, even when the command is already loaded.
+- Release builds check dedicated temporary markers so permanent step comments no longer prevent a clean build.
+- The ZIP builder writes the standard Incoming instructions even if the local placeholder was edited or removed.
 - The inbox clears old requests and their selection on every sign-in, failed connection, loss of list access and sign-out. Local files stay available.
 - Sign-in waits for the previous session to close. Cancelling in either window restores the prior view, including an expired session.
-- If Exchange reports multiple connections, the inbox leaves the organization name blank.
+- The inbox identifies the new Exchange connection and disconnects only that connection. If it cannot identify one, the organization stays blank.
 - Refresh waits for a cancelled list to finish and combines repeated refresh requests into one.
 - The inbox opens before reading local files and saved decisions. It reads organization settings once per change.
 - Cancel, sign-out and close leave cleanup to a background worker.
@@ -16,7 +22,8 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Background reloads keep all three header verdicts.
 - The inbox checks full errors before shortening them and distinguishes policy blocks from expired sessions.
 - If sign-in expires while checking other copies, the inbox asks you to sign in again.
-- The inbox rescans every 30 seconds to catch missed file changes and refreshes decisions when their source changes.
+- The inbox scans newly watched folders immediately and retries missed changes every 30 seconds.
+- A replacement decision refreshes the inbox even when its verdict is unchanged.
 - Files already open in the Sandbox cannot be queued again, alone or in a group.
 - The inbox replaces its state file in one operation and stores only a hash for manually added files.
 - Message details include copy counts next to recipients.
@@ -56,7 +63,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Step 4b-1 review inbox window (`src/SecurityReview/app/InboxWindow.ps1`, behind temporary `Launcher.ps1 -Inbox` switch that survives the Windows PowerShell 5.1 to PowerShell 7.6 handoff and shares the single-instance lock with the current launcher).
 - Step 4b-2 live Exchange session in `app/InboxWindow.ps1`: `Sign in`, live capability check, cancellable list load (`Cancel`/`Esc`), `Refresh`/`F5`, tenant domain via local `Get-ConnectionInformation` (never user name), tenant-switch clearing, `Sign out`, narrowed `Test-RrSessionError` (so policy blocks like `AADSTS53003` map to `SignInFailed` instead of `SessionExpired`), user-cancel detection (`Test-RrSignInCancel`), and late-result discarding via session/list generations.
 - Step 4b-2 follow-ups (`app/InboxState.ps1`, `app/InboxWindow.ps1`): `SigningIn` now offers **Show sign-in window** (Primary) and **Cancel** (Secondary; `Esc` also cancels, closes the attempt session, restores the prior state, and discards late results); `RawPending >= 1000` shows **Showing the first 1000 requests.** in the toolbar without displacing selected-row text; selecting a local file during `SigningIn`, `SignInFailed`, `SessionExpired`, or `ListFailed` keeps the local file's own status, detail, and Primary action while surfacing the session notice and buttons in the notice bar (one Primary total); post-sign-in clears all previous remote rows; `SessionExpired` now shows `Session expired` in the header and disables `Refresh`.
-- `tools/build-release.ps1` now blocks release builds while temporary `-Inbox` or Step 4b/4c/5/6 placeholder markers exist; pass `-TestBuild` to build a `-test.zip`.
+- `tools/build-release.ps1` now blocks release builds while dedicated `# QRA-TEMP:` markers exist; pass `-TestBuild` to build a `-test.zip`.
 
 ### Internal
 - Header rules moved to app/header_analysis.py, with the matching host module app/HeaderAnalysis.ps1 (not used by a window yet). Both are tested on tests/vectors/headers.

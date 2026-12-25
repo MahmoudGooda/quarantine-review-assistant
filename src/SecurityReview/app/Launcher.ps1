@@ -2,6 +2,7 @@
 # Checks that this PC can run Windows Sandbox, prepares the portable Python runtime,
 # guides the Defender download, and launches the isolated review session.
 # It hashes opaque package bytes on the host. Extraction and message parsing run in the Sandbox.
+# QRA-TEMP: Inbox
 param([switch]$NoGui, [switch]$Inbox, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotSize)
 
 if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSpace($Screenshot) -or $Screenshot.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Screenshot -match '[\x00-\x1F"<>|*?]' )) {
@@ -532,7 +533,9 @@ function Get-SandboxEnableStartSpec([Parameter(Mandatory = $true)][string]$Resul
         throw ([string]$(if ($Engine.ErrorMessage) { $Engine.ErrorMessage } else { 'No supported PowerShell engine was found.' }))
     }
     [pscustomobject]@{
-        FilePath     = [string]$Engine.HostExe
+        FilePath     = if ([string]::Equals([string]$Engine.HostExe, (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'), [StringComparison]::OrdinalIgnoreCase)) {
+            [string]$Engine.HostExe
+        } else { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
         ArgumentList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $AppDir 'Enable-Sandbox.ps1') + '"'), '-ResultFile', ('"' + $ResultFile + '"'))
     }
 }
@@ -834,7 +837,7 @@ function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$comp
     $hostRoot = [System.Security.SecurityElement]::Escape($Root)
     $hostReports = [System.Security.SecurityElement]::Escape($Reports)
     $usePwsh = ($engine -and $engine.SandboxEngine -eq 'PowerShell7' -and $engine.SandboxPwshHostDir)
-    $sandboxExe = if ($usePwsh) { 'C:\Pwsh\pwsh.exe' } else { 'powershell.exe' }
+    $sandboxExe = if ($usePwsh) { 'C:\Pwsh\pwsh.exe' } else { 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' }
     $cmd = "$sandboxExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1"
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine('<Configuration>')

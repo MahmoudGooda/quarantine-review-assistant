@@ -74,7 +74,7 @@ Describe 'PowerShellEngine: Get-QraPowerShellEngine' {
         $e.Engine | Should -Be 'WindowsPowerShell'
         $e.HostExe | Should -Be $script:WinPsExe
         $e.SandboxEngine | Should -Be 'WindowsPowerShell'
-        $e.SandboxExe | Should -Be 'powershell.exe'
+        $e.SandboxExe | Should -Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
         $e.SandboxPwshHostDir | Should -BeNullOrEmpty
         $e.IgnoredOlderPowerShell7Version | Should -Be '7.5.9'
     }
@@ -86,7 +86,7 @@ Describe 'PowerShellEngine: Get-QraPowerShellEngine' {
         $e.InstallKind | Should -Be 'Store'
         $e.StoreDetected | Should -BeTrue
         $e.SandboxEngine | Should -Be 'WindowsPowerShell'
-        $e.SandboxExe | Should -Be 'powershell.exe'
+        $e.SandboxExe | Should -Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
         $e.SandboxPwshHostDir | Should -BeNullOrEmpty
     }
 
@@ -131,7 +131,7 @@ Describe 'PowerShellEngine: Get-QraPowerShellEngine' {
             $e.Engine | Should -Be 'WindowsPowerShell'
             $e.HostExe | Should -Be $script:WinPsExe
             $e.SandboxEngine | Should -Be 'WindowsPowerShell'
-            $e.SandboxExe | Should -Be 'powershell.exe'
+            $e.SandboxExe | Should -Be 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
             $e.SandboxPwshHostDir | Should -BeNullOrEmpty
             $e.ForcedWindowsPowerShell | Should -BeTrue
         }

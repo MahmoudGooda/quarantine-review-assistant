@@ -662,7 +662,17 @@ function Close-RrSession($Session, [int]$TimeoutMs = 5000) {
         if ($clean -and $rs.RunspaceStateInfo.State -eq [System.Management.Automation.Runspaces.RunspaceState]::Opened) {
             $ps = [powershell]::Create()
             $ps.Runspace = $rs
-            [void]$ps.AddScript('if ((Get-Module ExchangeOnlineManagement) -or (Test-Path Function:Disconnect-ExchangeOnline)) { Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue }')
+            $disconnect = {
+                if ($State.ContainsKey('PriorConnections')) {
+                    if (-not $State.ConnectionId) { [void](Get-RrConnectionTenant) }
+                    if ($State.ConnectionId) {
+                        Disconnect-ExchangeOnline -ConnectionId $State.ConnectionId -Confirm:$false -ErrorAction SilentlyContinue
+                    }
+                } elseif (Test-Path Function:Disconnect-ExchangeOnline) {
+                    Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue
+                }
+            }
+            [void]$ps.AddScript($disconnect.ToString())
             $done = $ps.BeginInvoke()
             if (-not $done.AsyncWaitHandle.WaitOne($TimeoutMs)) {
                 $stop = $ps.BeginStop($null, $null)
@@ -763,18 +773,15 @@ function Test-RrIdentity([string]$Identity) {
     [bool]($Identity -cmatch '\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z')
 }
 
-function Get-RrCapabilitySet([scriptblock]$Probe = $null) {
-    # Checks which allowed Exchange cmdlets exist in the active session; never inspects role names.
-    $has = {
-        param([string]$Name)
-        if ($Probe) { return [bool](& $Probe $Name) }
-        [bool](Get-Command -Name $Name -ErrorAction SilentlyContinue)
-    }
+function Get-RrCapabilitySet {
+    $available = @(foreach ($name in Get-RrAllowedCommand) {
+        if (Get-Command -Name $name -ErrorAction SilentlyContinue) { $name }
+    })
     [pscustomobject]@{
-        List            = & $has 'Get-QuarantineMessage'
-        Header          = & $has 'Get-QuarantineMessageHeader'
-        Export          = & $has 'Export-QuarantineMessage'
-        AcceptedDomains = & $has 'Get-AcceptedDomain'
+        List            = $available -contains 'Get-QuarantineMessage'
+        Header          = $available -contains 'Get-QuarantineMessageHeader'
+        Export          = $available -contains 'Export-QuarantineMessage'
+        AcceptedDomains = $available -contains 'Get-AcceptedDomain'
     }
 }
 
@@ -800,8 +807,16 @@ function Get-RrConnectionTenant {
     $domain = ''; $tenantKey = ''
     try {
         $info = @(Get-ConnectionInformation -ErrorAction Stop | Where-Object { $_ -and (-not $_.State -or $_.State -eq 'Connected') })
+        $tracking = $State -is [hashtable] -and $State.ContainsKey('PriorConnections')
+        if ($tracking) {
+            if ($null -eq $State.PriorConnections) { $info = @() }
+            else {
+                $info = @($info | Where-Object { $_.ConnectionId -and $State.PriorConnections -notcontains $_.ConnectionId })
+            }
+        }
         if ($info.Count -eq 1) {
             $info = $info[0]
+            if ($tracking) { $State.ConnectionId = $info.ConnectionId }
             if ($info.TenantID) { $tenantKey = ([string]$info.TenantID).Trim() }
             if ($info.Organization) { $domain = ([string]$info.Organization).Trim() }
             elseif ($info.UserPrincipalName -and ([string]$info.UserPrincipalName).Contains('@')) {
@@ -921,6 +936,18 @@ function Get-RrMessageHeader {
 function Get-RrConnectScript {
     {
         if (-not (Get-Command Connect-ExchangeOnline -ErrorAction SilentlyContinue)) { Import-Module ExchangeOnlineManagement -MinimumVersion 3.7.0 -ErrorAction Stop }
+        $loaded = Get-Module ExchangeOnlineManagement
+        $connect = Get-Command Connect-ExchangeOnline -ErrorAction Stop
+        if (($loaded -and $loaded.Version -lt [version]'3.7.0') -or
+            ($connect.Module -and $connect.Module.Version -lt [version]'3.7.0')) {
+            throw 'ExchangeOnlineManagement 3.7.0 or later is required. Restart after updating the module.'
+        }
+        if ($loaded -and $State -is [hashtable]) {
+            $State.PriorConnections = $null
+            try {
+                $State.PriorConnections = @(Get-ConnectionInformation -ErrorAction Stop | ForEach-Object { $_.ConnectionId })
+            } catch { $null = $_ }  # No reliable comparison, so never detach other connections.
+        }
         Connect-ExchangeOnline -CommandName @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain') -ShowBanner:$false -ErrorAction Stop
     }
 }

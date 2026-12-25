@@ -50,6 +50,7 @@ Describe 'Version numbers' {
             if ($m) { $m.Matches[0].Groups[1].Value }
         }
         $script:Versions = [ordered]@{
+            'InboxWindow.ps1 version' = (Select-String -LiteralPath (Join-Path $script:Src 'app\InboxWindow.ps1') -Pattern "InboxVersion\s*=\s*'([^']+)'").Matches[0].Groups[1].Value
             'Launcher.ps1 $AppVersion'         = Get-AppVersion (Join-Path $script:Src 'app\Launcher.ps1')
             'QuarantineReview.ps1 $AppVersion' = Get-AppVersion (Join-Path $script:Src 'app\QuarantineReview.ps1')
             'inspect_eml.py VERSION'           = (Select-String -LiteralPath (Join-Path $script:Src 'app\inspect_eml.py') -Pattern "^VERSION = '([^']+)'").Matches[0].Groups[1].Value
@@ -79,7 +80,38 @@ Describe 'build-release.ps1' {
         Remove-Item -LiteralPath $script:OutProd -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    It 'refuses a release build while temporary -Inbox or Step markers exist' {
+    It 'allows permanent step comments and replaces mutable Incoming content' {
+        $root = Join-Path $TestDrive 'clean'
+        $src = Join-Path $root 'src'
+        $tools = Join-Path $root 'tools'
+        [void](New-Item -Type Directory -Path $src,$tools -Force)
+        [IO.Compression.ZipFile]::ExtractToDirectory($script:Result.Zip, $src)
+        Copy-Item (Join-Path $script:Repo 'tools/build-release.ps1') $tools
+        foreach ($file in 'LICENSE','THIRD_PARTY_NOTICES.md') { Copy-Item (Join-Path $script:Repo $file) $root }
+        $build = Join-Path $tools 'build-release.ps1'
+        $app = Join-Path $src 'SecurityReview/app'
+        $placeholder = Join-Path $src 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt'
+        [IO.File]::WriteAllText($placeholder, 'mutable fixture')
+        $bom = New-Object Text.UTF8Encoding($true)
+        foreach ($name in 'Launcher','InboxWindow') {
+            $p = Join-Path $app "$name.ps1"
+            $text = [IO.File]::ReadAllText($p) -replace '(?m)^# QRA-TEMP:[^\r\n]*\r?\n', ''
+            [IO.File]::WriteAllText($p,$text,$bom)
+        }
+        $clean = & $build
+        $archive = [IO.Compression.ZipFile]::OpenRead($clean.Zip)
+        try {
+            $reader = New-Object IO.StreamReader($archive.GetEntry('SecurityReview/Incoming/PLACE_ZIP_HERE.txt').Open())
+            try { $reader.ReadToEnd() | Should -Match '^Save Defender quarantine downloads' } finally { $reader.Dispose() }
+        } finally { $archive.Dispose() }
+        foreach ($marker in 'Inbox','DeferredActions') {
+            $p = Join-Path $app 'Launcher.ps1'
+            $original = [IO.File]::ReadAllText($p)
+            [IO.File]::WriteAllText($p,"# QRA-TEMP: $marker`r`n$original",$bom)
+            try { { & $build } | Should -Throw '*temporary*' } finally { [IO.File]::WriteAllText($p,$original,$bom) }
+        }
+    }
+    It 'refuses a release build while temporary markers exist' {
         { & (Join-Path $script:Repo 'tools\build-release.ps1') -OutDir $script:OutProd } | Should -Throw '*temporary*'
         Test-Path -LiteralPath $script:OutProd | Should -BeFalse
     }
@@ -186,8 +218,46 @@ Describe 'Runtime files: no dynamic P/Invoke or assembly emission' {
 Describe 'Exchange cmdlet allow-list across all runtime scripts' {
     BeforeAll {
         $script:AllowedExchange = @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Get-ConnectionInformation', 'Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
+        function Get-UnapprovedCommand($Tree) {
+            $known = $script:AllowedExchange + @(
+                'Add-Type','ForEach-Object','Get-ChildItem','Get-Command','Get-Date','Get-Item','Get-Module','Get-Process',
+                'Get-Variable','Import-Module','Join-Path','New-Object','Out-Null','Remove-Item','Select-Object','Sort-Object',
+                'Split-Path','Start-Process','Start-Sleep','Test-Path','Where-Object'
+            )
+            foreach ($file in 'QraUi','PowerShellEngine','ReleaseRequests') {
+                $path = Join-Path $script:Src "app/$file.ps1"
+                $unit = [Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$null)
+                $known += $unit.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] },$true).Name
+            }
+            foreach ($cmd in $Tree.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] },$true)) {
+                $name = $cmd.GetCommandName()
+                if ($name -and $known -contains $name) { continue }
+                # The only nonliteral calls in this file are UI callbacks and the two fixed imports.
+                if ($cmd.Extent.Text -cin @(
+                    '& $dd.PlaceFooter $dd.Ctl.Footer $null','& $placeFooter $footer $null',
+                    '& $script:RrFrameBringer $handle','& $script:RrFrameFinder',
+                    ". (Join-Path `$PSScriptRoot 'PowerShellEngine.ps1')", ". (Join-Path `$PSScriptRoot 'QraUi.ps1')"
+                )) { continue }
+                $cmd.Extent.Text
+            }
+            foreach ($call in $Tree.FindAll({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst]},$true)) {
+                if ($call.Member.Value -in 'AddScript','AddCommand','CreatePipeline' -and
+                    $call.Extent.Text -cnotin @('$ps.AddScript($Script.ToString(), $true)','$ps.AddScript($disconnect.ToString())')) {
+                    $call.Extent.Text
+                }
+            }
+        }
         $script:MutatingPattern = '\b(Release|Delete|Remove|New|Set|Enable|Disable|Add|Update)-(Quarantine|Tenant|Mailbox|Transport|Hosted|Exchange|AcceptedDomain|MessageTrace)[A-Za-z0-9]*\b'
         $script:ExchangePattern = '\b[A-Za-z]+-(QuarantineMessage[A-Za-z0-9]*|ExchangeOnline[A-Za-z0-9]*|AcceptedDomain[A-Za-z0-9]*|MessageTrace[A-Za-z0-9]*|TenantAllowBlock[A-Za-z0-9]*|ConnectionInformation[A-Za-z0-9]*)\b'
+    }
+    It 'checks the entire Exchange command inventory and rejects unresolved calls' {
+        foreach ($sample in 'Get-DistributionGroup','& $unknown','Invoke-Expression $unknown','$ps.AddCommand($name)') {
+            $tree = [Management.Automation.Language.Parser]::ParseInput($sample,[ref]$null,[ref]$null)
+            @(Get-UnapprovedCommand $tree) | Should -Contain $sample
+        }
+        $path = Join-Path $script:Src 'app/ReleaseRequests.ps1'
+        $tree = [Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$null)
+        @(Get-UnapprovedCommand $tree) | Should -BeNullOrEmpty
     }
     It '<Name> uses only allow-listed Exchange cmdlets and no tenant-mutating cmdlets' -ForEach (Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\SecurityReview') -Recurse -File -Filter '*.ps1' | ForEach-Object { @{ Name = $_.Name; Path = $_.FullName } }) {
         $tokens = $null; $errs = $null

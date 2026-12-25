@@ -24,6 +24,8 @@ $runtimeFiles = @(
     'app\inspect_eml.py', 'app\attachment_explain.py', 'app\header_analysis.py', 'app\HeaderAnalysis.ps1', 'app\assets\splash.jpg',
     'Incoming\PLACE_ZIP_HERE.txt'
 )
+$placeholder = 'Incoming\PLACE_ZIP_HERE.txt'
+$placeholderText = "Save Defender quarantine downloads (Quarantined Messages.zip) here.`r`nDo NOT open or extract them on this PC. Delete them after you have decided.`r`n"
 $releaseFiles = [ordered]@{}
 foreach ($rel in $runtimeFiles) { $releaseFiles[$rel] = Join-Path $src $rel }
 foreach ($rel in 'LICENSE', 'THIRD_PARTY_NOTICES.md') { $releaseFiles[$rel] = Join-Path $repo $rel }
@@ -36,6 +38,7 @@ if (-not $version) { throw 'Could not read $AppVersion from Launcher.ps1.' }
 
 # Line endings and BOMs are part of the contract (Windows PowerShell 5.1 needs the BOM for non-ASCII text).
 foreach ($rel in $releaseFiles.Keys) {
+    if ($rel -eq $placeholder) { continue }
     $path = $releaseFiles[$rel]
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing release file: $rel" }
     $bytes = [System.IO.File]::ReadAllBytes($path)
@@ -50,13 +53,12 @@ foreach ($rel in $releaseFiles.Keys) {
     }
 }
 
-# Block release builds while temporary Step 4b scaffolding (-Inbox switch or placeholder step labels) exists.
+# Only explicit temporary markers prevent a production build.
 if (-not $TestBuild) {
     $tempHits = New-Object System.Collections.Generic.List[string]
     foreach ($rel in $runtimeFiles | Where-Object { $_ -match '\.ps1$' }) {
         $content = [System.IO.File]::ReadAllText((Join-Path $src $rel), [System.Text.Encoding]::UTF8)
-        if ($rel -eq 'app\Launcher.ps1' -and $content -match '\[switch\]\$Inbox\b') { $tempHits.Add("$rel (-Inbox switch)") }
-        if ($content -match '\bStep 4[bc]\b|\bStep 5\b|\bStep 6\b') { $tempHits.Add("$rel (temporary Step label)") }
+        if ($content -match '(?m)^# QRA-TEMP: [^\r\n]+') { $tempHits.Add($rel) }
     }
     if ($tempHits.Count -gt 0) {
         throw ("Release build blocked: temporary scaffolding remains (" + ($tempHits -join ', ') + "). Pass -TestBuild for a test-marked ZIP.")
@@ -76,6 +78,14 @@ try {
         foreach ($rel in $releaseFiles.Keys) {
             $entry = $zip.CreateEntry('SecurityReview/' + ($rel -replace '\\', '/'), [System.IO.Compression.CompressionLevel]::Optimal)
             $entry.LastWriteTime = $stamp
+            if ($rel -eq $placeholder) {
+                $out = $entry.Open()
+                try {
+                    $data = [Text.Encoding]::UTF8.GetBytes($placeholderText)
+                    $out.Write($data, 0, $data.Length)
+                } finally { $out.Dispose() }
+                continue
+            }
             $in = [System.IO.File]::OpenRead($releaseFiles[$rel])
             $out = $entry.Open()
             try { $in.CopyTo($out) } finally { $out.Dispose(); $in.Dispose() }

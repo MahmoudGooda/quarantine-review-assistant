@@ -2065,6 +2065,11 @@ $d.Form.Dispose()
     }
 }
 Describe 'ReleaseRequests: sign-in CommandName' {
+    It 'rejects an older loaded module before sign-in even when the command exists' {
+        function Get-Module { [pscustomobject]@{ Version=[version]'3.6.9' } }
+        function Connect-ExchangeOnline { throw 'must not connect' }
+        { & (Get-RrConnectScript) } | Should -Throw '*3.7.0*'
+    }
     It 'limits Connect-ExchangeOnline to the four read/export cmdlets and excludes Get-MessageTraceV2' {
         $allowed = @(Get-RrAllowedCommand)
         $allowed | Should -Be @('Get-QuarantineMessage', 'Get-QuarantineMessageHeader', 'Export-QuarantineMessage', 'Get-AcceptedDomain')
@@ -2087,19 +2092,23 @@ Describe 'ReleaseRequests: sign-in CommandName' {
 
 Describe 'ReleaseRequests: capability check and runtime access errors' {
     It 'detects available commands without inspecting role names' {
-        $all = Get-RrCapabilitySet -Probe { param($name) $null = $name; $true }
+        function Get-Command { param($Name) if ($Name -in $availableCommands) { $Name } }
+        $availableCommands = @(Get-RrAllowedCommand)
+        $all = Get-RrCapabilitySet
         $all.List | Should -BeTrue
         $all.Header | Should -BeTrue
         $all.Export | Should -BeTrue
         $all.AcceptedDomains | Should -BeTrue
 
-        $reader = Get-RrCapabilitySet -Probe { param($name) $name -ne 'Export-QuarantineMessage' }
+        $availableCommands = @($availableCommands | Where-Object { $_ -ne 'Export-QuarantineMessage' })
+        $reader = Get-RrCapabilitySet
         $reader.List | Should -BeTrue
         $reader.Header | Should -BeTrue
         $reader.Export | Should -BeFalse
         $reader.AcceptedDomains | Should -BeTrue
 
-        $operator = Get-RrCapabilitySet -Probe { param($name) $name -eq 'Get-AcceptedDomain' }
+        $availableCommands = @('Get-AcceptedDomain')
+        $operator = Get-RrCapabilitySet
         $operator.List | Should -BeFalse
         $operator.Header | Should -BeFalse
         $operator.Export | Should -BeFalse
@@ -2139,6 +2148,24 @@ Describe 'ReleaseRequests: capability check and runtime access errors' {
         }
         Test-RrSignInCancel 'AADSTS53003: Blocked by policy.' | Should -BeFalse
         Test-RrSignInCancel 'Network connection failed.' | Should -BeFalse
+    }
+    It 'identifies and disconnects only the connection created by this session' {
+        function Get-ConnectionInformation {
+            [pscustomobject]@{ ConnectionId='old'; Organization='old.example'; State='Connected' }
+            [pscustomobject]@{ ConnectionId='new'; Organization='new.example'; State='Connected' }
+        }
+        function Disconnect-ExchangeOnline {
+            [CmdletBinding()] param([string]$ConnectionId,[switch]$Confirm)
+            $State.ClosedId = $ConnectionId
+        }
+        $session = New-RrSession @('Get-ConnectionInformation','Get-RrConnectionTenant','Disconnect-ExchangeOnline')
+        $session.State.PriorConnections = @('old')
+        try {
+            $work = Invoke-RrStep $session { Get-RrConnectionTenant }
+            $result = Complete-RrStep $work
+        } finally { Close-RrSession $session }
+        $result.Output[0].TenantDomain | Should -Be 'new.example'
+        $session.State.ClosedId | Should -Be 'new'
     }
     It 'extracts tenant domain and key from Get-ConnectionInformation without exposing user name' {
         function Get-ConnectionInformation { @([pscustomobject]@{ Organization = 'contoso.example'; UserPrincipalName = 'analyst@other.example'; TenantID = '11111111-1111-4111-8111-111111111111'; State = 'Connected' }) }
