@@ -1303,11 +1303,18 @@ function Sync-SetupLayout($Ctx) {
     $v = $Ctx.Setup
     $w = $Ctx.Form.ClientSize.Width; $h = $Ctx.Form.ClientSize.Height
     $v.Panel.SetBounds(0,(S 52),$w,($h - (S 79)))
-    $v.Back.SetBounds((S 10),(S 4),(S 106),(S 30))
+    # A remote desktop can constrain the form below its minimum at high DPI.
+    $v.Panel.AutoScroll = $true
+    $v.Panel.AutoScrollMinSize = [Drawing.Size]::new((S 980),(S 427))
+    $offset = $v.Panel.AutoScrollPosition
+    $w = [math]::Max($v.Panel.ClientSize.Width,(S 980))
+    $v.Back.SetBounds(($offset.X + (S 10)),($offset.Y + (S 4)),(S 106),(S 30))
     $left = [int](($w - (S 48)) * 0.57)
-    $right = $w - $left - (S 48); $height = $h - (S 120)
-    $v.Left.SetBounds((S 16),(S 38),$left,$height)
-    $v.Right.SetBounds(($left + (S 32)),(S 38),$right,$height)
+    $right = $w - $left - (S 48)
+    $height = [math]::Max($v.Panel.ClientSize.Height,(S 427)) - (S 41)
+    $top = $offset.Y + (S 38)
+    $v.Left.SetBounds(($offset.X + (S 16)),$top,$left,$height)
+    $v.Right.SetBounds(($offset.X + $left + (S 32)),$top,$right,$height)
     $v.Pc.SetBounds((S 18),(S 12),($left - (S 36)),(S 24))
     $v.Settings.SetBounds((S 18),(S 12),($right - (S 36)),(S 24))
     $v.Options.SetBounds((S 18),(S 54),($right - (S 36)),(S 24))

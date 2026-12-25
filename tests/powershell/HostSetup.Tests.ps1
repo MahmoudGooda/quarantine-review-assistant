@@ -1,5 +1,4 @@
 ﻿BeforeAll {
-    $env:QRA_DPI_MODE = 'system'
     . (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'src/SecurityReview/app/InboxWindow.ps1') -NoAutoStart
 }
 Describe 'Host setup' {
@@ -72,15 +71,16 @@ Describe 'Setup work and display' {
             $ctx.SetupBlocking | Should -BeFalse
         } finally { Close-InboxContext $ctx; $ctx.Form.Dispose() }
     }
-    It 'fits the approved Setup rows, actions and options at all four sizes' {
-        foreach ($size in '96','120','144','1366') {
-            $dpi = if ($size -eq '1366') {120} else {[int]$size}
+    It 'fits the four approved Setup sizes and scrolls on smaller desktops' {
+        foreach ($size in '96','120','144','1366','compact') {
+            $dpi = if ($size -eq '1366') {120} elseif ($size -eq 'compact') {144} else {[int]$size}
             Set-QraEmulatedDpi $dpi
             $ctx = Initialize-InboxWindow $TestDrive $TestDrive $TestDrive -NoAutoStart
             try {
                 $f = $ctx.Form
                 $f.ShowInTaskbar=$false; $f.StartPosition='Manual'; $f.Location=[Drawing.Point]::new(-32000,-32000)
                 if ($size -eq '1366') { $f.ClientSize=[Drawing.Size]::new((S 1064),(S 534)) }
+                if ($size -eq 'compact') { $f.MinimumSize=[Drawing.Size]::Empty; $f.ClientSize=[Drawing.Size]::new(1024,710) }
                 $f.Show()
                 $ctx.ModuleInstalled=$false
                 $rows = @(foreach ($id in 'edition','virt','res') { New-Check $id $id OK Ready })
@@ -89,6 +89,11 @@ Describe 'Setup work and display' {
                 $rows += New-Check 'psengine' 'PowerShell' WARN Store 'How?'
                 Sync-InboxReadiness $ctx $rows -Automatic
                 $ctx.Setup.Rows.Count | Should -Be 7
+                if ($size -eq 'compact') { $ctx.Setup.Panel.HorizontalScroll.Visible | Should -BeTrue }
+                if ($f.ClientSize.Width -ge (S 1000) -and $f.ClientSize.Height -ge (S 530)) {
+                    $ctx.Setup.Panel.HorizontalScroll.Visible | Should -BeFalse
+                    $ctx.Setup.Panel.VerticalScroll.Visible | Should -BeFalse
+                }
                 $ctx.Setup.Rows[3].Action.Text | Should -Be 'Enable Sandbox'
                 $ctx.Setup.Rows[5].Action.Text | Should -Be 'How?'
                 $labels = foreach ($card in $ctx.Setup.Left,$ctx.Setup.Right) {

@@ -64,6 +64,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ### Added
 - Open Setup in the inbox to check this PC. Press F5 to check again or Esc to return to the inbox.
+- On small high-DPI desktops, the Setup cards scroll so status text and actions remain accessible.
 - Setup opens automatically only when a problem blocks Sandbox analysis. You can still sign in and use decided rows.
 - Setup can download and verify Python, enable Windows Sandbox with administrator approval and create a desktop shortcut.
 - Setup checks the optional Exchange module again after its installation window closes.
