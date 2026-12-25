@@ -1017,4 +1017,89 @@ Close-InboxContext `$ctx; `$f.Dispose()
         $r.ClearedNewUnk | Should -Be 0
         $r.ClearedOldUnk | Should -Be 0
     }
+
+    It 'raises zero thread exceptions when loaded in a non-global child scope' {
+        $work = Join-Path $TestDrive ('iw-scope-' + [guid]::NewGuid().ToString('N'))
+        $inc = Join-Path $work 'Incoming'
+        $rep = Join-Path $work 'Reports'
+        $st = Join-Path $work 'State'
+        New-Item -ItemType Directory -Force -Path $inc, $rep, $st | Out-Null
+        [IO.File]::WriteAllText((Join-Path $inc 'scope-1.eml'), 'From: s1@x.example', (New-Object Text.UTF8Encoding($false)))
+
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+`$errs = New-Object System.Collections.Generic.List[string]
+[AppDomain]::CurrentDomain.SetData('QraTestThreadErrs', `$errs)
+[System.Windows.Forms.Application]::add_ThreadException({
+    param(`$s, `$e)
+    `$null = `$s
+    `$list = [AppDomain]::CurrentDomain.GetData('QraTestThreadErrs')
+    if (`$list) { `$list.Add([string]`$e.Exception.Message) }
+})
+& {
+    . '$script:InboxWinPath' -NoAutoStart
+    `$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st'
+    `$f = `$ctx.Form
+    `$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+    `$f.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    # Resize triggers Add_Resize
+    `$f.ClientSize = New-Object System.Drawing.Size(1020, 560)
+    [System.Windows.Forms.Application]::DoEvents()
+    # Wait for live 500ms timer ticks and initial scan
+    `$sw = [Diagnostics.Stopwatch]::StartNew()
+    while (`$sw.ElapsedMilliseconds -lt 1200) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 25
+    }
+    # ColumnClick via non-public OnColumnClick
+    `$onCol = [System.Windows.Forms.ListView].GetMethod('OnColumnClick', [Reflection.BindingFlags]'NonPublic,Instance')
+    [void]`$onCol.Invoke(`$ctx.Ctl.List, @([System.Windows.Forms.ColumnClickEventArgs]::new(1)))
+    # Select row triggers SelectedIndexChanged
+    if (`$ctx.Ctl.List.Items.Count -gt 0) {
+        `$ctx.Ctl.List.Items[0].Selected = `$true
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    # Trigger FileSystemWatcher with a new file
+    [IO.File]::WriteAllText((Join-Path '$inc' 'scope-2.eml'), 'From: s2@x.example', (New-Object Text.UTF8Encoding(`$false)))
+    `$sw.Restart()
+    while (`$sw.ElapsedMilliseconds -lt 900) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 25
+    }
+    # Click More, then KeyDown Esc
+    `$ctx.Ctl.BtnMore.PerformClick()
+    [System.Windows.Forms.Application]::DoEvents()
+    `$onKey = [System.Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic,Instance')
+    `$ke = [System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Escape)
+    [void]`$onKey.Invoke(`$f, @(`$ke))
+    [System.Windows.Forms.Application]::DoEvents()
+    if (`$ctx.MoreMenu.Visible) { `$ctx.MoreMenu.Close() }
+    # Paint LinkSetup
+    `$bmp = New-Object System.Drawing.Bitmap(120, 40)
+    `$g = [System.Drawing.Graphics]::FromImage(`$bmp)
+    `$onPaint = [System.Windows.Forms.Control].GetMethod('OnPaint', [Reflection.BindingFlags]'NonPublic,Instance')
+    [void]`$onPaint.Invoke(`$ctx.Ctl.LinkSetup, @([System.Windows.Forms.PaintEventArgs]::new(`$g, `$ctx.Ctl.LinkSetup.ClientRectangle)))
+    `$g.Dispose(); `$bmp.Dispose()
+    # DPI relayout callback
+    [void](Register-QraDpiWindow -Form `$f -Dpi 96 -Relayout { param(`$frm) Sync-InboxLayout `$frm.Tag })
+    Invoke-QraDpiChange `$f 120 `$null
+    Invoke-QraDpiChange `$f 96 `$null
+    Close-InboxContext `$ctx
+    `$f.Dispose()
+}
+[pscustomobject]@{ Errors = @(`$errs) } | ConvertTo-Json -Compress -Depth 4
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Errors | Should -BeNullOrEmpty -Because ($r.Errors -join '; ')
+    }
+
+    It 'contains no GetNewClosure calls in InboxWindow.ps1' {
+        $src = [IO.File]::ReadAllText($script:InboxWinPath)
+        @([regex]::Matches($src, 'GetNewClosure\s*\(')).Count | Should -Be 0 -Because 'GetNewClosure detaches event handlers from child script scope when launched via & from Launcher.ps1'
+    }
 }

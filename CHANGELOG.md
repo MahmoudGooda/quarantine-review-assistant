@@ -9,6 +9,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Review window: after a wrong or missing download password, typing a new one and pressing Continue or Enter now moves to Analyze again.
 - Review window: the Decision tab now scrolls to its last line and wraps on small screens.
 - Inbox window (`app/InboxWindow.ps1`, Step 4b-1b): live timer ticks now scan `Incoming`, `Reports`, `State\inbox.json`, and `organization.json` off the UI thread with `FileSystemWatcher` + reusable async `Runspace` (`BgRs`), update the `ListView` in place by `Key` (preserving selection, multi-selection, focus, scroll position, and tooltips), sort `Received`/`Expires` by date value across requests and local files together, hash per file with retry and mid-run continuation, persist error text in both list and empty-card layouts, route `Enter` only to a focused button or to Primary when the list is focused, and cap `Get-QraBlockReason` lines at 20 words with full text in tooltip.
+- Inbox window (`app/InboxWindow.ps1`): replaced all `.GetNewClosure()` event handlers with `.Tag` lookups so `Launcher.ps1 -Inbox` no longer throws unhandled `Sync-InboxLayout` or `Invoke-InboxSafe` errors when invoked in a child scope.
 - PowerShell 7: the UI kit now builds, so both windows look as they do on Windows PowerShell 5.1 instead of falling back to plain controls.
 
 ### Changed

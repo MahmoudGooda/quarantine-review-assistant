@@ -286,7 +286,7 @@ function Sync-InboxWatcher($Ctx) {
             $w.IncludeSubdirectories = $false
             $w.NotifyFilter = [IO.NotifyFilters]'FileName, LastWrite, Size'
             $w.SynchronizingObject = $Ctx.Form
-            $onDirty = { $Ctx.LocalDirty = $true }.GetNewClosure()
+            $onDirty = { param($s) if ($s -and $s.SynchronizingObject -and $s.SynchronizingObject.Tag) { $s.SynchronizingObject.Tag.LocalDirty = $true } }
             $w.Add_Created($onDirty); $w.Add_Changed($onDirty); $w.Add_Deleted($onDirty); $w.Add_Renamed($onDirty); $w.Add_Error($onDirty)
             $w.EnableRaisingEvents = $true
             $Ctx.Watchers[$d] = $w
@@ -756,8 +756,8 @@ function Initialize-InboxWindow {
     $lblAuth = New-Object System.Windows.Forms.Label; $lblAuth.Font = New-Font 9.5; $lblAuth.ForeColor = $C.HeaderSub; $lblAuth.BackColor = $C.Header; $lblAuth.TextAlign = 'MiddleRight'
     $btnHdrSignIn = New-QraButton 'Sign in' 'Secondary'; $btnHdrSignIn.Font = New-Font 9.5; $btnHdrSignIn.AccessibleName = 'Sign in'; $btnHdrSignIn.Enabled = $true
     $linkSetup = New-Object System.Windows.Forms.Label; $linkSetup.Text = 'Setup'; $linkSetup.Font = New-Font 9.5 'Underline'; $linkSetup.ForeColor = $C.HeaderSub; $linkSetup.BackColor = $C.Header; $linkSetup.TextAlign = 'MiddleCenter'; $linkSetup.Enabled = $false; $linkSetup.AccessibleName = 'Setup'
-    $hdrBack = $C.Header; $hdrSub = $C.HeaderSub
-    $linkSetup.Add_Paint({ param($s, $e); $fl = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix; $e.Graphics.Clear($hdrBack); [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $hdrSub, $fl) }.GetNewClosure())
+    $linkSetup.Tag = @{ Back = $C.Header; Sub = $C.HeaderSub }
+    $linkSetup.Add_Paint({ param($s, $e); $fl = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix; $e.Graphics.Clear($s.Tag.Back); [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $s.Tag.Sub, $fl) })
     $tip.SetToolTip($linkSetup, $script:QraDeferredHelp.Setup)
     $header.Controls.AddRange(@($title, $lblAuth, $btnHdrSignIn, $linkSetup))
 
@@ -825,41 +825,46 @@ function Initialize-InboxWindow {
             LblFooter = $lblFooter
         }
     }
+    $form.Tag = $ctx
+    $miSignOut.Tag = $ctx
     Sync-InboxSortHeader $ctx
-    $lv.Add_ColumnClick({ param($s, $e); $null = $s; $col = $e.Column; Invoke-InboxSafe $ctx { $ctx.BannerText = ''; Invoke-InboxSort $ctx $col } }.GetNewClosure())
+    $lv.Add_ColumnClick({ param($s, $e); $ctx = $s.FindForm().Tag; $col = $e.Column; Invoke-InboxSafe $ctx { $ctx.BannerText = ''; Invoke-InboxSort $ctx $col } })
     $lv.Add_SelectedIndexChanged({
-        if ($ctx.Populating) { return }
-        $newSel = @($lv.SelectedItems | ForEach-Object { [string]$_.Tag.Key })
+        param($s)
+        $ctx = $s.FindForm().Tag
+        if (-not $ctx -or $ctx.Populating) { return }
+        $newSel = @($s.SelectedItems | ForEach-Object { [string]$_.Tag.Key })
         if (($newSel -join "`n") -eq (@($ctx.SelectedKeys) -join "`n")) { return }
         $ctx.SelectedKeys = $newSel
         $ctx.BannerText = ''
         Invoke-InboxSafe $ctx { Sync-InboxDetail $ctx }
-    }.GetNewClosure())
-    $btnHdrSignIn.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxConnect $ctx } }.GetNewClosure())
-    $btnRefresh.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxListLoad $ctx } }.GetNewClosure())
-    $miSignOut.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxSignOut $ctx } }.GetNewClosure())
-    $btnAddFiles.Add_Click({ Invoke-InboxSafe $ctx { $ctx.BannerText = ''; New-Item -ItemType Directory -Force -Path $ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $ctx.Incoming + '"') } }.GetNewClosure())
-    $btnEmptySec.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $btnEmptySec.Text } }.GetNewClosure())
-    $btnMore.Add_Click({ $ctx.MoreMenu.Show($btnMore, 0, $btnMore.Height) }.GetNewClosure())
-    $btnNotice.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $btnNotice.Text } }.GetNewClosure())
-    $btnNotice2.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $btnNotice2.Text } }.GetNewClosure())
-    $btnPri.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $btnPri.Text } }.GetNewClosure())
-    $btnSec1.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $btnSec1.Text } }.GetNewClosure())
-    $btnEmptyPri.Add_Click({ Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $btnEmptyPri.Text } }.GetNewClosure())
-    $form.Add_Resize({ Sync-InboxLayout $ctx }.GetNewClosure())
+    })
+    $btnHdrSignIn.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxConnect $ctx } })
+    $btnRefresh.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxListLoad $ctx } })
+    $miSignOut.Add_Click({ param($s); $ctx = $s.Tag; Invoke-InboxSafe $ctx { Invoke-InboxSignOut $ctx } })
+    $btnAddFiles.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { $ctx.BannerText = ''; New-Item -ItemType Directory -Force -Path $ctx.Incoming | Out-Null; Start-Process explorer.exe -ArgumentList ('"' + $ctx.Incoming + '"') } })
+    $btnEmptySec.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
+    $btnMore.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $ctx.MoreMenu.Show($s, 0, $s.Height) })
+    $btnNotice.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
+    $btnNotice2.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
+    $btnPri.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
+    $btnSec1.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
+    $btnEmptyPri.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
+    $form.Add_Resize({ param($s); if ($s.Tag) { Sync-InboxLayout $s.Tag } })
     $form.Add_KeyDown({
         param($s, $e)
-        $null = $s
+        $ctx = $s.Tag
         if ($e.KeyCode -eq 'Escape' -and $ctx.MoreMenu.Visible) { $ctx.MoreMenu.Close(); $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'connect' -or $ctx.Phase -eq 'SigningIn')) { Invoke-InboxConnectCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'list' -or $ctx.Phase -eq 'Loading')) { Invoke-InboxListCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'F5' -and $ctx.Ctl.BtnRefresh.Enabled) { $ctx.Ctl.BtnRefresh.PerformClick(); $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Enter' -and $ctx.Form.ActiveControl -eq $ctx.Ctl.List -and $ctx.Ctl.BtnPrimary.Visible -and $ctx.Ctl.BtnPrimary.Enabled) { $ctx.Ctl.BtnPrimary.PerformClick(); $e.Handled = $true }
-    }.GetNewClosure())
+    })
     if (-not $NoAutoStart) {
         Sync-InboxBgRunspace $ctx
         $tm = New-Object System.Windows.Forms.Timer; $tm.Interval = 500
-        $tm.Add_Tick({ Invoke-InboxSafe $ctx { Step-InboxLiveTick $ctx } }.GetNewClosure())
+        $tm.Tag = $ctx
+        $tm.Add_Tick({ param($s); if ($s.Tag) { $ctx = $s.Tag; Invoke-InboxSafe $ctx { Step-InboxLiveTick $ctx } } })
         $ctx.LocalTimer = $tm; $tm.Start()
     }
     Sync-InboxView $ctx
@@ -979,7 +984,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     try {
         $ctx = Initialize-InboxWindow -Incoming $Incoming -Reports $Reports -StateDir $StateDir -ConfigFile $ConfigFile
-        [void](Register-QraDpiWindow -Form $ctx.Form -Relayout { Sync-InboxLayout $ctx }.GetNewClosure())
+        [void](Register-QraDpiWindow -Form $ctx.Form -Relayout { param($f) Sync-InboxLayout $f.Tag })
         Sync-InboxLocal $ctx; Sync-InboxView $ctx
         [void]$ctx.Form.ShowDialog()
     } finally {
