@@ -420,6 +420,11 @@ Describe 'ReleaseRequests: Get-RrMessages (the listing step)' {
         $res.Messages[0].CopiesText | Should -Be '2 pending'
         $res.Messages[0].Counts.Unknown | Should -BeFalse
     }
+    It 'surfaces session expiry during copy lookups' {
+        Mock Get-QuarantineMessage { @($script:PendingCopies | ForEach-Object { New-Msg $_ }) } -ParameterFilter { $ReleaseStatus -eq 'Requested' }
+        Mock Get-QuarantineMessage { throw 'access token is expired' } -ParameterFilter { $MessageId }
+        { Get-RrMessages -Days 5 -Now $script:Now } | Should -Throw '*access token is expired*'
+    }
     It 'a failed -MessageId lookup keeps the message and marks other copies unknown' {
         Mock Get-QuarantineMessage { @($script:PendingCopies | ForEach-Object { New-Msg $_ }) } -ParameterFilter { $ReleaseStatus -eq 'Requested' }
         Mock Get-QuarantineMessage { @($script:AllQ1 | ForEach-Object { New-Msg $_ }) } -ParameterFilter { $MessageId -eq $script:Q1 }

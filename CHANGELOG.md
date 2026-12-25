@@ -6,6 +6,21 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- The inbox clears old requests and their selection on every sign-in, failed connection, loss of list access and sign-out. Local files stay available.
+- Sign-in waits for the previous session to close. Cancelling in either window restores the prior view, including an expired session.
+- If Exchange reports multiple connections, the inbox leaves the organization name blank.
+- Refresh waits for a cancelled list to finish and combines repeated refresh requests into one.
+- The inbox opens before reading local files and saved decisions. It reads organization settings once per change.
+- Cancel, sign-out and close leave cleanup to a background worker.
+- Replacing a file with another of the same name no longer transfers the previous decision. Files awaiting a hash show no decision.
+- Background reloads keep all three header verdicts.
+- The inbox checks full errors before shortening them and distinguishes policy blocks from expired sessions.
+- If sign-in expires while checking other copies, the inbox asks you to sign in again.
+- The inbox rescans every 30 seconds to catch missed file changes and refreshes decisions when their source changes.
+- Files already open in the Sandbox cannot be queued again, alone or in a group.
+- The inbox replaces its state file in one operation and stores only a hash for manually added files.
+- Message details include copy counts next to recipients.
+- The inbox shows direction controls as character codes, displays ampersands literally and refreshes case-only changes.
 - Cancel and Esc ask only a newly opened sign-in prompt owned by the inbox to close.
 - Retry brings the previous sign-in window forward while it closes. The progress bar disappears once it closes.
 - Add files opens a picker and copies supported files into Incoming without overwriting existing files.

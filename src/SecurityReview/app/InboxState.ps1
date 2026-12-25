@@ -63,7 +63,7 @@ function Read-QraInboxState {
             $fileName = [string]$item.file_name
             $idOk = (-not $idHash) -or ($idHash -cmatch '\A[0-9a-f]{64}\z')
             $shaOk = (-not $sha) -or ($sha -cmatch '\A[0-9a-f]{64}\z')
-            $vOk = (-not $verdict) -or ($script:QraInboxVerdicts -ccontains $verdict)
+            $vOk = (-not $verdict) -or (@('problems','look_closer','no_flags') -ccontains $verdict)
             if (-not $idOk -or -not $shaOk -or -not $vOk) { continue }
             if (-not $idHash -and -not $sha) { continue }
             $list.Add([pscustomobject]@{
@@ -98,6 +98,10 @@ function Write-QraInboxState {
         if ($sha -and $sha -cnotmatch '\A[0-9a-f]{64}\z') { continue }
         if ($verdict -and ($script:QraInboxVerdicts -cnotcontains $verdict)) { $verdict = '' }
         if (-not $idHash -and -not $sha) { continue }
+        if (-not $idHash) {
+            $clean.Add([pscustomobject]@{ sha256 = $sha })
+            continue
+        }
         # Allow-list fields strictly: no subjects, senders, recipients, or raw header text on disk.
         $clean.Add([pscustomobject][ordered]@{
             identity_hash  = $idHash
@@ -115,7 +119,12 @@ function Write-QraInboxState {
         items   = $clean.ToArray()
     } | ConvertTo-Json -Depth 4
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($Path, $payload, $utf8NoBom)
+    $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($tmp, $payload, $utf8NoBom)
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($tmp, $Path) }
+    } finally { [IO.File]::Delete($tmp) }
 }
 
 function Get-QraInboxRowStatus {
@@ -145,6 +154,13 @@ function Get-QraInboxRowStatus {
     'New'
 }
 
+function Format-QraMessageText([string]$Text) {
+    [regex]::Replace($Text, '[\u061C\u200E\u200F\u202A-\u202E\u2066-\u206F]', {
+        param($match)
+        '[U+{0:X4}]' -f [int][char]$match.Value
+    })
+}
+
 function Merge-QraInboxRow {
     param(
         [object[]]$Requests = @(),
@@ -153,8 +169,12 @@ function Merge-QraInboxRow {
         [object[]]$InboxState = @(),
         [hashtable]$QueueState = @{},
         [bool]$ExportOn = $true,
-        [string]$ConfigPath = ''
+        [string]$ConfigPath = '',
+        [string[]]$ConfiguredDomains
     )
+    if ($ConfigPath -and -not $PSBoundParameters.ContainsKey('ConfiguredDomains') -and (Get-Command Get-QraConfiguredDomain -ErrorAction SilentlyContinue)) {
+        $ConfiguredDomains = @(Get-QraConfiguredDomain $ConfigPath)
+    }
     $stateById = @{}
     foreach ($s in @($InboxState)) {
         if ($null -eq $s) { continue }
@@ -186,8 +206,12 @@ function Merge-QraInboxRow {
             $fileName = [string]$stEntry.file_name
         }
         $localMatch = $null
-        if ($fileName -and $localByName.ContainsKey($fileName.ToLowerInvariant())) { $localMatch = $localByName[$fileName.ToLowerInvariant()] }
-        elseif ($sha -and $localBySha.ContainsKey($sha)) { $localMatch = $localBySha[$sha] }
+        if ($sha -and $localBySha.ContainsKey($sha)) { $localMatch = $localBySha[$sha] }
+        elseif ($fileName -and $localByName.ContainsKey($fileName.ToLowerInvariant())) {
+            $candidate = $localByName[$fileName.ToLowerInvariant()]
+            if ($candidate.Sha256 -and -not $sha) { $localMatch = $candidate }
+            else { $fileName = '' }
+        }
         if ($localMatch) {
             $matchedLocal[([string]$localMatch.Name).ToLowerInvariant()] = $true
             if (-not $sha -and $localMatch.Sha256) { $sha = ([string]$localMatch.Sha256).ToLowerInvariant() }
@@ -202,9 +226,9 @@ function Merge-QraInboxRow {
         $canBlock = ($decision -eq 'Delete and block')
         $blockReason = ''
         if ($canBlock -and $ConfigPath -and (Get-Command Get-QraBlockTargetSet -ErrorAction SilentlyContinue)) {
-            $canBlock = [bool](Get-QraBlockTargetSet $decRec.iocs $ConfigPath)
+            $canBlock = [bool](Get-QraBlockTargetSet $decRec.iocs $ConfigPath -ConfiguredDomains $ConfiguredDomains)
             if (-not $canBlock -and (Get-Command Get-QraBlockReason -ErrorAction SilentlyContinue)) {
-                $blockReason = [string](Get-QraBlockReason $decRec $ConfigPath)
+                $blockReason = [string](Get-QraBlockReason $decRec $ConfigPath -ConfiguredDomains $ConfiguredDomains)
             }
         }
         $verdict = if ($stEntry -and $stEntry.header_verdict) { [string]$stEntry.header_verdict } else { 'not_checked' }
@@ -223,11 +247,11 @@ function Merge-QraInboxRow {
             ReceivedText = Format-QraInboxDate $req.Received
             Expires      = $req.Expires
             ExpiresText  = Format-QraInboxDate $req.Expires -DateOnly
-            Sender       = [string]$req.Sender
-            Subject      = [string]$req.Subject
-            Type         = [string]$req.QuarantineTypes
+            Sender       = Format-QraMessageText $req.Sender
+            Subject      = Format-QraMessageText $req.Subject
+            Type         = Format-QraMessageText $req.QuarantineTypes
             Recipients   = @($req.Recipients | Where-Object { $_ })
-            CopySummary  = [string]$req.CopySummary
+            CopiesText  = [string]$req.CopiesText
             HeaderChip   = Get-QraInboxHeaderChip $verdict
             Status       = $status
             Decision     = $decision
@@ -249,9 +273,9 @@ function Merge-QraInboxRow {
         $canBlock = ($decision -eq 'Delete and block')
         $blockReason = ''
         if ($canBlock -and $ConfigPath -and (Get-Command Get-QraBlockTargetSet -ErrorAction SilentlyContinue)) {
-            $canBlock = [bool](Get-QraBlockTargetSet $decRec.iocs $ConfigPath)
+            $canBlock = [bool](Get-QraBlockTargetSet $decRec.iocs $ConfigPath -ConfiguredDomains $ConfiguredDomains)
             if (-not $canBlock -and (Get-Command Get-QraBlockReason -ErrorAction SilentlyContinue)) {
-                $blockReason = [string](Get-QraBlockReason $decRec $ConfigPath)
+                $blockReason = [string](Get-QraBlockReason $decRec $ConfigPath -ConfiguredDomains $ConfiguredDomains)
             }
         }
         $qState = if ($QueueState -and $QueueState.ContainsKey($nm)) { [string]$QueueState[$nm] } else { '' }
@@ -268,10 +292,10 @@ function Merge-QraInboxRow {
             Expires      = $null
             ExpiresText  = ''
             Sender       = ''
-            Subject      = $nm
+            Subject      = Format-QraMessageText $nm
             Type         = 'Added file'
             Recipients   = @()
-            CopySummary  = ''
+            CopiesText  = ''
             HeaderChip   = Get-QraInboxHeaderChip 'sandbox_only'
             Status       = $status
             Decision     = $decision
@@ -435,13 +459,16 @@ function Get-QraInboxViewState {
     } elseif ($selected.Count -eq 1) {
         $row = $selected[0]
         if ($noList) { $details.Add('Your role cannot list messages here.') }
-        if (-not $ExportOn -and $row.Status -eq 'Open') {
+        $eligible = Get-QraQueueableSelection -SelectedRows $selected -CanExport ([bool]($SignedIn -and $caps.Export))
+        if ($row.Status -eq 'Open' -and $ExportOn) {
+            $details.Add('This message is already open in the Sandbox.')
+        } elseif (-not $ExportOn -and $row.Status -eq 'Open') {
             $details.Add('Sandbox open. Report export is off.')
             $details.Add('Decisions made in the Sandbox will not appear here.')
         } elseif ($row.Status -eq 'Not reviewed') {
             $left = @($rowList | Where-Object { $_.Status -eq 'Not reviewed' }).Count
             $primary = 'Reopen Sandbox'
-            $queueableKeys = @([string]$row.Key)
+            $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
             $w = if ($left -eq 1) { 'message' } else { 'messages' }
             $details.Add("Sandbox closed with $left $w left.")
         } elseif ($row.Status -eq 'Starting') {
@@ -472,7 +499,7 @@ function Get-QraInboxViewState {
             }
         } elseif ($row.IsLocal) {
             $primary = 'Analyze in Sandbox'
-            $queueableKeys = @([string]$row.Key)
+            $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
             $details.Add('Local files are checked only in the Sandbox.')
         } elseif (-not $SignedIn) {
             $primary = 'Sign in'
@@ -484,14 +511,14 @@ function Get-QraInboxViewState {
             $details.Add('Your role cannot download here. Download it in Defender, then choose Add files.')
         } elseif (-not $caps.Header) {
             $primary = 'Analyze in Sandbox'
-            $queueableKeys = @([string]$row.Key)
+            $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
             $details.Add('Your role cannot read message headers.')
         } elseif ($row.HeaderChip.Code -eq 'not_checked') {
             $primary = 'Check headers'
             $details.Add('Headers have not been checked.')
         } else {
             $primary = 'Analyze in Sandbox'
-            $queueableKeys = @([string]$row.Key)
+            $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
             $details.Add('Header analysis only. Message content was not inspected.')
         }
         if ($noList) {

@@ -1490,6 +1490,19 @@ namespace QraUi
     // Thin wrappers over the DPI calls. Each one returns a plain value and never throws (a missing entry point on an older Windows gives false / 0 / -1).
     public static class Native
     {
+        // Dispose off the UI thread. Runspace.CloseAsync alone can leave its reusable thread alive.
+        public static void FinishWorker(IAsyncResult work, IDisposable pipeline, IDisposable runspace)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state) {
+                try { work.AsyncWaitHandle.WaitOne(); pipeline.Dispose(); runspace.Dispose(); } catch (Exception) { }
+            });
+        }
+        public static void DisposeLater(IDisposable resource)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state) {
+                try { resource.Dispose(); } catch (Exception) { }
+            });
+        }
         [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
         [DllImport("user32.dll")] static extern IntPtr GetThreadDpiAwarenessContext();
         [DllImport("user32.dll")] static extern int GetAwarenessFromDpiAwarenessContext(IntPtr value);
@@ -2070,9 +2083,9 @@ function Get-QraConfiguredDomain([string]$ConfigPath, [ref]$Issue) {
     # Publish only after the entire configuration has passed validation.
     $domains | Select-Object -Unique
 }
-function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason) {
+function Get-QraBlockTargetSet($Iocs, [string]$ConfigPath, [ref]$Reason, [string[]]$ConfiguredDomains) {
     if ($Reason) { $Reason.Value = 'organization_domains_not_configured' }
-    $domains = @(Get-QraConfiguredDomain $ConfigPath)
+    $domains = if ($PSBoundParameters.ContainsKey('ConfiguredDomains')) { $ConfiguredDomains } else { Get-QraConfiguredDomain $ConfigPath }
     if (-not $domains.Count) { return }
     if ($Reason) { $Reason.Value = 'no_blockable_values' }
     if (-not $Iocs) { return }
@@ -2217,10 +2230,11 @@ function Get-QraBlockEntrySet($TargetSets, [switch]$Combined) {
 }
 
 # An empty saved target set is never reconstructed from message evidence on the host.
-function Get-QraBlockReason($Record, [string]$ConfigPath) {
+function Get-QraBlockReason($Record, [string]$ConfigPath, [string[]]$ConfiguredDomains) {
+    if (-not $PSBoundParameters.ContainsKey('ConfiguredDomains')) { $ConfiguredDomains = @(Get-QraConfiguredDomain $ConfigPath) }
     if (-not $Record -or $Record.final_decision -ne 'Delete and block') { return '' }
-    if (Get-QraBlockTargetSet $Record.iocs $ConfigPath) { return '' }
-    if ($Record.block_entries_reason -eq 'organization_domains_not_configured' -or -not @(Get-QraConfiguredDomain $ConfigPath).Count) {
+    if (Get-QraBlockTargetSet $Record.iocs $ConfigPath -ConfiguredDomains $ConfiguredDomains) { return '' }
+    if ($Record.block_entries_reason -eq 'organization_domains_not_configured' -or -not $ConfiguredDomains.Count) {
         return 'No block entries: organization domains not configured. Set org_domains on the host, then review this message again.'
     }
     return 'No blockable values (all protected or none found).'

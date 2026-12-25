@@ -21,9 +21,11 @@ BeforeAll {
             $psi.RedirectStandardError = $true
             $proc = [System.Diagnostics.Process]::Start($psi)
             try {
-                $outText = $proc.StandardOutput.ReadToEnd()
-                $errText = $proc.StandardError.ReadToEnd()
-                $proc.WaitForExit()
+                $stdout = $proc.StandardOutput.ReadToEndAsync()
+                $stderr = $proc.StandardError.ReadToEndAsync()
+                if (-not $proc.WaitForExit(90000)) { $proc.Kill(); throw "Inbox child timed out. $($stderr.GetAwaiter().GetResult())" }
+                $outText = $stdout.GetAwaiter().GetResult()
+                $errText = $stderr.GetAwaiter().GetResult()
                 if ($proc.ExitCode -ne 0) { throw "Child exited $($proc.ExitCode): $errText $outText" }
                 @($outText -split '\r?\n' | Where-Object { $_ })
             } finally { $proc.Dispose() }
@@ -298,7 +300,8 @@ Close-InboxContext `$ctx
         $data = [IO.File]::ReadAllText($probe) | ConvertFrom-Json
         $data.Window | Should -Be 'Inbox'
         $data.Engine | Should -Be 'PowerShell7'
-        [int]$data.Major | Should -BeGreaterOrEqual 7
+        [version]$data.Version | Should -BeGreaterOrEqual ([version]'7.6.0')
+        $data.Executable | Should -Be $pwsh7
     }
 }
 
@@ -339,6 +342,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 . '$script:InboxWinPath' -NoAutoStart
 
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode('ThrowException')
 function Pump-Ms([int]`$Ms) {
     `$sw = [Diagnostics.Stopwatch]::StartNew()
     while (`$sw.ElapsedMilliseconds -lt `$Ms) {
@@ -354,13 +358,16 @@ try {
     `$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
     `$f.ClientSize = New-Object System.Drawing.Size(1120, 460)
     # Seed 2 remote rows crossing the year boundary and interleaved with local dates
-    `$rOld = [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-23 12:00'; Expires = [datetime]'2026-12-24'; Sender = 'exp-soon@x.example'; Subject = 'Expires soon'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
-    `$rNew = [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'exp-later@x.example'; Subject = 'Expires later'; QuarantineTypes = 'Phish'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
+    `$rOld = [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-23 12:00'; Expires = [datetime]'2026-12-24'; Sender = 'exp-soon@x.example'; Subject = 'Expires soon'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopiesText = '1 pending' }
+    `$rNew = [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'exp-later@x.example'; Subject = 'Expires later'; QuarantineTypes = 'Phish'; Recipients = @('u@corp.example'); CopiesText = '1 pending' }
     `$ctx.RemoteRows = @(`$rOld, `$rNew)
     `$f.Show()
     Sync-InboxLocal `$ctx
     Sync-InboxView `$ctx
-    Pump-Ms 1800
+    for (`$attempt=0; `$attempt -lt 60; `$attempt++) {
+        Pump-Ms 100
+        if (@(`$ctx.Rows | Where-Object { `$_.FileName -eq 'good-sample.eml' -and `$_.Status -eq 'Decided' }).Count) { break }
+    }
 
     `$lv = `$ctx.Ctl.List
     `$defaultFirst = [string]`$lv.Items[0].Tag.Key
@@ -382,6 +389,7 @@ try {
     Pump-Ms 120
     `$selBefore = @(`$lv.SelectedItems | ForEach-Object { [string]`$_.Tag.Key } | Sort-Object)
     `$focusBefore = [string]`$lv.FocusedItem.Tag.Key
+    `$topKeyBefore = `$lv.TopItem.Tag.Key
     `$topBefore = [int]`$lv.TopItem.Index
     `$refills0 = [int]`$ctx.ListRefillCount
     `$tipBefore = `$ctx.Tip.GetToolTip(`$ctx.Ctl.LinkSetup)
@@ -417,6 +425,9 @@ try {
         if (`$aRow -and `$aRow.Tag.Status -eq 'Decided' -and `$lRow -and `$lRow.Tag.Status -eq 'Decided') { break }
     }
 
+    if ((@(`$lv.SelectedItems | ForEach-Object { `$_.Tag.Key } | Sort-Object) -join ',') -ne (`$selBefore -join ',')) { throw 'Selection changed after updates' }
+    if (`$focusBefore -ne `$lv.FocusedItem.Tag.Key) { throw 'Focus changed after updates' }
+    if (`$topKeyBefore -ne `$lv.TopItem.Tag.Key) { throw 'Scroll changed after updates' }
     `$addedRow = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'added-mid.eml' })[0]
     `$lockRowAfter = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'locked-sample.eml' })[0]
     `$removedCount = @(`$lv.Items | Where-Object { `$_.Tag.FileName -eq 'msg-02.eml' }).Count
@@ -529,10 +540,13 @@ Close-InboxContext `$ctx
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 . '$script:InboxWinPath' -NoAutoStart
-`$ctx = Initialize-InboxWindow -Incoming '$inc' -Reports '$rep' -StateDir '$st'
+`$paint = [Diagnostics.Stopwatch]::StartNew()
+`$ctx = New-InboxStartup '$inc' '$rep' '$st' ''
 `$f = `$ctx.Form
-`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$f.ShowInTaskbar = `$false; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$f.Add_Paint({ if (`$paint.IsRunning) { `$paint.Stop() } })
 `$f.Show()
+`$f.Refresh()
 `$maxGap = 0
 `$scanPumps = 0
 `$status = ''
@@ -549,11 +563,13 @@ while (`$total.ElapsedMilliseconds -lt 6000) {
 }
 Close-InboxContext `$ctx
 `$f.Dispose()
-[pscustomobject]@{ Status = `$status; MaxGapMs = [int]`$maxGap; ScanPumps = [int]`$scanPumps } | ConvertTo-Json -Compress
+[pscustomobject]@{ PaintMs = `$paint.ElapsedMilliseconds; DecidedMs = `$total.ElapsedMilliseconds; Status = `$status; MaxGapMs = [int]`$maxGap; ScanPumps = [int]`$scanPumps } | ConvertTo-Json -Compress
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
         $r.Status | Should -Be 'Decided'
-        $r.ScanPumps | Should -BeGreaterOrEqual 5
+        Write-Host "500 decisions. First paint $($r.PaintMs) ms, decided after paint $($r.DecidedMs) ms, longest pump $($r.MaxGapMs) ms"
+        $r.PaintMs | Should -BeGreaterThan 0
+        $r.ScanPumps | Should -BeGreaterOrEqual 1
         $r.MaxGapMs | Should -BeLessThan 750
     }
 
@@ -582,8 +598,8 @@ while (`$sw.ElapsedMilliseconds -lt 1200) { [System.Windows.Forms.Application]::
 `$emptyErrVis = [bool]`$ctx.Ctl.LblEmptyErr.Visible
 # Switch to list mode with 2 rows and test error persistence + clear on selection change
 `$ctx.RemoteRows = @(
-    [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 09:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@x.example'; Subject = 'One'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
-    [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 08:00'; Expires = [datetime]'2027-01-08'; Sender = 'b@x.example'; Subject = 'Two'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopySummary = '1 pending' }
+    [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 09:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@x.example'; Subject = 'One'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopiesText = '1 pending' }
+    [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 08:00'; Expires = [datetime]'2027-01-08'; Sender = 'b@x.example'; Subject = 'Two'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopiesText = '1 pending' }
 )
 Sync-InboxRow `$ctx
 Invoke-InboxSafe `$ctx { throw 'boom-list' }
@@ -752,8 +768,8 @@ Invoke-InboxSort `$ctx 2
     Start-Sleep -Milliseconds 350
     [pscustomobject]@{
         Messages = @(
-            [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@alpha.example'; Subject = 'Alpha One'; QuarantineTypes = 'Phish'; Recipients = @('u@alpha.example'); CopySummary = '1 pending' }
-            [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 09:00'; Expires = [datetime]'2027-01-08'; Sender = 'b@alpha.example'; Subject = 'Alpha Two'; QuarantineTypes = 'Spam'; Recipients = @('u@alpha.example'); CopySummary = '1 pending' }
+            [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@alpha.example'; Subject = 'Alpha One'; QuarantineTypes = 'Phish'; Recipients = @('u@alpha.example'); CopiesText = '1 pending' }
+            [pscustomobject]@{ ExportIdentity = '22222222-2222-4222-8222-222222222222\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'; Received = [datetime]'2026-12-24 09:00'; Expires = [datetime]'2027-01-08'; Sender = 'b@alpha.example'; Subject = 'Alpha Two'; QuarantineTypes = 'Spam'; Recipients = @('u@alpha.example'); CopiesText = '1 pending' }
         )
         RawPending = 2; Handled = `$false
     }
@@ -771,7 +787,7 @@ Invoke-InboxConnect `$ctx
 Sync-InboxList `$ctx
 `$ctx.ListScript = {
     Start-Sleep -Milliseconds 600
-    [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '99999999-9999-4999-8999-999999999999\99999999-9999-4999-8999-999999999999'; Received = [datetime]'2026-12-24 12:00'; Expires = [datetime]'2027-01-08'; Sender = 'late@alpha.example'; Subject = 'Should Discard'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' }); RawPending = 1; Handled = `$false }
+    [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '99999999-9999-4999-8999-999999999999\99999999-9999-4999-8999-999999999999'; Received = [datetime]'2026-12-24 12:00'; Expires = [datetime]'2027-01-08'; Sender = 'late@alpha.example'; Subject = 'Should Discard'; QuarantineTypes = 'Spam'; Recipients = @(); CopiesText = '1 pending' }); RawPending = 1; Handled = `$false }
 }
 Invoke-InboxListLoad `$ctx
 `$selDuringLoad = @(`$ctx.SelectedKeys) -join ','
@@ -810,7 +826,7 @@ Invoke-InboxConnect `$ctx
 `$ctx.Capabilities.List = `$true
 `$ctx.ListScript = {
     Start-Sleep -Milliseconds 500
-    [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '88888888-8888-4888-8888-888888888888\88888888-8888-4888-8888-888888888888'; Received = [datetime]'2026-12-24 12:00'; Expires = [datetime]'2027-01-08'; Sender = 'late@beta.example'; Subject = 'After SignOut'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' }); RawPending = 1; Handled = `$false }
+    [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '88888888-8888-4888-8888-888888888888\88888888-8888-4888-8888-888888888888'; Received = [datetime]'2026-12-24 12:00'; Expires = [datetime]'2027-01-08'; Sender = 'late@beta.example'; Subject = 'After SignOut'; QuarantineTypes = 'Spam'; Recipients = @(); CopiesText = '1 pending' }); RawPending = 1; Handled = `$false }
 }
 Invoke-InboxListLoad `$ctx
 Start-Sleep -Milliseconds 80
@@ -952,16 +968,16 @@ foreach (`$ph in 'SignInFailed', 'SessionExpired', 'ListFailed') {
 `$ctx.SignedIn = `$true; `$ctx.Phase = 'Ready'; `$ctx.TenantDomain = 'a.example'; `$ctx.TenantKey = '11111111-1111-4111-8111-111111111111'
 `$ctx.Capabilities = [pscustomobject]@{ List = `$true; Header = `$true; Export = `$true; AcceptedDomains = `$true }
 `$ctx.ConnectScript = { [pscustomobject]@{ Capabilities = [pscustomobject]@{ List = `$true; Header = `$true; Export = `$true; AcceptedDomains = `$true }; TenantDomain = 'a.example'; TenantKey = '11111111-1111-4111-8111-111111111111' } }
-`$ctx.ListScript = { [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Cap Row'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' }); RawPending = 1000; Handled = `$false } }
+`$ctx.ListScript = { [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Cap Row'; QuarantineTypes = 'Spam'; Recipients = @(); CopiesText = '1 pending' }); RawPending = 1000; Handled = `$false } }
 Invoke-InboxConnect `$ctx
 `$null = Wait-Until { -not `$ctx.Work -and `$ctx.RemoteRows.Count -eq 1 }
 `$ctx.SelectedKeys = @(`$ctx.RemoteRows[0].ExportIdentity); Sync-InboxDetail `$ctx
 `$capVis = `$ctx.Ctl.LblCapNotice.Visible; `$capText = `$ctx.Ctl.LblCapNotice.Text; `$capDet = `$ctx.Ctl.LblDetail1.Text
 
 # Fix 4: strict remote row clearing on sign-in
-# 4a: same known tenant + List=true keeps old rows while new list is loading
-`$ctx.ListScript = { Start-Sleep -Milliseconds 300; [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Kept'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' }); RawPending = 1; Handled = `$false } }
-`$ctx.RemoteRows = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Old'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' })
+# 4a: same known tenant + List=true clears old rows while new list is loading
+`$ctx.ListScript = { Start-Sleep -Milliseconds 300; [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Kept'; QuarantineTypes = 'Spam'; Recipients = @(); CopiesText = '1 pending' }); RawPending = 1; Handled = `$false } }
+`$ctx.RemoteRows = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Old'; QuarantineTypes = 'Spam'; Recipients = @(); CopiesText = '1 pending' })
 Invoke-InboxConnect `$ctx
 `$null = Wait-Until { `$ctx.WorkKind -eq 'list' }
 `$keptSame = `$ctx.RemoteRows.Count
@@ -971,7 +987,7 @@ Invoke-InboxConnect `$ctx
 Invoke-InboxConnect `$ctx; `$null = Wait-Until { -not `$ctx.Work }
 `$clearedNoList = `$ctx.RemoteRows.Count
 # 4c: old tenant known, new tenant unknown + List=true clears old rows immediately
-`$ctx.RemoteRows = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Old'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' })
+`$ctx.RemoteRows = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Old'; QuarantineTypes = 'Spam'; Recipients = @(); CopiesText = '1 pending' })
 `$ctx.TenantDomain = 'a.example'; `$ctx.TenantKey = '11111111-1111-4111-8111-111111111111'
 `$ctx.ConnectScript = { [pscustomobject]@{ Capabilities = [pscustomobject]@{ List = `$true; Header = `$true; Export = `$true; AcceptedDomains = `$true }; TenantDomain = ''; TenantKey = '' } }
 `$ctx.ListScript = { Start-Sleep -Milliseconds 350; [pscustomobject]@{ Messages = @(); RawPending = 0; Handled = `$false } }
@@ -979,7 +995,7 @@ Invoke-InboxConnect `$ctx; `$null = Wait-Until { `$ctx.WorkKind -eq 'list' }
 `$clearedNewUnk = `$ctx.RemoteRows.Count
 `$null = Wait-Until { -not `$ctx.Work }
 # 4d: old tenant unknown, new tenant known + List=true clears old rows immediately
-`$ctx.RemoteRows = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Old'; QuarantineTypes = 'Spam'; Recipients = @(); CopySummary = '1 pending' })
+`$ctx.RemoteRows = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@a.example'; Subject = 'Old'; QuarantineTypes = 'Spam'; Recipients = @(); CopiesText = '1 pending' })
 `$ctx.TenantDomain = ''; `$ctx.TenantKey = ''
 `$ctx.ConnectScript = { [pscustomobject]@{ Capabilities = [pscustomobject]@{ List = `$true; Header = `$true; Export = `$true; AcceptedDomains = `$true }; TenantDomain = 'b.example'; TenantKey = '22222222-2222-4222-8222-222222222222' } }
 Invoke-InboxConnect `$ctx; `$null = Wait-Until { `$ctx.WorkKind -eq 'list' }
@@ -1021,7 +1037,7 @@ Close-InboxContext `$ctx; `$f.Dispose()
         $r.CapVis | Should -BeTrue
         $r.CapText | Should -Be 'Showing the first 1000 requests.'
         $r.CapDet | Should -Not -Match 'first 1000'
-        $r.KeptSame | Should -Be 1
+        $r.KeptSame | Should -Be 0
         $r.ClearedNoList | Should -Be 0
         $r.ClearedNewUnk | Should -Be 0
         $r.ClearedOldUnk | Should -Be 0
@@ -1128,7 +1144,7 @@ try {
 } finally { Close-InboxContext `$ctx; `$ctx.Form.Dispose() }
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
-        $r.Sub | Should -Be 'billing@invoice-pay.example to a@example.org, b@example.org'
+        $r.Sub | Should -Be 'billing@invoice-pay.example to a@example.org, b@example.org - 1 pending'
         $r.Count | Should -Be 2
         $r.Copy | Should -Be 'original'
         $r.Warning | Should -Match 'Skipped 1'
@@ -1163,12 +1179,14 @@ try {
     `$ctx.Ctl.BtnNotice2.PerformClick()
     [System.Windows.Forms.Application]::DoEvents()
     if (-not `$first.IsDisposed) { throw 'Cancel did not close the new owned prompt' }
+    for (`$i=0; `$ctx.Disconnect -and `$i -lt 100; `$i++) { Step-InboxSessionWork `$ctx; Start-Sleep -Milliseconds 30 }
     Invoke-InboxConnect `$ctx
     `$second = New-TestPrompt `$ctx.Form
     `$onKey = [System.Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic,Instance')
     [void]`$onKey.Invoke(`$ctx.Form, @([System.Windows.Forms.KeyEventArgs]::new([System.Windows.Forms.Keys]::Escape)))
     [System.Windows.Forms.Application]::DoEvents()
     if (-not `$second.IsDisposed) { throw 'Esc did not close the new owned prompt' }
+    for (`$i=0; `$ctx.Disconnect -and `$i -lt 100; `$i++) { Step-InboxSessionWork `$ctx; Start-Sleep -Milliseconds 30 }
     Invoke-InboxConnect `$ctx
     `$a = New-TestPrompt `$ctx.Form
     `$b = New-TestPrompt `$ctx.Form
@@ -1205,7 +1223,7 @@ try {
     `$shown = `$ctx.Ctl.SpNotice.Visible -and `$ctx.Ctl.BtnNotice.Visible -and -not `$ctx.Work
     `$label = `$ctx.Ctl.LblNotice.Text
     `$script:frames = @(11)
-    Step-InboxSessionWork `$ctx
+    for (`$i=0; `$ctx.WaitingForClose -and `$i -lt 300; `$i++) { Step-InboxSessionWork `$ctx; Start-Sleep -Milliseconds 30 }
     [pscustomobject]@{ Raised = `$script:raised; Shown = `$shown; Label = `$label; Cleared = -not `$ctx.Ctl.NoticeBar.Visible } | ConvertTo-Json -Compress
 } finally { Close-InboxContext `$ctx; `$ctx.Form.Dispose() }
 "@

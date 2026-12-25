@@ -405,6 +405,7 @@ function Get-RrMessages {
         try {
             $copiesByKey[$key] = @(Get-QuarantineMessage -MessageId $mid -ErrorAction Stop | ForEach-Object { ConvertTo-RrRow $_ })
         } catch {
+            if (Test-RrSessionError $_) { throw }
             $copiesByKey[$key] = $null
         }
     }
@@ -588,7 +589,7 @@ function Save-RrExport {
 
 # ================================================================= session: one STA runspace per dialog (the Exchange connection lives in it)
 
-function New-RrSession([string[]]$Functions = @()) {
+function New-RrSession([string[]]$Functions = @(), [switch]$Async) {
     $state = [hashtable]::Synchronized(@{})
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
     $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry('State', $state, 'Shared state')))
@@ -599,7 +600,7 @@ function New-RrSession([string[]]$Functions = @()) {
     $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
     $rs.ApartmentState = [System.Threading.ApartmentState]::STA
     $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
-    $rs.Open()
+    if ($Async) { $rs.OpenAsync() } else { $rs.Open() }
     [pscustomobject]@{ Runspace = $rs; State = $state; Closed = $false; Current = $null }
 }
 
@@ -622,13 +623,19 @@ function Complete-RrStep($Work) {
     try {
         $out = @($Work.PowerShell.EndInvoke($Work.Handle))
     } catch {
-        $err = Get-RrErrorText $_
+        $err = $_
     }
-    if (-not $err -and $Work.PowerShell.Streams.Error.Count -gt 0) { $err = Get-RrErrorText $Work.PowerShell.Streams.Error[0] }
+    if (-not $err -and $Work.PowerShell.Streams.Error.Count -gt 0) { $err = $Work.PowerShell.Streams.Error[0] }
     try { $Work.PowerShell.Dispose() } catch { $null = $_ } # best-effort cleanup
     $Work.Disposed = $true
     if ($Work.Session -and $Work.Session.Current -eq $Work) { $Work.Session.Current = $null }
-    $Work.Result = [pscustomobject]@{ Output = $out; Error = $err }
+    $Work.Result = [pscustomobject]@{
+        Output = $out
+        SessionExpired = Test-RrSessionError $err
+        SignInCancelled = Test-RrSignInCancel $err
+        AccessDenied = if ($err) { Test-RrAccessError $err } else { $false }
+        Error = if ($err) { Get-RrErrorText $err } else { $null }
+    }
     $Work.Result
 }
 
@@ -637,6 +644,7 @@ function Close-RrSession($Session, [int]$TimeoutMs = 5000) {
     if (-not $Session -or $Session.Closed) { return }
     $Session.Closed = $true
     $rs = $Session.Runspace
+    while ($rs.RunspaceStateInfo.State -eq 'Opening') { Start-Sleep -Milliseconds 10 }
     $clean = $true
     try {
         $cur = $Session.Current
@@ -645,12 +653,16 @@ function Close-RrSession($Session, [int]$TimeoutMs = 5000) {
             if (-not $stop.AsyncWaitHandle.WaitOne(1500)) { $clean = $false }
         }
     } catch { $clean = $false }
+    if ($clean -and $cur -and -not $cur.Disposed) {
+        try { [void]$cur.PowerShell.EndInvoke($cur.Handle) } catch { $null = $_ }
+        $cur.PowerShell.Dispose(); $cur.Disposed = $true; $Session.Current = $null
+    }
     $ps = $null
     try {
         if ($clean -and $rs.RunspaceStateInfo.State -eq [System.Management.Automation.Runspaces.RunspaceState]::Opened) {
             $ps = [powershell]::Create()
             $ps.Runspace = $rs
-            [void]$ps.AddScript('Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue')
+            [void]$ps.AddScript('if ((Get-Module ExchangeOnlineManagement) -or (Test-Path Function:Disconnect-ExchangeOnline)) { Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue }')
             $done = $ps.BeginInvoke()
             if (-not $done.AsyncWaitHandle.WaitOne($TimeoutMs)) {
                 $stop = $ps.BeginStop($null, $null)
@@ -769,16 +781,17 @@ function Get-RrCapabilitySet([scriptblock]$Probe = $null) {
 function Test-RrSessionError($ErrorRecord) {
     if ($null -eq $ErrorRecord) { return $false }
     $msg = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
-        Get-RrErrorText $ErrorRecord
+        [string]$ErrorRecord.Exception.Message
     } else {
         [string]$ErrorRecord
     }
-    [bool]($msg -match '(?i)(session\s+(has\s+)?(expired|closed|ended|broken|lost|is\s+closed|is\s+not\s+active)|token\s+(has\s+)?(expired|invalid|revoked)|expired\s+.*token|401\b|invalid_grant|interaction_required|login_required|AADSTS(?:50173|50078|70008\d*|70043)\b|not\s+connected\s+to\s+exchange|connect-exchangeonline|connection\s+(has\s+been\s+|is\s+|was\s+)?(closed|lost|expired|dropped|broken|terminated)|no\s+active\s+.*connection|create\s+a\s+new\s+.*session|sign[- ]?in\s+again|re-?authenticat|authentication\s+(expired|required))')
+    if ($msg -match 'AADSTS53[0-9]+|conditional access') { return $false }
+    [bool]($msg -match '(?i)(session\s+(has\s+)?(expired|closed|ended|broken|lost|is\s+closed|is\s+not\s+active)|token\s+((has|is)\s+)?(expired|invalid|revoked)|expired\s+.*token|401\b|invalid_grant|interaction_required|login_required|AADSTS(?:50173|50078|70008\d*|70043)\b|not\s+connected\s+to\s+exchange|connect-exchangeonline|connection\s+(has\s+been\s+|is\s+|was\s+)?(closed|lost|expired|dropped|broken|terminated)|no\s+active\s+.*connection|create\s+a\s+new\s+.*session|sign[- ]?in\s+again|re-?authenticat|authentication\s+(expired|required))')
 }
 
 function Test-RrSignInCancel($ErrorRecord) {
     if ($null -eq $ErrorRecord) { return $false }
-    $msg = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) { Get-RrErrorText $ErrorRecord } else { [string]$ErrorRecord }
+    $msg = if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) { [string]$ErrorRecord.Exception.Message } else { [string]$ErrorRecord }
     [bool]($msg -match '(?i)(authentication_canceled|user\s+cancel(l?ed)|AADSTS65004\b|OperationCanceledException)')
 }
 
@@ -786,8 +799,9 @@ function Get-RrConnectionTenant {
     # Reads local Exchange REST session metadata only (no network call); never exposes user local-part.
     $domain = ''; $tenantKey = ''
     try {
-        $info = @(Get-ConnectionInformation -ErrorAction Stop | Where-Object { $_ -and (-not $_.State -or $_.State -eq 'Connected') }) | Select-Object -First 1
-        if ($info) {
+        $info = @(Get-ConnectionInformation -ErrorAction Stop | Where-Object { $_ -and (-not $_.State -or $_.State -eq 'Connected') })
+        if ($info.Count -eq 1) {
+            $info = $info[0]
             if ($info.TenantID) { $tenantKey = ([string]$info.TenantID).Trim() }
             if ($info.Organization) { $domain = ([string]$info.Organization).Trim() }
             elseif ($info.UserPrincipalName -and ([string]$info.UserPrincipalName).Contains('@')) {
@@ -804,7 +818,7 @@ function Test-RrAccessError($ErrorRecord) {
     $msg = ''
     if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
         if ($ErrorRecord.Exception -is [System.Management.Automation.CommandNotFoundException]) { return $true }
-        $msg = Get-RrErrorText $ErrorRecord
+        $msg = [string]$ErrorRecord.Exception.Message
     } else {
         $msg = [string]$ErrorRecord
     }
