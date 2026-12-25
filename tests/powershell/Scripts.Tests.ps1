@@ -127,7 +127,7 @@ Describe 'build-release.ps1' {
         try { $names = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object) } finally { $zip.Dispose() }
         $expected = @('SecurityReview/Start-Here.cmd', 'SecurityReview/Start-Review.cmd', 'SecurityReview/README.md',
             'SecurityReview/LICENSE', 'SecurityReview/THIRD_PARTY_NOTICES.md',
-            'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1', 'SecurityReview/app/PowerShellEngine.ps1', 'SecurityReview/app/InboxState.ps1', 'SecurityReview/app/InboxWindow.ps1',
+            'SecurityReview/app/Launcher.ps1', 'SecurityReview/app/HostSetup.ps1', 'SecurityReview/app/QuarantineReview.ps1', 'SecurityReview/app/Enable-Sandbox.ps1', 'SecurityReview/app/QraUi.ps1', 'SecurityReview/app/ReleaseRequests.ps1', 'SecurityReview/app/PowerShellEngine.ps1', 'SecurityReview/app/InboxState.ps1', 'SecurityReview/app/InboxWindow.ps1',
             'SecurityReview/app/inspect_eml.py', 'SecurityReview/app/attachment_explain.py', 'SecurityReview/app/header_analysis.py', 'SecurityReview/app/HeaderAnalysis.ps1', 'SecurityReview/app/assets/splash.jpg', 'SecurityReview/Incoming/PLACE_ZIP_HERE.txt') | Sort-Object
         $names | Should -Be $expected
     }

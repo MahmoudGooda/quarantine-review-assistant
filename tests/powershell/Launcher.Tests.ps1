@@ -14,6 +14,11 @@ BeforeAll {
     $tokens = $null; $errs = $null
     $script:LauncherAst = [System.Management.Automation.Language.Parser]::ParseFile($script:LauncherPath, [ref]$tokens, [ref]$errs)
     $script:LauncherFunctions = @{}
+    $script:HostSource = [IO.File]::ReadAllText((Join-Path (Split-Path $script:LauncherPath) 'HostSetup.ps1'))
+    $shared = [System.Management.Automation.Language.Parser]::ParseInput($script:HostSource, [ref]$tokens, [ref]$errs)
+    foreach ($fd in $shared.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
+        $script:LauncherFunctions[$fd.Name] = $fd
+    }
     foreach ($fd in $script:LauncherAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
         $script:LauncherFunctions[$fd.Name] = $fd
     }
@@ -908,7 +913,7 @@ Describe 'Launcher: readiness start failure' {
 
 Describe 'Launcher: step texts' {
     It 'step 3 sub-steps are exact' {
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t.Contains('In the portal, select the message.') | Should -BeTrue -Because 'In the portal, select the message.'
         $t.Contains('... More > Download message') | Should -BeTrue -Because '... More > Download message'
         $t.Contains('Choose ... More > Download message.') | Should -BeTrue -Because 'Choose ... More > Download message.'
@@ -916,7 +921,7 @@ Describe 'Launcher: step texts' {
         $t.Contains('Save the ZIP to the folder below. Do not open or extract it.') | Should -BeTrue -Because 'Save the ZIP to the folder below. Do not open or extract it.'
     }
     It 'step 3 offers the optional Fetch release requests button and sub-step' {
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t.Contains("New-QraButton 'Fetch release requests' 'Secondary'") | Should -BeTrue
         $t.Contains("(New-SubStep 'Optional: Fetch release requests saves the messages you select straight into this folder.' 'Fetch release requests')") | Should -BeTrue
         $t.Contains("Show-ReleaseRequestDialog -Incoming `$Incoming -Owner `$form") | Should -BeTrue
@@ -1097,7 +1102,7 @@ Describe 'Launcher: -Screenshot' -Tag 'Screenshot' {
 }
 
 Describe 'Launcher: start-up (splash, single instance, bring to front)' {
-    BeforeAll { $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath) }
+    BeforeAll { $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource }
     It 'shows a plain-WinForms splash before the UI kit is loaded, only for a real GUI run' {
         $t = $script:LauncherText
         $kit = $t.IndexOf("QraUi.ps1')")
@@ -1140,7 +1145,7 @@ Describe 'Launcher: start-up (splash, single instance, bring to front)' {
 
 Describe 'Launcher: layout widths' {
     It 'lead and sub-steps use the content width up to a reading width of 900, not 620' {
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t.Contains('$tw = [Math]::Min($cw, (S 900))') | Should -BeTrue
         $t.Contains('(S 620)') | Should -BeFalse
         $t.Contains('$rw = [Math]::Min($cw, (S 760))') | Should -BeTrue -Because 'the step-3 list and button row keep their own width'
@@ -1156,7 +1161,7 @@ Describe 'Launcher: wording' {
 
 Describe 'Launcher: animated splash (own thread) and desktop shortcut wiring' {
     BeforeAll {
-        $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath)
+        $script:LauncherText = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $t = $script:LauncherText
         $script:SplashBlockText = $t.Substring($t.IndexOf('$script:LauncherSplashBlock = {'), $t.IndexOf('function Start-LauncherSplash') - $t.IndexOf('$script:LauncherSplashBlock = {'))
     }
@@ -1297,7 +1302,7 @@ Describe 'Launcher: animated splash (own thread) and desktop shortcut wiring' {
 }
 
 Describe 'Launcher: per-monitor DPI wiring' {
-    BeforeAll { $script:PmText = [IO.File]::ReadAllText($script:LauncherPath) }
+    BeforeAll { $script:PmText = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource }
     It 'review pictures (-Screenshot) keep one fixed system DPI, set before the kit is loaded' {
         $t = $script:PmText
         $t.Contains("if (`$Screenshot) { `$env:QRA_DPI_MODE = 'system' }") | Should -BeTrue
@@ -1344,7 +1349,7 @@ Describe 'Launcher: per-monitor DPI wiring' {
 Describe 'Launcher: GDI text rendering for standard controls' {
     It 'switches labels and buttons to GDI text before any control or the splash exists' {
         # .NET Framework defaults to GDI+ text (UseCompatibleTextRendering), which drew plain labels thin and grey next to the kit's own GDI text.
-        $t = [IO.File]::ReadAllText($script:LauncherPath)
+        $t = [IO.File]::ReadAllText($script:LauncherPath) + $script:HostSource
         $call = $t.IndexOf('SetCompatibleTextRenderingDefault($false)')
         $call | Should -BeGreaterThan 0
         $call | Should -BeLessThan $t.IndexOf('New-Object System.Windows.Forms.') -Because 'it is only allowed before the first control exists'

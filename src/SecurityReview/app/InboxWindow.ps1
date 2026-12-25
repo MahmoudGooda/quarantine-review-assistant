@@ -53,6 +53,7 @@ if ($Screenshot) { $env:QRA_DPI_MODE = 'system' }
 if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Loading the interface...' }
 . (Join-Path $PSScriptRoot 'QraUi.ps1')
 . (Join-Path $PSScriptRoot 'ReleaseRequests.ps1')
+. (Join-Path $PSScriptRoot 'HostSetup.ps1')
 . (Join-Path $PSScriptRoot 'InboxState.ps1')
 
 if ($ScreenshotDpi -gt 0) { Set-QraEmulatedDpi $ScreenshotDpi }
