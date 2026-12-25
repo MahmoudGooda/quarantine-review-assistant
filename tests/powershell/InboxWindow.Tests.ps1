@@ -259,6 +259,10 @@ Close-InboxContext `$ctx
             $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$script:InboxWinPath`""
             $psi.UseShellExecute = $false
             $psi.CreateNoWindow = $true
+            # A 5.1 handoff exits before the 7.x child reaches the mutex. Keep the
+            # mutex test on the engine under test. The next case tests handoff.
+            if ($PSVersionTable.PSVersion.Major -eq 5) { $psi.EnvironmentVariables['QRA_USE_PS51'] = '1' }
+            else { $psi.EnvironmentVariables.Remove('QRA_USE_PS51') | Out-Null }
             $p = [System.Diagnostics.Process]::Start($psi)
             try {
                 $exited = $p.WaitForExit(15000)
