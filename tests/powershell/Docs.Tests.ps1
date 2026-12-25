@@ -77,7 +77,7 @@ Describe 'Security-team documentation' {
     }
 
     It 'the documented download URL is still the one the launcher uses' {
-        $launcher = [System.IO.File]::ReadAllText((Join-Path $script:Src 'app\Launcher.ps1'))
+        $launcher = [System.IO.File]::ReadAllText((Join-Path $script:Src 'app\HostSetup.ps1'))
         $m = [regex]::Match($launcher, "\`$PyUrl\s*=\s*'([^']+)'")
         $m.Success | Should -BeTrue
         (Get-NetworkSection ([System.IO.File]::ReadAllText($script:Doc))).Contains($m.Groups[1].Value) | Should -BeTrue

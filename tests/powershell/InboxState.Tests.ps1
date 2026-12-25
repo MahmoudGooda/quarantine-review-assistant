@@ -204,7 +204,7 @@ Describe 'InboxState: merging rows and single-row view states' {
             @{ Name = 'loading';          View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Phase 'Loading'); Primary = 'Cancel' }
             @{ Name = 'list-failed';      View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Phase 'ListFailed'); Primary = 'Try again' }
             @{ Name = 'header-failed';    View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Phase 'HeaderFailed' -Rows $reqRows -SelectedKeys @($reqRows[0].Key)); Primary = 'Try again' }
-            @{ Name = 'setup-blocking';   View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -SetupBlocking $true -Rows $reqRows -SelectedKeys @($reqRows[0].Key)); Primary = 'Open setup' }
+            @{ Name = 'setup-blocking';   View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -SetupBlocking $true -Rows $reqRows -SelectedKeys @($reqRows[0].Key)); Primary = 'Check headers' }
             @{ Name = 'single-new';       View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $reqRows -SelectedKeys @($reqRows[0].Key)); Primary = 'Check headers' }
             @{ Name = 'single-checked';   View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $checkedRows -SelectedKeys @($checkedRows[0].Key)); Primary = 'Analyze in Sandbox' }
             @{ Name = 'single-starting';  View = (Get-QraInboxViewState -SignedIn $true -Capabilities $script:AllCaps -Rows $queueStarting -SelectedKeys @($queueStarting[0].Key)); Primary = '' }

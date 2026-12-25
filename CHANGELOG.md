@@ -63,6 +63,12 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Header analysis (`app/HeaderAnalysis.ps1`, `app/header_analysis.py`): a shortened (`Truncated`) header now preserves `HEADER_CUT` and always reaches `Look closer` (or `Problems`), never `No header flags`.
 
 ### Added
+- Open Setup in the inbox to check this PC. Press F5 to check again or Esc to return to the inbox.
+- Setup opens automatically only when a problem blocks Sandbox analysis. You can still sign in and use decided rows.
+- Setup can download and verify Python, enable Windows Sandbox with administrator approval and create a desktop shortcut.
+- Setup checks the optional Exchange module again after its installation window closes.
+- Setup saves the report and Protected Client options in `State\settings.json`.
+- Compatibility mode starts off every time. Turning it on clears and disables Protected Client mode.
 - Step 4b-1 review inbox window (`src/SecurityReview/app/InboxWindow.ps1`, behind temporary `Launcher.ps1 -Inbox` switch that survives the Windows PowerShell 5.1 to PowerShell 7.6 handoff and shares the single-instance lock with the current launcher).
 - Step 4b-2 live Exchange session in `app/InboxWindow.ps1`: `Sign in`, live capability check, cancellable list load (`Cancel`/`Esc`), `Refresh`/`F5`, tenant domain via local `Get-ConnectionInformation` (never user name), tenant-switch clearing, `Sign out`, narrowed `Test-RrSessionError` (so policy blocks like `AADSTS53003` map to `SignInFailed` instead of `SessionExpired`), user-cancel detection (`Test-RrSignInCancel`), and late-result discarding via session/list generations.
 - Step 4b-2 follow-ups (`app/InboxState.ps1`, `app/InboxWindow.ps1`): `SigningIn` now offers **Show sign-in window** (Primary) and **Cancel** (Secondary; `Esc` also cancels, closes the attempt session, restores the prior state, and discards late results); `RawPending >= 1000` shows **Showing the first 1000 requests.** in the toolbar without displacing selected-row text; selecting a local file during `SigningIn`, `SignInFailed`, `SessionExpired`, or `ListFailed` keeps the local file's own status, detail, and Primary action while surfacing the session notice and buttons in the notice bar (one Primary total); post-sign-in clears all previous remote rows; `SessionExpired` now shows `Session expired` in the header and disables `Refresh`.

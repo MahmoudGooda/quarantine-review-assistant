@@ -426,21 +426,15 @@ trap {
 
 # ---------------------------------------------------------------- configuration ($AppVersion is set at the top: the splash shows it)
 $Root         = Split-Path -Parent $PSScriptRoot
-$AppDir       = $PSScriptRoot
+$script:AppDir = $PSScriptRoot
 $Incoming     = Join-Path $Root 'Incoming'
 $Reports      = Join-Path $Root 'Reports'
-$ProfilesDir  = Join-Path $Root 'Profiles'
+$script:ProfilesDir = Join-Path $Root 'Profiles'
 $ConfigDir    = Join-Path $Root 'config'
 $ConfigFile   = Join-Path $ConfigDir 'organization.json'
 $PyDir        = Join-Path $Root 'Tools\Python'
 $PyExe        = Join-Path $PyDir 'python.exe'
-$PyVersion    = '3.14.8'
-$PyUrl        = 'https://www.python.org/ftp/python/3.14.8/python-3.14.8-embed-amd64.zip'
-$PySha256     = 'a93abe456ab01bd96d7a085b3cdb6566b3063f4241360d114142fbdb07f0a310'
 $QuarantineUrl = 'https://security.microsoft.com/quarantine'
-$SandboxFeature = 'Containers-DisposableClientVM'
-# Functions the background readiness runspace needs (Get-ReadinessChecks and everything it calls).
-$ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess', 'Get-PowerShellEngineCheck', 'Test-QraUseWindowsPowerShellOverride', 'Test-QraStorePowerShellPath', 'ConvertTo-QraPowerShellVersion', 'Get-QraWindowsPowerShellExe', 'Get-QraPwshFileVersion', 'Get-QraInstalledPowerShell7Candidates', 'Get-QraPowerShellEngine')
 
 # ---------------------------------------------------------------- layout (runs after scaling, so everything here uses S())
 $script:LayoutReady = $false

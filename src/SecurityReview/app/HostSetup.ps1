@@ -1,4 +1,9 @@
 ﻿# Shared Windows host readiness, installation, shortcut and profile helpers.
+$PyVersion    = '3.14.8'
+$PyUrl        = 'https://www.python.org/ftp/python/3.14.8/python-3.14.8-embed-amd64.zip'
+$PySha256     = 'a93abe456ab01bd96d7a085b3cdb6566b3063f4241360d114142fbdb07f0a310'
+$SandboxFeature = 'Containers-DisposableClientVM'
+$script:ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess', 'Get-PowerShellEngineCheck', 'Test-QraUseWindowsPowerShellOverride', 'Test-QraStorePowerShellPath', 'ConvertTo-QraPowerShellVersion', 'Get-QraWindowsPowerShellExe', 'Get-QraPwshFileVersion', 'Get-QraInstalledPowerShell7Candidates', 'Get-QraPowerShellEngine')
 
 function Get-SandboxProcess {
     Get-Process -Name 'WindowsSandbox', 'WindowsSandboxClient', 'WindowsSandboxRemoteSession', 'WindowsSandboxServer' -ErrorAction SilentlyContinue
@@ -311,4 +316,25 @@ function Start-PythonDownload([string]$Url = $PyUrl, [string]$Sha = $PySha256, [
             'OK'
         } finally { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
     } -Variables @{ url = $Url; sha = $Sha; dest = $Dest }
+}
+
+function Read-QraHostSettings([string]$Path) {
+    try {
+        $s = [IO.File]::ReadAllText($Path) | ConvertFrom-Json -ErrorAction Stop
+        if ($s.version -eq 1 -and $s.save_reports -is [bool] -and $s.protected_client -is [bool]) {
+            return @{save_reports=$s.save_reports; protected_client=$s.protected_client}
+        }
+    } catch { $null = $_ }
+    @{save_reports=$true; protected_client=$false}
+}
+
+function Write-QraHostSettings([string]$Path, [bool]$SaveReports, [bool]$ProtectedClient) {
+    $json = @{version=1;save_reports=$SaveReports;protected_client=$ProtectedClient} | ConvertTo-Json
+    [void][IO.Directory]::CreateDirectory((Split-Path $Path))
+    $tmp = $Path + '.' + [guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllText($tmp,$json)
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp,$Path,[NullString]::Value) }
+        else { [IO.File]::Move($tmp,$Path) }
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }

@@ -81,15 +81,14 @@ foreach (`$m in `$modes) {
         foreach (`$ctl in @(`$ctx.Ctl.BtnRefresh, `$ctx.Ctl.BtnAddFiles, `$ctx.Ctl.BtnMore, `$ctx.Ctl.BtnPrimary, `$ctx.Ctl.BtnSec1, `$ctx.Ctl.BtnSec2, `$ctx.Ctl.List, `$ctx.Ctl.LinkSetup)) {
             if (-not `$ctl.AccessibleName) { `$noAccess++ }
         }
-        if (`$ctx.Ctl.LinkSetup.Enabled) { `$deferredBad++ }
+        if (-not `$ctx.Ctl.LinkSetup.Enabled) { `$deferredBad++ }
         if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.LinkSetup)) { `$deferredBad++ }
-        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Check headers', 'Copy block list', 'Analyze in Sandbox', 'Reopen Sandbox', 'Open setup')) {
+        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Check headers', 'Copy block list', 'Analyze in Sandbox', 'Reopen Sandbox')) {
             if (`$ctx.Ctl.BtnPrimary.Enabled) { `$deferredBad++ }
             if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnPrimary)) { `$deferredBad++ }
         }
         if (`$ctx.Ctl.BtnEmptyPri.Visible -and `$ctx.Ctl.BtnEmptyPri.Text -eq 'Open setup') {
-            if (`$ctx.Ctl.BtnEmptyPri.Enabled) { `$deferredBad++ }
-            if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnEmptyPri)) { `$deferredBad++ }
+            if (-not `$ctx.Ctl.BtnEmptyPri.Enabled) { `$deferredBad++ }
         }
         if (`$ctx.ModuleInstalled -and `$ctx.Phase -ne 'SigningIn' -and -not `$ctx.Ctl.BtnHdrSignIn.Enabled) { `$deferredBad++ }
         if (`$st -eq 'full' -and `$ctx.Ctl.List.Items.Count -ge 3) {
@@ -1238,7 +1237,7 @@ try {
         $r.Cleared | Should -BeTrue
     }
 
-    It 'shows hover tooltips on disabled Setup and Analyze in Sandbox controls via parent mouse events' {
+    It 'shows disabled hover help only for Analyze in Sandbox and keeps Setup active' {
         $body = @"
 `$ErrorActionPreference = 'Stop'
 `$env:QRA_DPI_MODE = 'system'
@@ -1279,8 +1278,8 @@ Close-InboxContext `$ctx
 [pscustomobject]@{ SetupActive = `$setupActive; SetupTip = `$setupTip; SetupCleared = `$setupCleared; PriText = `$priText; PriActive = `$priActive; PriTip = `$priTip; PriCleared = `$priCleared } | ConvertTo-Json -Compress
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
-        $r.SetupActive | Should -BeTrue
-        $r.SetupTip | Should -Match 'Step 4c'
+        $r.SetupActive | Should -BeFalse
+        $r.SetupTip | Should -BeNullOrEmpty
         $r.SetupCleared | Should -BeTrue
         $r.PriText | Should -Be 'Analyze in Sandbox'
         $r.PriActive | Should -BeTrue

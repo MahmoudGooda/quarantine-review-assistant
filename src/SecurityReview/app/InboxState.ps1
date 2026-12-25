@@ -388,11 +388,7 @@ function Get-QraInboxViewState {
     }
     if ($localSelected -and $Phase -in @('SigningIn', 'SignInFailed', 'SessionExpired')) { $hideHeaderSignIn = $true }
 
-    if ($SetupBlocking) {
-        $primary = 'Open setup'
-        $details.Add('Finish setup before you analyze messages.')
-        $noticeText = ''; $noticeActions.Clear()
-    } elseif ($Phase -eq 'Loading') {
+    if ($Phase -eq 'Loading') {
         $primary = 'Cancel'
         $details.Add('Loading messages...')
     } elseif ($Phase -eq 'HeaderFailed') {
@@ -553,6 +549,13 @@ function Get-QraInboxViewState {
     } elseif ($rowList.Count -eq 0) {
         $primary = 'Refresh'
         $details.Add("No release requests in the last $spanDays $dayWord.")
+    }
+
+    if ($SetupBlocking -and $primary -in 'Analyze in Sandbox','Reopen Sandbox') {
+        $primary = 'Open setup'
+        $queueableKeys = @()
+        $details.Clear()
+        $details.Add('Finish setup before you analyze messages.')
     }
 
     # Count visible UI words (shell chrome + toolbar + columns + unique visible chips + actions + detail lines).

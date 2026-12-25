@@ -18,7 +18,6 @@ $script:InboxVersion = '2.3.5'
 $script:InboxQuarantineUrl = 'https://security.microsoft.com/quarantine'
 # QRA-TEMP: DeferredActions
 $script:QraDeferredHelp = @{
-    Setup         = 'Setup view is deferred until Step 4c.'
     CheckHeaders  = 'Header check is deferred until Step 5.'
     CopyBlockList = 'Block list view is deferred until Step 5.'
     Sandbox       = 'Sandbox launch and queue are deferred until Step 6.'
@@ -107,7 +106,6 @@ function Get-InboxTextWidth([string]$Text, $Font) {
 
 function Get-InboxDeferredReason([string]$Action) {
     switch ($Action) {
-        'Open setup'                                      { return $script:QraDeferredHelp.Setup }
         'Check headers'                                   { return $script:QraDeferredHelp.CheckHeaders }
         'Copy block list'                                 { return $script:QraDeferredHelp.CopyBlockList }
         { $_ -in 'Analyze in Sandbox', 'Reopen Sandbox' } { return $script:QraDeferredHelp.Sandbox }
@@ -404,6 +402,7 @@ function Step-InboxScanResult($Ctx) {
 }
 
 function Step-InboxLiveTick($Ctx) {
+    Step-InboxSetup $Ctx
     Step-InboxSessionWork $Ctx
     Sync-InboxBgRunspace $Ctx
     Sync-InboxWatcher $Ctx
@@ -435,6 +434,13 @@ function Sync-InboxLayout($Ctx) {
     $ch = $Ctx.Form.ClientSize.Height
     $pad = S 16
     $hh = S 52
+    if ($Ctx.SetupVisible) {
+        if (-not $Ctx.SignedIn -and $Ctx.ModuleInstalled -and $Ctx.Phase -ne 'SigningIn') { $k.BtnHdrSignIn.Visible = $true }
+        foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') {
+            $k[$name].Visible = $false
+        }
+        Sync-SetupLayout $Ctx
+    }
     $k.Header.SetBounds(0, 0, $cw, $hh)
     $k.Title.SetBounds((S 20), (S 10), (S 200), (S 32))
     $setupW = S 56
@@ -875,6 +881,7 @@ function Show-InboxFilePicker($Ctx) {
 function Invoke-InboxAction($Ctx, [string]$Text) {
     $Ctx.BannerText = ''
     switch ($Text) {
+        'Open setup'               { Show-InboxSetup $Ctx }
         'Sign in'                  { Invoke-InboxConnect $Ctx }
         'Try again'                { Invoke-InboxListLoad $Ctx }
         'Refresh'                  { Invoke-InboxListLoad $Ctx }
@@ -893,7 +900,7 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
 
 function Sync-InboxDetail($Ctx) {
     $k = $Ctx.Ctl
-    $view = Get-QraInboxViewState -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending
+    $view = Get-QraInboxViewState -SetupBlocking ([bool]$Ctx.SetupBlocking) -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending
     $Ctx.LastView = $view
     $expired = ($Ctx.Phase -eq 'SessionExpired')
     $k.LblAuth.Text = if ($Ctx.Phase -eq 'SigningIn') { 'Signing in...' }
@@ -1032,10 +1039,10 @@ function Initialize-InboxWindow {
     $title = New-Object System.Windows.Forms.Label; $title.Text = 'Inbox'; $title.Font = New-Font 15 'Bold' 'Display'; $title.ForeColor = $C.HeaderText; $title.BackColor = $C.Header; $title.TextAlign = 'MiddleLeft'
     $lblAuth = New-Object System.Windows.Forms.Label; $lblAuth.Font = New-Font 9.5; $lblAuth.ForeColor = $C.HeaderSub; $lblAuth.BackColor = $C.Header; $lblAuth.TextAlign = 'MiddleRight'
     $btnHdrSignIn = New-QraButton 'Sign in' 'Secondary'; $btnHdrSignIn.Font = New-Font 9.5; $btnHdrSignIn.AccessibleName = 'Sign in'; $btnHdrSignIn.Enabled = $true
-    $linkSetup = New-Object System.Windows.Forms.Label; $linkSetup.Text = 'Setup'; $linkSetup.Font = New-Font 9.5 'Underline'; $linkSetup.ForeColor = $C.HeaderSub; $linkSetup.BackColor = $C.Header; $linkSetup.TextAlign = 'MiddleCenter'; $linkSetup.Enabled = $false; $linkSetup.AccessibleName = 'Setup'
+    $linkSetup = New-Object System.Windows.Forms.LinkLabel; $linkSetup.Text = 'Setup'; $linkSetup.Font = New-Font 9.5 'Underline'; $linkSetup.ForeColor = $C.HeaderSub; $linkSetup.BackColor = $C.Header; $linkSetup.TextAlign = 'MiddleCenter'; $linkSetup.Enabled = $true; $linkSetup.LinkColor = $C.HeaderSub; $linkSetup.ActiveLinkColor = $C.HeaderText; $linkSetup.Cursor = 'Hand'; $linkSetup.AccessibleName = 'Setup'
     $linkSetup.Tag = @{ Back = $C.Header; Sub = $C.HeaderSub }
     $linkSetup.Add_Paint({ param($s, $e); $fl = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix; $e.Graphics.Clear($s.Tag.Back); [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $s.Tag.Sub, $fl) })
-    $tip.SetToolTip($linkSetup, $script:QraDeferredHelp.Setup)
+    $tip.SetToolTip($linkSetup, 'Check this PC and change Sandbox options')
     $header.Controls.AddRange(@($title, $lblAuth, $btnHdrSignIn, $linkSetup))
 
     $btnRefresh = New-QraButton 'Refresh' 'Secondary' $QraGlyph.Refresh; $btnRefresh.Font = New-Font 9.5; $btnRefresh.AccessibleName = 'Refresh'
@@ -1107,7 +1114,11 @@ function Initialize-InboxWindow {
     }
     $form.Tag = $ctx
     $miSignOut.Tag = $ctx
-    $ctx.DisabledTips[$linkSetup] = $script:QraDeferredHelp.Setup
+    $linkSetup.Add_LinkClicked({param($s) Show-InboxSetup $s.FindForm().Tag})
+    $ctx.SettingsPath = Join-Path $(if ($StateDir) { $StateDir } else { Join-Path $script:InboxRoot 'State' }) 'settings.json'
+    $ctx.Settings = Read-QraHostSettings $ctx.SettingsPath
+    $ctx.CompatibilityMode = $false
+    $ctx.SetupBlocking = $false; $ctx.SetupVisible = $false
     foreach ($par in @($header, $detCard, $emptyCard, $noticeBar)) {
         $par.Add_MouseMove({ param($s, $e); $ctx = $s.FindForm().Tag; Sync-InboxDisabledTipHover $ctx $s $e.X $e.Y })
         $par.Add_MouseLeave({ param($s); $ctx = $s.FindForm().Tag; Clear-InboxDisabledTip $ctx $s })
@@ -1124,7 +1135,7 @@ function Initialize-InboxWindow {
         $ctx.BannerText = ''
         Invoke-InboxSafe $ctx { Sync-InboxDetail $ctx }
     })
-    $btnHdrSignIn.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxConnect $ctx } })
+    $btnHdrSignIn.Add_Click({ param($s); $ctx = $s.FindForm().Tag; if ($ctx.SetupVisible) { Hide-InboxSetup $ctx }; Invoke-InboxSafe $ctx { Invoke-InboxConnect $ctx } })
     $btnRefresh.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxListLoad $ctx } })
     $miSignOut.Add_Click({ param($s); $ctx = $s.Tag; Invoke-InboxSafe $ctx { Invoke-InboxSignOut $ctx } })
     $btnAddFiles.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx 'Add files' } })
@@ -1139,6 +1150,11 @@ function Initialize-InboxWindow {
     $form.Add_KeyDown({
         param($s, $e)
         $ctx = $s.Tag
+        if ($ctx.SetupVisible) {
+            if ($e.KeyCode -eq 'Escape') { Hide-InboxSetup $ctx; $e.SuppressKeyPress = $true }
+            if ($e.KeyCode -eq 'F5') { $ctx.Setup.Check.PerformClick(); $e.SuppressKeyPress = $true }
+            return
+        }
         if ($e.KeyCode -eq 'Escape' -and $ctx.MoreMenu.Visible) { $ctx.MoreMenu.Close(); $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'connect' -or $ctx.Phase -eq 'SigningIn')) { Invoke-InboxConnectCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'list' -or $ctx.Phase -eq 'Loading')) { Invoke-InboxListCancel $ctx; $e.Handled = $true }
@@ -1158,6 +1174,9 @@ function Initialize-InboxWindow {
 
 function Close-InboxContext($Ctx) {
     if (-not $Ctx) { return }
+    if ($Ctx.SetupWork -and $script:UiNative) {
+        [QraUi.Native]::FinishWorker($Ctx.SetupWork.Handle,$Ctx.SetupWork.PowerShell,$Ctx.SetupWork.PowerShell.Runspace)
+    }
     if ($Ctx.LocalTimer) { try { $Ctx.LocalTimer.Stop(); $Ctx.LocalTimer.Dispose() } catch { $null = $_ }; $Ctx.LocalTimer = $null }
     if ($Ctx.Watchers) {
         foreach ($w in @($Ctx.Watchers.Values)) { try { $w.EnableRaisingEvents = $false; $w.SynchronizingObject = $null; $w.Dispose() } catch { $null = $_ } }
@@ -1206,6 +1225,297 @@ function Sync-InboxDemoState($Ctx, [string]$StateName) {
         'signing-in'      { $Ctx.SignedIn = $false; $Ctx.Phase = 'SigningIn'; $Ctx.RemoteRows = @(); $Ctx.Rows = @(); $Ctx.SelectedKeys = @() }
     }
     Sync-InboxView $Ctx
+}
+
+function Add-SetupLabel($Parent, $Text, $Size=9.5, $Style='Regular') {
+    $label = [Windows.Forms.Label]::new()
+    $label.UseMnemonic = $false
+    $label.Text = $Text; $label.AccessibleName = $Text
+    $label.TextAlign = 'MiddleLeft'; $label.ForeColor = $C.Text
+    $label.BackColor = $C.Card; $label.Font = New-Font $Size $Style
+    $Parent.Controls.Add($label)
+    $label
+}
+
+function Initialize-InboxSetup($Ctx) {
+    $panel = [Windows.Forms.Panel]::new()
+    $panel.BackColor = $C.Surface
+    $panel.Visible = $false
+    $Ctx.Form.Controls.Add($panel)
+    $v = @{ Panel=$panel; Left=New-QraCard; Right=New-QraCard; Rows=@()
+        Back=New-QraButton 'Back to inbox' 'Link'
+        Check=New-QraButton 'Check again' 'Secondary' $QraGlyph.Refresh
+        Shortcut=New-QraButton 'Create desktop shortcut' 'Secondary' $QraGlyph.Link
+        Reports=New-QraCheckBox 'Save reports to Reports folder'
+        Protected=New-QraCheckBox 'Protected Client mode'
+        Compat=New-QraCheckBox 'Compatibility mode (weaker isolation)'
+        Progress=[Windows.Forms.ProgressBar]::new() }
+    $Ctx.Setup = $v
+    $panel.Controls.AddRange(@($v.Back,$v.Left,$v.Right))
+    $v.Left.Controls.AddRange(@($v.Check,$v.Progress))
+    $v.Progress.Visible = $false
+    $v.Right.Controls.AddRange(@($v.Shortcut,$v.Reports,$v.Protected,$v.Compat))
+    $v.Pc = Add-SetupLabel $v.Left 'This PC' 12 Bold
+    $v.Settings = Add-SetupLabel $v.Right 'Settings' 12 Bold
+    $v.Options = Add-SetupLabel $v.Right 'Sandbox options' 9.5 Bold
+    $v.Summary = Add-SetupLabel $v.Left 'Checking this PC...' 9.5 Bold
+    $v.Error = Add-SetupLabel $v.Right ''
+    $v.Error.ForeColor = $C.Danger
+    $v.Error.AccessibleName = 'Setup error'
+    foreach ($b in $v.Back,$v.Shortcut,$v.Check,$v.Reports,$v.Protected,$v.Compat) {
+        $b.AccessibleName = $b.Text; $b.Font = New-Font 9.5
+    }
+    foreach ($option in $v.Reports,$v.Protected,$v.Compat) { $option.BackColor = $C.Card }
+    $v.Compat.ForeColor = $C.Warning
+    $Ctx.Tip.SetToolTip($v.Reports,'Let the Sandbox save reports and the decision log to the Reports folder on this PC')
+    $Ctx.Tip.SetToolTip($v.Protected,'Extra hardening; turn off if the Sandbox fails to start. Disabled when Compatibility mode is on.')
+    $Ctx.Tip.SetToolTip($v.Compat,'Only if the Sandbox will not start; weaker isolation (uses the Windows default for clipboard sharing).')
+    $v.Reports.Checked = $Ctx.Settings.save_reports
+    $v.Protected.Checked = $Ctx.Settings.protected_client
+    foreach ($option in $v.Reports,$v.Protected,$v.Compat) {
+        $option.Add_CheckedChanged({param($s) Save-InboxOption $s.FindForm().Tag})
+    }
+    $v.Back.Add_Click({param($s) Hide-InboxSetup $s.FindForm().Tag})
+    $v.Check.Add_Click({param($s) Invoke-SetupAction $s.FindForm().Tag 'Check again'})
+    $v.Shortcut.Add_Click({param($s)
+        $Root = $script:InboxRoot
+        $bShortcut = $s
+        if ($bShortcut.Enabled -and $Root) { Invoke-CreateDesktopShortcut }
+    })
+}
+
+function Save-InboxOption($Ctx) {
+    if ($Ctx.SavingOptions) { return }
+    $Ctx.SavingOptions = $true
+    $v = $Ctx.Setup
+    try {
+        $Ctx.CompatibilityMode = $v.Compat.Checked
+        if ($v.Compat.Checked) { $v.Protected.Checked = $false }
+        $v.Protected.Enabled = -not $v.Compat.Checked
+        $Ctx.Settings = @{save_reports=$v.Reports.Checked;protected_client=$v.Protected.Checked}
+        Write-QraHostSettings $Ctx.SettingsPath $v.Reports.Checked $v.Protected.Checked
+        $v.Error.Text = ''
+    } catch { $v.Error.Text = 'Could not save settings. Check folder permissions.' }
+    finally { $Ctx.SavingOptions = $false }
+}
+
+function Sync-SetupLayout($Ctx) {
+    $v = $Ctx.Setup
+    $w = $Ctx.Form.ClientSize.Width; $h = $Ctx.Form.ClientSize.Height
+    $v.Panel.SetBounds(0,(S 52),$w,($h - (S 79)))
+    $v.Back.SetBounds((S 10),(S 4),(S 106),(S 30))
+    $left = [int](($w - (S 48)) * 0.57)
+    $right = $w - $left - (S 48); $height = $h - (S 120)
+    $v.Left.SetBounds((S 16),(S 38),$left,$height)
+    $v.Right.SetBounds(($left + (S 32)),(S 38),$right,$height)
+    $v.Pc.SetBounds((S 18),(S 12),($left - (S 36)),(S 24))
+    $v.Settings.SetBounds((S 18),(S 12),($right - (S 36)),(S 24))
+    $v.Options.SetBounds((S 18),(S 54),($right - (S 36)),(S 24))
+    $y = 84
+    foreach ($b in $v.Reports,$v.Protected,$v.Compat) {
+        $b.SetBounds((S 18),(S $y),($right - (S 36)),(S 28)); $y += 34
+    }
+    $v.Error.SetBounds((S 18),(S 196),($right - (S 36)),(S 72))
+    $v.Shortcut.SetBounds((S 18),($height - (S 48)),(S 226),(S 32))
+    $v.Check.SetBounds(($left - (S 138)),($height - (S 48)),(S 120),(S 32))
+    $v.Summary.SetBounds((S 18),($height - (S 48)),($left - (S 162)),(S 32))
+    $v.Progress.SetBounds((S 18),($height - (S 15)),($left - (S 162)),(S 6))
+    $step = [math]::Floor(($height - (S 104)) / [math]::Max(1,$v.Rows.Count))
+    $y = S 42
+    foreach ($row in $v.Rows) {
+        $start = S 162
+        $action = if ($row.Action.Text) { if ($row.Action.Text -eq 'How?') { S 62 } elseif ($row.Action.Text -eq 'Enable Sandbox') { S 142 } else { S 118 } } else { 0 }
+        $row.Name.SetBounds((S 18),$y,($start - (S 20)),($step - (S 5)))
+        $row.Status.SetBounds($start,$y,($left - $start - $action - (S 22)),($step - (S 5)))
+        $bh = [math]::Min((S 30),[int]($step - (S 4)))
+        $row.Action.SetBounds(($left - $action - (S 18)),($y + [int](($step - $bh - (S 4))/2)),$action,$bh)
+        $y += $step
+        $row.Rule.SetBounds((S 18),($y - (S 3)),($left - (S 36)),1)
+    }
+}
+
+function Show-InboxSetup($Ctx) {
+    if (-not $Ctx.Setup) { Initialize-InboxSetup $Ctx; Sync-SetupRow $Ctx }
+    $Ctx.SetupVisible = $true
+    $Ctx.Ctl.Title.Text = 'Setup'; $Ctx.Ctl.LinkSetup.Visible = $false
+    $Ctx.Setup.Panel.Visible = $true; $Ctx.Setup.Panel.BringToFront()
+    $Ctx.Form.Text = "Quarantine Review Assistant $script:InboxVersion - Setup"
+    Sync-InboxLayout $Ctx
+    [void]$Ctx.Setup.Back.Focus()
+}
+
+function Hide-InboxSetup($Ctx) {
+    $Ctx.SetupVisible = $false
+    $Ctx.Setup.Panel.Visible = $false
+    $Ctx.Form.Text = "Quarantine Review Assistant $script:InboxVersion - Inbox"
+    foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles') { $Ctx.Ctl[$name].Visible = $true }
+    $Ctx.Ctl.Title.Text = 'Inbox'; $Ctx.Ctl.LinkSetup.Visible = $true
+    Sync-InboxView $Ctx
+    [void]$Ctx.Ctl.LinkSetup.Focus()
+}
+
+function Sync-InboxReadiness($Ctx, $Checks, [switch]$Automatic) {
+    $Ctx.Checks = @($Checks | Where-Object { $_ -and $_.Id -notin 'orgcfg','running' })
+    $Ctx.Blockers = @($Ctx.Checks | Where-Object Blocking).Count
+    $Ctx.SetupBlocking = $Ctx.Blockers -gt 0
+    if ($Ctx.Setup) { Sync-SetupRow $Ctx }
+    Sync-InboxDetail $Ctx
+    if ($Automatic -and $Ctx.SetupBlocking -and -not $Ctx.SetupVisible) { Show-InboxSetup $Ctx }
+}
+
+function Sync-SetupRow($Ctx) {
+    $v = $Ctx.Setup
+    foreach ($row in $v.Rows) { foreach ($control in $row.Values) { $control.Dispose() } }
+    $v.Rows = @()
+    $names = @{edition='Windows';virt='Virtualization';res='Resources';sandbox='Windows Sandbox';python='Python';psengine='PowerShell';module='Exchange module';folder='Tool folder';reboot='Restart';display='Display'}
+    $rows = @($Ctx.Checks | Where-Object { ($_.Id -ne 'folder' -or $_.Status -ne 'OK') -and $_.Id -ne 'reboot' })
+    if ($rows.Count) {
+        $rows += if ($Ctx.ModuleInstalled) { New-Check 'module' '' OK 'Optional, ready' }
+            else { New-Check 'module' '' INFO 'Not installed (optional)' 'Install' }
+    }
+    $hasPrimary = $false
+    foreach ($item in $rows) {
+        $name = $names[$item.Id]; if (-not $name) { $name = $item.Name }
+        $action = [string]$item.Action
+        $text = 'Ready'
+        if ($item.Status -ne 'OK') { $text = 'Check details' }
+        if ($item.Blocking) { $text = 'Not ready' }
+        switch ($item.Id) {
+            module { $text = $item.Detail }
+            python { if ($item.Blocking) { $text = 'Missing' } }
+            sandbox {
+                if ($action -eq 'Install') { $action = 'Enable Sandbox'; $text = 'Not enabled' }
+                elseif ($action) { $text = 'Restart pending' }
+                elseif ($item.Blocking) { $text = 'Unavailable' }
+            }
+            folder { $text = 'Move to a local folder' }
+            edition { if ($item.Blocking) { $text = 'Unsupported' } }
+            psengine {
+                if ($action -eq 'How?') { $text = 'Store install. Sandbox uses 5.1.' }
+                elseif ($item.Detail -match '([\d.]+) is below') { $text = "$($Matches[1]) is older than 7.6. Using 5.1." }
+                elseif ($item.Status -eq 'OK') { $text = if ($item.Detail -match 'PowerShell ([\d.]+) ') { "$($Matches[1]) ready" } else { '5.1 ready' } }
+            }
+        }
+        $mark = if ($item.Blocking) { [char]0x2715 } elseif ($item.Status -eq 'INFO') { [char]0x2022 } elseif ($item.Status -eq 'WARN' -or $text -like '*older*') { '!' } else { [char]0x2713 }
+        $row = @{ Name=Add-SetupLabel $v.Left $name 9.5 Bold
+            Status=Add-SetupLabel $v.Left "$mark $text" 9
+            Rule=[Windows.Forms.Panel]::new()
+            Action=New-QraButton $action $(if ($action -eq 'How?') {'Link'} elseif ($item.Blocking -and -not $hasPrimary) {'Primary'} else {'Secondary'}) }
+        if ($action -and $item.Blocking) { $hasPrimary = $true }
+        $row.Rule.BackColor = $C.Border
+        $row.Status.ForeColor = if ($item.Blocking) { $C.Danger } elseif ($mark -eq '!') { $C.Warning } else { $C.Text }
+        $Ctx.Tip.SetToolTip($row.Status,$item.Detail)
+        $Ctx.Tip.SetToolTip($row.Name,$item.Detail)
+        $row.Action.Visible = [bool]$action; $row.Action.AccessibleName = $action
+        $row.Action.Font = New-Font 9
+        $row.Action.Add_Click({param($s) Invoke-SetupAction $s.FindForm().Tag $s.Text})
+        $v.Left.Controls.AddRange(@($row.Action,$row.Rule))
+        $v.Rows += $row
+    }
+    Sync-SetupLayout $Ctx
+    Sync-SetupProgress $Ctx
+}
+
+function Sync-SetupProgress($Ctx) {
+    $v = $Ctx.Setup
+    if (-not $v) { return }
+    $busy = [bool]$Ctx.SetupWork
+    $v.Check.Enabled = -not $busy
+    foreach ($row in $v.Rows) { $row.Action.Enabled = -not $busy }
+    $v.Progress.Visible = $busy
+    if ($v.Progress.Style -ne 'Marquee' -and $Ctx.SetupTask -ne 'Download') { $v.Progress.Style = 'Marquee' }
+    $v.Summary.ForeColor = $C.Text
+    $n = $Ctx.Blockers
+    $msg = if ($busy -and $Ctx.SetupTask -eq 'Download') {
+        $state = $Ctx.SetupWork.State
+        if ($state.BytesTotal -gt 0) {
+            $v.Progress.Style = 'Continuous'
+            $v.Progress.Value = [int][math]::Min(100.0,100.0*$state.BytesDone/$state.BytesTotal)
+        }
+        "$($state.Stage) Python..."
+    } elseif ($busy) { $Ctx.SetupMessage }
+    elseif ($n) {
+        $v.Summary.ForeColor = $C.Danger
+        "Fix $n item$(if ($n -gt 1) {'s'}) before analyzing."
+    } elseif ($null -eq $Ctx.Checks) { 'Checking this PC...' }
+    else { 'Ready to analyze.' }
+    $v.Summary.Text = $msg; $v.Summary.AccessibleName = $msg
+}
+
+function Invoke-SetupAction($Ctx, [string]$Action, [switch]$Automatic) {
+    if ($Ctx.SetupWork) { return }
+    $Ctx.SetupTask = $Action
+    $Ctx.AutoSetup = [bool]$Automatic
+    if ($Ctx.Setup) { $Ctx.Setup.Error.Text = '' }
+    $Root = $script:InboxRoot
+    $AppDir = Join-Path $Root 'app'
+    $PyDir = Join-Path $Root 'Tools\Python'
+    try {
+        switch ($Action) {
+            'Check again' {
+                $Ctx.SetupMessage = 'Checking this PC...'
+                $vars = @{Root=$Root;PyExe=Join-Path $PyDir 'python.exe';PyVersion=$PyVersion;ConfigFile=$Ctx.ConfigFile;SandboxFeature=$SandboxFeature}
+                $vars.RrMinModuleVersion = $script:RrMinModuleVersion
+                $Ctx.SetupWork = Start-QraWork {
+                    $State.Module = Get-RrModuleState
+                    Get-ReadinessChecks
+                } -Variables $vars -Functions ($ReadinessFunctions + @('Get-RrModuleState','Find-RrOtherEngineModule','Get-RrInstallCommand'))
+            }
+            'Download' { $Ctx.SetupWork = Start-PythonDownload -Url $PyUrl -Sha $PySha256 -Dest $PyDir }
+            'Install' {
+                $Ctx.SetupMessage = 'Finish installation and close PowerShell.'
+                $Ctx.SetupWork = Start-QraWork {
+                    $proc = Start-RrModuleInstall
+                    try { $proc.WaitForExit() } finally { $proc.Dispose() }
+                } -Variables @{RrMinModuleVersion=$script:RrMinModuleVersion} -Functions ($ReadinessFunctions + @('Start-RrModuleInstall','Get-RrInstallCommand'))
+            }
+            'Enable Sandbox' {
+                if ([Windows.Forms.MessageBox]::Show($Ctx.Form,'Enable Windows Sandbox? Administrator approval and a restart are required.','Enable Sandbox','OKCancel','Information') -ne 'OK') { return }
+                $Ctx.SetupMessage = 'Enabling Windows Sandbox...'
+                $Ctx.SetupWork = Start-QraWork {
+                    $ErrorActionPreference = 'Stop'
+                    $file = Join-Path $env:TEMP ('qra-enable-' + [guid]::NewGuid().ToString('N') + '.json')
+                    try {
+                        $spec = Get-SandboxEnableStartSpec $file
+                        $proc = Start-Process -FilePath $spec.FilePath -Verb RunAs -ArgumentList $spec.ArgumentList -PassThru
+                        try { $proc.WaitForExit() } finally { $proc.Dispose() }
+                        $outcome = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+                        if (-not $outcome.ok) { throw 'Windows could not enable Sandbox.' }
+                    } finally { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
+                } -Variables @{AppDir=$AppDir} -Functions ($ReadinessFunctions + 'Get-SandboxEnableStartSpec')
+            }
+            'How?' { [void][Windows.Forms.MessageBox]::Show($Ctx.Form,(Get-StoreInstallHelpText),'PowerShell MSI') }
+            'Restart now' {
+                if ([Windows.Forms.MessageBox]::Show($Ctx.Form,'Save your work first. Restart Windows in 30 seconds?','Restart required','YesNo','Warning','Button2') -eq 'Yes') {
+                    Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r','/t','30' -WindowStyle Hidden
+                    $Ctx.Form.Close()
+                }
+            }
+        }
+    } catch {
+        if ($Automatic) { Sync-InboxReadiness $Ctx @((New-Check 'checks' 'Readiness' FAIL 'Check again.' $null $true)) -Automatic }
+        if ($Ctx.Setup) { $Ctx.Setup.Error.Text = 'Could not start this task. Check permissions and try again.' }
+    }
+    Sync-SetupProgress $Ctx
+}
+
+function Step-InboxSetup($Ctx) {
+    $work = $Ctx.SetupWork
+    if (-not $work) { return }
+    if (-not (Test-QraWork $work)) { Sync-SetupProgress $Ctx; return }
+    $result = Complete-QraWork $work
+    $Ctx.SetupWork = $null
+    if ($Ctx.SetupTask -eq 'Check again') {
+        if ($work.State.Module) { $Ctx.ModuleInstalled = $work.State.Module.Installed }
+        $checks = @(ConvertTo-ReadinessResult $result) + @(Get-DisplayCheck)
+        Sync-InboxReadiness $Ctx $checks -Automatic:$Ctx.AutoSetup
+    } else {
+        Invoke-SetupAction $Ctx 'Check again'
+        if ($result.Error -and $Ctx.Setup) {
+            $Ctx.Setup.Error.Text = 'Setup did not finish. Check permissions and connectivity, then retry.'
+            $Ctx.Tip.SetToolTip($Ctx.Setup.Error,[string]$result.Error)
+        }
+    }
 }
 
 function New-InboxStartup($Incoming, $Reports, $StateDir, $ConfigFile) {
@@ -1276,7 +1586,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             param($s)
             if ($LauncherSplash.State) { $LauncherSplash.State.Close = $true }
             if ($LauncherSplash.Form) { $LauncherSplash.Form.Close() }
-            if ($s.Tag) { Sync-InboxLayout $s.Tag }
+            if ($s.Tag) { Sync-InboxLayout $s.Tag; Invoke-SetupAction $s.Tag 'Check again' -Automatic }
             try { $s.Activate(); $s.TopMost = $true; $s.TopMost = $false; $s.BringToFront() } catch { $null = $_ }
         })
         $noOwner = $null
