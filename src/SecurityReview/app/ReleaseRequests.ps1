@@ -898,8 +898,14 @@ function Get-RrMessageHeader {
     }
     $one = $raw[0]
     $gotId = [string]$one.Identity
-    if (-not [string]::Equals($gotId, $Identity, [StringComparison]::OrdinalIgnoreCase)) {
-        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.' }
+    if (-not $one.PSObject.Properties['Header'] -or $one.Header -isnot [string] -or
+        -not [string]::Equals($gotId, $Identity, [StringComparison]::OrdinalIgnoreCase)) {
+        # Property names and type names only, so the owner can paste it: never a value.
+        $shape = @("Type: $($one.GetType().FullName)") + @($one.PSObject.Properties | ForEach-Object {
+            $kind = if ($null -eq $_.Value) { 'null' } else { $_.Value.GetType().FullName }
+            '{0}: {1}' -f $_.Name, $kind
+        })
+        return [pscustomobject]@{ Ok = $false; Identity = ''; Organization = ''; Header = ''; Truncated = $false; AccessDenied = $false; SessionExpired = $false; Message = 'Warning: Could not get this header.'; Shape = $shape -join "`r`n" }
     }
     $headerText = [string]$one.Header
     $truncated = $false

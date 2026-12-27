@@ -184,3 +184,14 @@ def test_punycode_sender_matching_org_is_internal_and_protected_from_blocking(tm
     assert message(result)['ownership'] == 'internal'
     iocs = result['decision']['iocs']
     assert (iocs['sender'], iocs['sender_domain']) == ('', '')
+
+
+@pytest.mark.parametrize('top, expected', [
+    ('spf=pass smtp.mailfrom=vendor.example; dkim=pass header.d=vendor.example', "Microsoft's combined result is missing."),
+    ('gateway.example.net; spf=pass; dmarc=pass', 'Results were written by gateway.example.net, not Microsoft 365.'),
+])
+def test_missing_compauth_claims_another_server_only_when_one_is_named(tmp_path, top, expected):
+    result = review(tmp_path, [('Authentication-Results', top), ('From', 'billing@vendor.example')])
+    finding = [f for f in result['findings'] if f['code'] == 'AUTH_NOT_MICROSOFT'][0]
+    assert finding['detail'] == expected
+    assert ('another server' not in finding['title']) and ('not written by' in finding['title']) == ('gateway' in top)

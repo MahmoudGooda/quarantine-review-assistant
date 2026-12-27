@@ -18,7 +18,6 @@ $script:InboxVersion = '2.3.5'
 $script:InboxQuarantineUrl = 'https://security.microsoft.com/quarantine'
 # QRA-TEMP: DeferredActions
 $script:QraDeferredHelp = @{
-    CheckHeaders  = 'Header check is deferred until Step 5.'
     CopyBlockList = 'Block list view is deferred until Step 5.'
     Sandbox       = 'Sandbox launch and queue are deferred until Step 6.'
 }
@@ -43,6 +42,7 @@ function Get-InboxScriptArgument($Bound) {
 }
 
 $script:InboxRoot = Split-Path -Parent $PSScriptRoot
+$script:InboxAppDir = $PSScriptRoot
 if (-not $Incoming) { $Incoming = Join-Path $script:InboxRoot 'Incoming' }
 if (-not $Reports) { $Reports = Join-Path $script:InboxRoot 'Reports' }
 if (-not $StateDir) { $StateDir = Join-Path $script:InboxRoot 'State' }
@@ -116,7 +116,6 @@ function Get-InboxTextWidth([string]$Text, $Font) {
 
 function Get-InboxDeferredReason([string]$Action) {
     switch ($Action) {
-        'Check headers'                                   { return $script:QraDeferredHelp.CheckHeaders }
         'Copy block list'                                 { return $script:QraDeferredHelp.CopyBlockList }
         { $_ -in 'Analyze in Sandbox', 'Reopen Sandbox' } { return $script:QraDeferredHelp.Sandbox }
         default                                           { return '' }
@@ -525,7 +524,9 @@ function Sync-InboxLayout($Ctx) {
     $dw = $cw - 2 * $pad
     $priW = if ($k.BtnPrimary.Visible) { [Math]::Max((S 140), [Math]::Min((S 232), (Get-InboxTextWidth $k.BtnPrimary.Text $k.BtnPrimary.Font) + (S 48))) } else { 0 }
     $secW = if ($k.BtnSec1.Visible) { [Math]::Max((S 120), [Math]::Min((S 226), (Get-InboxTextWidth $k.BtnSec1.Text $k.BtnSec1.Font) + (S 42))) } else { 0 }
+    $sec2W = if ($k.BtnSec2.Visible) { [Math]::Max((S 120), [Math]::Min((S 226), (Get-InboxTextWidth $k.BtnSec2.Text $k.BtnSec2.Font) + (S 42))) } else { 0 }
     $rightEdge = $dw - (S 16)
+    if ($k.BtnSec2.Visible) { $rightEdge -= $sec2W + (S 10) }
     if ($k.BtnPrimary.Visible) { $rightEdge -= $priW + (S 10) }
     if ($k.BtnSec1.Visible) { $rightEdge -= $secW + (S 10) }
     $textW = [Math]::Max((S 120), ($rightEdge - (S 16)))
@@ -548,7 +549,11 @@ function Sync-InboxLayout($Ctx) {
         $k.BtnPrimary.SetBounds(($btnEdge - $priW), (S 40), $priW, (S 38))
         $btnEdge = $k.BtnPrimary.Left - (S 10)
     }
-    if ($k.BtnSec1.Visible) { $k.BtnSec1.SetBounds(($btnEdge - $secW), (S 40), $secW, (S 38)) }
+    if ($k.BtnSec1.Visible) {
+        $k.BtnSec1.SetBounds(($btnEdge - $secW), (S 40), $secW, (S 38))
+        $btnEdge = $k.BtnSec1.Left - (S 10)
+    }
+    if ($k.BtnSec2.Visible) { $k.BtnSec2.SetBounds(($btnEdge - $sec2W), (S 40), $sec2W, (S 38)) }
     $k.LblDetTitle.SetBounds((S 16), (S 12), $textW, (S 24))
     $k.LblDetSub.SetBounds((S 16), (S 38), $textW, (S 20))
     $k.LblDetail1.Visible = ($d1H -gt 0)
@@ -663,7 +668,99 @@ function Clear-InboxFilter($Ctx) {
     }
 }
 
+# ---- Check headers. The header stays in memory only; only the identity hash and the verdict are saved.
+function Clear-InboxHeader($Ctx) {
+    $w = $Ctx.Work
+    if ($Ctx.WorkKind -eq 'header' -and $w -and -not $w.Cancelled) {
+        $w.Cancelled = $true
+        try { [void]$w.PowerShell.BeginStop($null, $null) } catch { $null = $_ }
+    }
+    $Ctx.HeaderView = $null; $Ctx.HeaderKey = ''; $Ctx.HeaderShape = ''; $Ctx.HeaderPending = $false
+    if ($Ctx.Phase -in 'HeaderLoading', 'HeaderFailed') { $Ctx.Phase = 'Ready' }
+}
+
+function Invoke-InboxHeaderCheck($Ctx) {
+    if ($Ctx.Phase -notin 'Ready', 'HeaderFailed' -or -not $Ctx.SignedIn -or -not $Ctx.Session -or -not $Ctx.Capabilities.Header) { return }
+    $sel = @($Ctx.Rows | Where-Object { $Ctx.SelectedKeys -contains $_.Key })
+    if ($sel.Count -ne 1 -or $sel[0].IsLocal -or -not (Test-RrIdentity ([string]$sel[0].Identity))) { return }
+    $row = $sel[0]
+    $Ctx.HeaderView = $null; $Ctx.HeaderShape = ''; $Ctx.HeaderKey = [string]$row.Key; $Ctx.Phase = 'HeaderLoading'; $Ctx.BannerText = ''
+    # One pipeline at a time: a cancelled request drains first, then this one starts.
+    if ($Ctx.Work) { $Ctx.HeaderPending = $true } else { Invoke-InboxHeaderStep $Ctx $row }
+    Sync-InboxDetail $Ctx
+}
+
+function Invoke-InboxHeaderStep($Ctx, $Row) {
+    $step = {
+        . $RrModule
+        $response = if (-not (Get-RrCapabilitySet).Header) { [pscustomobject]@{ Ok = $false; AccessDenied = $true; SessionExpired = $false } }
+                    else { Get-RrMessageHeader -Identity $RrIdentity }
+        $analysis = if ($response.Ok) { Get-QraHeaderAnalysis -Header $response.Header -Truncated:$response.Truncated -OrgDomains $RrDomains }
+        [pscustomobject]@{ Response = $response; Analysis = $analysis }
+    }
+    try {
+        $work = Invoke-RrStep $Ctx.Session $step @{
+            RrModule = (Join-Path $script:InboxAppDir 'HeaderAnalysis.ps1'); RrIdentity = [string]$Row.Identity
+            RrDomains = [string[]]@(Get-QraConfiguredDomain $Ctx.ConfigFile)
+        }
+    } catch { $Ctx.Phase = 'HeaderFailed'; return }
+    $work | Add-Member -NotePropertyName Target -NotePropertyValue @{ Key = [string]$Row.Key; IdentityHash = [string]$Row.IdentityHash; TenantKey = [string]$Ctx.TenantKey }
+    $Ctx.Work = $work; $Ctx.WorkKind = 'header'; $Ctx.WorkSessionGen = $Ctx.SessionGen
+}
+
+function Invoke-InboxHeaderCancel($Ctx) {
+    Clear-InboxHeader $Ctx
+    Sync-InboxDetail $Ctx
+}
+
+# Saves the verdict beside the request's identity hash, keeping its file link. An empty verdict withdraws only an earlier no-flags result.
+function Save-InboxHeaderVerdict($Ctx, [string]$IdentityHash, [string]$Verdict) {
+    $path = Join-Path $Ctx.StateDir 'inbox.json'
+    try {
+        $entries = @(Read-QraInboxState -Path $path)
+        $entry = @($entries | Where-Object { $_.identity_hash -eq $IdentityHash }) | Select-Object -First 1
+        if (-not $Verdict -and (-not $entry -or $entry.header_verdict -ne 'no_flags')) { return }
+        if ($entry) { $entry.header_verdict = $Verdict }
+        else { $entries += [pscustomobject]@{ identity_hash = $IdentityHash; file_name = ''; sha256 = ''; header_verdict = $Verdict } }
+        Write-QraInboxState -Path $path -Entries $entries
+        $Ctx.InboxState = @(Read-QraInboxState -Path $path)
+        $Ctx.InboxStateSig = Get-InboxFileSig $path
+    } catch { $Ctx.BannerText = 'Could not save the header result.' }
+}
+
+function Complete-InboxHeader($Ctx, $Work, $Result) {
+    $target = $Work.Target
+    $sel = @($Ctx.Rows | Where-Object { $Ctx.SelectedKeys -contains $_.Key })
+    if ($Ctx.TenantKey -ne $target.TenantKey -or $sel.Count -ne 1 -or $sel[0].IdentityHash -ne $target.IdentityHash) { Clear-InboxHeader $Ctx; return }
+    $payload = @($Result.Output | Where-Object { $_ -and $_.PSObject.Properties['Response'] }) | Select-Object -Last 1
+    $response = $payload.Response
+    if ($Result.SessionExpired -or $response.SessionExpired) {
+        Clear-InboxHeader $Ctx; $Ctx.Phase = 'SessionExpired'
+        Sync-InboxRow $Ctx; return
+    }
+    if ($Result.AccessDenied -or $response.AccessDenied) {
+        Clear-InboxHeader $Ctx
+        $Ctx.Capabilities.Header = $false
+        if ($sel[0].Status -in 'Released', 'Denied') { $Ctx.BannerText = 'Your role cannot read message headers.' }
+        Sync-InboxRow $Ctx; return
+    }
+    # Reject another organization's answer when both sides name it the same way (tenant id, or onmicrosoft.com domain).
+    $org = ([string]$response.Organization).Trim()
+    $conflict = ($org -match '^[0-9a-fA-F-]{36}$' -and $Ctx.TenantKey -and $org -ne $Ctx.TenantKey) -or
+        ($org -like '*.onmicrosoft.com' -and $Ctx.TenantDomain -like '*.onmicrosoft.com' -and $org -ne $Ctx.TenantDomain)
+    if ($Result.Error -or -not $response.Ok -or $conflict -or -not $payload.Analysis) {
+        $Ctx.HeaderView = $null; $Ctx.HeaderShape = [string]$response.Shape; $Ctx.Phase = 'HeaderFailed'
+        Save-InboxHeaderVerdict $Ctx $target.IdentityHash ''
+    } else {
+        $Ctx.Phase = 'Ready'; $Ctx.HeaderShape = ''
+        $Ctx.HeaderView = @{ Key = $target.Key; Analysis = $payload.Analysis; Header = [string]$response.Header; Truncated = [bool]$response.Truncated }
+        Save-InboxHeaderVerdict $Ctx $target.IdentityHash ([string]$payload.Analysis.verdict)
+    }
+    Sync-InboxRow $Ctx
+}
+
 function Clear-InboxRemote($Ctx) {
+    Clear-InboxHeader $Ctx
     Clear-InboxFilter $Ctx
     $Ctx.RemoteRows = @()
     $Ctx.SelectedKeys = @($Ctx.SelectedKeys | Where-Object { $_ -like 'local:*' })
@@ -781,6 +878,7 @@ function Invoke-InboxConnectCancel($Ctx) {
 
 function Invoke-InboxListLoad($Ctx) {
     if ($Ctx.WorkKind -eq 'list' -and $Ctx.Work.Cancelled) { $Ctx.RefreshPending = $true; return }
+    if ($Ctx.WorkKind -eq 'header') { Clear-InboxHeader $Ctx; $Ctx.RefreshPending = $true; Sync-InboxDetail $Ctx; return }
     if ($Ctx.Work -or -not $Ctx.SignedIn -or -not $Ctx.Capabilities.List -or -not $Ctx.Session) { return }
     $Ctx.ListGen++; $Ctx.WorkSessionGen = $Ctx.SessionGen; $Ctx.WorkListGen = $Ctx.ListGen; $Ctx.Phase = 'Loading'; $Ctx.BannerText = ''; $Ctx.WorkKind = 'list'
     $script = if ($Ctx.ListScript) { $Ctx.ListScript } else { { Get-RrMessages -Days $RrDays -Recipient $RrRecipient -IncludeHandled:$RrHandled } }
@@ -832,6 +930,19 @@ function Step-InboxSessionWork($Ctx) {
     $res = Complete-RrStep $w
     if ($kind -eq 'list' -and $w.Session.Runspace.RunspaceStateInfo.State -eq 'Opened') {
         $w.Session.Runspace.SessionStateProxy.SetVariable('RrRecipient','')
+    }
+    if ($kind -eq 'header') {
+        $w.Result = $null   # the window keeps the only reference to the header
+        if ($w.Session.Runspace.RunspaceStateInfo.State -eq 'Opened') { $w.Session.Runspace.SessionStateProxy.SetVariable('RrIdentity','') }
+        if (-not $w.Cancelled -and $ws -eq $Ctx.SessionGen) { Complete-InboxHeader $Ctx $w $res }
+        elseif ($Ctx.RefreshPending) { $Ctx.RefreshPending = $false; Invoke-InboxListLoad $Ctx }
+        elseif ($Ctx.HeaderPending) {
+            $Ctx.HeaderPending = $false
+            $row = @($Ctx.Rows | Where-Object { $_.Key -eq $Ctx.HeaderKey }) | Select-Object -First 1
+            if ($row) { Invoke-InboxHeaderStep $Ctx $row } else { Clear-InboxHeader $Ctx }
+            Sync-InboxDetail $Ctx
+        }
+        return
     }
     if ($w.Cancelled -or $ws -ne $Ctx.SessionGen -or ($kind -eq 'list' -and $wl -ne $Ctx.ListGen)) {
         if ($kind -eq 'list' -and $Ctx.RefreshPending) {
@@ -916,9 +1027,15 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
     switch ($Text) {
         'Open setup'               { Show-InboxSetup $Ctx }
         'Sign in'                  { Invoke-InboxConnect $Ctx }
-        'Try again'                { Invoke-InboxListLoad $Ctx }
+        'Try again'                { if ($Ctx.Phase -eq 'HeaderFailed') { Invoke-InboxHeaderCheck $Ctx } else { Invoke-InboxListLoad $Ctx } }
+        'Check headers'            { Invoke-InboxHeaderCheck $Ctx }
+        'Copy report'              {
+            if ($Ctx.ClipboardWriter) { & $Ctx.ClipboardWriter $Ctx.HeaderShape } else { [Windows.Forms.Clipboard]::SetText($Ctx.HeaderShape) }
+            $Ctx.BannerText = 'Report copied. It holds names and types only.'
+            Sync-InboxDetail $Ctx
+        }
         'Refresh'                  { Invoke-InboxListLoad $Ctx }
-        'Cancel'                   { if ($Ctx.WorkKind -eq 'connect') { Invoke-InboxConnectCancel $Ctx } else { Invoke-InboxListCancel $Ctx } }
+        'Cancel'                   { if ($Ctx.WorkKind -eq 'connect') { Invoke-InboxConnectCancel $Ctx } elseif ($Ctx.Phase -eq 'HeaderLoading') { Invoke-InboxHeaderCancel $Ctx } else { Invoke-InboxListCancel $Ctx } }
         'Open Defender quarantine' { Start-Process $script:InboxQuarantineUrl }
         'Show sign-in window'      {
             if ($Ctx.WaitingForClose) {
@@ -933,7 +1050,8 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
 
 function Sync-InboxDetail($Ctx) {
     $k = $Ctx.Ctl
-    $view = Get-QraInboxViewState -SetupBlocking ([bool]$Ctx.SetupBlocking) -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending
+    if ($Ctx.HeaderKey -and (@($Ctx.SelectedKeys).Count -ne 1 -or $Ctx.SelectedKeys[0] -ne $Ctx.HeaderKey)) { Clear-InboxHeader $Ctx }
+    $view = Get-QraInboxViewState -SetupBlocking ([bool]$Ctx.SetupBlocking) -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending -HeaderShape ([bool]$Ctx.HeaderShape)
     $Ctx.LastView = $view
     $expired = ($Ctx.Phase -eq 'SessionExpired')
     $k.LblAuth.Text = if ($Ctx.Phase -eq 'SigningIn') { 'Signing in...' }
@@ -952,7 +1070,7 @@ function Sync-InboxDetail($Ctx) {
 
     $emptyMode = ($Ctx.Rows.Count -eq 0 -and (-not $Ctx.SignedIn -or $Ctx.Phase -in @('Loading', 'ListFailed', 'SignInFailed', 'SigningIn', 'SessionExpired')))
     $noListBar = ($Ctx.SignedIn -and (-not $expired) -and (-not $Ctx.Capabilities.List))
-    $busy = $Ctx.Phase -in @('SigningIn', 'Loading')
+    $busy = $Ctx.Phase -in @('SigningIn', 'Loading', 'HeaderLoading')
     $moveActions = $busy -and -not $view.NoticeText
     $notice = [string]$view.NoticeText
     $na = @($view.NoticeActions)
@@ -1045,8 +1163,9 @@ function Sync-InboxDetail($Ctx) {
     Sync-InboxTip -Ctx $Ctx -Ctl $k.LblDetail1 -Text $(if ($view.DetailTooltip) { [string]$view.DetailTooltip } else { $connectTip })
     $showDetPri = [bool]$view.PrimaryAction -and (-not ($noListBar -and $sel.Count -eq 0 -and $view.PrimaryAction -eq 'Open Defender quarantine'))
     Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnPrimary -Text $view.PrimaryAction -Visible ($showDetPri -and -not $moveActions)
-    $secBtnText = @($view.SecondaryActions | Where-Object { $_ -ne 'Add files' -and (-not $noListBar -or $_ -ne 'Open Defender quarantine') }) | Select-Object -First 1
-    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnSec1 -Text ([string]$secBtnText) -Visible ([bool]$secBtnText -and -not $moveActions)
+    $secBtn = @($view.SecondaryActions | Where-Object { $_ -ne 'Add files' -and (-not $noListBar -or $_ -ne 'Open Defender quarantine') })
+    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnSec1 -Text ([string]$secBtn[0]) -Visible ($secBtn.Count -ge 1 -and -not $moveActions)
+    Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnSec2 -Text ([string]$secBtn[1]) -Visible ($secBtn.Count -ge 2 -and -not $moveActions)
     Sync-InboxLayout $Ctx
 }
 
@@ -1314,7 +1433,8 @@ function Initialize-InboxWindow {
         StoppingConnect = $null; PreviousFrame = 0; WaitingForClose = $false
         SessionGen = 0; ListGen = 0; WorkSessionGen = 0; WorkListGen = 0; ConnectState = 'idle'; PrevConnectState = $null
         SignInOld = @{}; SignInSeen = @{}; SignInLatest = [int64]0; SignInUntil = $null
-        ConnectScript = $null; ListScript = $null
+        ConnectScript = $null; ListScript = $null; ClipboardWriter = $null
+        HeaderView = $null; HeaderKey = ''; HeaderShape = ''; HeaderPending = $false
         Ctl = @{
             Header = $header; Title = $title; LblAuth = $lblAuth; BtnHdrSignIn = $btnHdrSignIn; LinkSetup = $linkSetup
             BtnRefresh = $btnRefresh; BtnAddFiles = $btnAddFiles; LblCapNotice = $lblCapNotice; BtnMore = $btnMore; MenuSignOut = $miSignOut
@@ -1367,6 +1487,7 @@ function Initialize-InboxWindow {
     $btnNotice2.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
     $btnPri.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
     $btnSec1.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
+    $btnSec2.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
     $btnEmptyPri.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $t = $s.Text; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx $t } })
     $form.Add_Resize({ param($s); if ($s.Tag) { Sync-InboxLayout $s.Tag } })
     $form.Add_KeyDown({
@@ -1379,6 +1500,7 @@ function Initialize-InboxWindow {
         }
         if ($e.KeyCode -eq 'Escape' -and $ctx.MoreMenu.Visible) { $ctx.MoreMenu.Close(); $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'connect' -or $ctx.Phase -eq 'SigningIn')) { Invoke-InboxConnectCancel $ctx; $e.Handled = $true }
+        elseif ($e.KeyCode -eq 'Escape' -and $ctx.Phase -eq 'HeaderLoading') { Invoke-InboxHeaderCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'list' -or $ctx.Phase -eq 'Loading')) { Invoke-InboxListCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'F5' -and $ctx.Ctl.BtnRefresh.Enabled) { $ctx.Ctl.BtnRefresh.PerformClick(); $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Enter' -and $ctx.Form.ActiveControl -eq $ctx.Ctl.List -and $ctx.Ctl.BtnPrimary.Visible -and $ctx.Ctl.BtnPrimary.Enabled) { $ctx.Ctl.BtnPrimary.PerformClick(); $e.Handled = $true }
@@ -1396,6 +1518,7 @@ function Initialize-InboxWindow {
 
 function Close-InboxContext($Ctx) {
     if (-not $Ctx) { return }
+    $Ctx.HeaderView = $null; $Ctx.HeaderShape = ''
     Clear-InboxFilter $Ctx
     if ($Ctx.CleanupWork -and $script:UiNative) {
         [QraUi.Native]::FinishWorker($Ctx.CleanupWork.Handle,$Ctx.CleanupWork.PowerShell,$Ctx.CleanupWork.PowerShell.Runspace)

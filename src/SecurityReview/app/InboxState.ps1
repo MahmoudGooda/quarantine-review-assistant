@@ -359,7 +359,8 @@ function Get-QraInboxViewState {
         [object[]]$Rows = @(),
         [string[]]$SelectedKeys = @(),
         [int]$Days = 16,
-        [int]$RawPending = 0
+        [int]$RawPending = 0,
+        [bool]$HeaderShape = $false
     )
     $caps = if ($Capabilities) { $Capabilities } else {
         [pscustomobject]@{ List = $SignedIn; Header = $SignedIn; Export = $SignedIn; AcceptedDomains = $SignedIn }
@@ -394,9 +395,13 @@ function Get-QraInboxViewState {
     if ($Phase -eq 'Loading') {
         $primary = 'Cancel'
         $details.Add('Loading messages...')
+    } elseif ($Phase -eq 'HeaderLoading') {
+        $primary = 'Cancel'
+        $details.Add('Reading headers...')
     } elseif ($Phase -eq 'HeaderFailed') {
         $primary = 'Try again'
         $details.Add('Warning: Could not get this header.')
+        if ($HeaderShape) { $secondary.Add('Copy report') }
     } elseif (-not $localSelected -and $Phase -eq 'ListFailed') {
         $primary = 'Try again'
         $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
@@ -530,6 +535,19 @@ function Get-QraInboxViewState {
             $primary = 'Analyze in Sandbox'
             $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
             $details.Add('Header analysis only. Message content was not inspected.')
+        }
+        # A read-only header check is offered for any one remote request with a usable identity, handled or not.
+        $checkable = $headerCheckEnabled -and -not $row.IsLocal -and $row.Identity -and
+            (-not (Get-Command Test-RrIdentity -ErrorAction SilentlyContinue) -or (Test-RrIdentity ([string]$row.Identity)))
+        if (-not $checkable) {
+            if ($primary -eq 'Check headers') {
+                $primary = 'Analyze in Sandbox'
+                $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
+                $details.Clear()
+            }
+            [void]$secondary.Remove('Check headers')
+        } elseif ($primary -ne 'Check headers' -and $secondary -notcontains 'Check headers') {
+            $secondary.Add('Check headers')
         }
         if ($noList) {
             if ($primary -ne 'Open Defender quarantine') { $secondary.Add('Open Defender quarantine') }

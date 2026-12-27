@@ -1499,9 +1499,11 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
     answered = bool(auth.get('spf') or auth.get('dkim') or auth.get('dmarc') or auth.get('compauth'))
     if answered and not microsoft:
         top_clause = header_analysis.strip_noise(all_auth_results[0]).split(';')[0].strip() if all_auth_results else ''
-        top_source = header_analysis.visible(top_clause.split()[0]) if top_clause and '=' not in top_clause else 'another server'
-        rep.add('low', 'AUTH_NOT_MICROSOFT', 'Topmost authentication results were not written by Microsoft 365',
-                f'Results were written by {top_source}, not Microsoft 365.', where)
+        top_source = header_analysis.visible(top_clause.split()[0]) if top_clause and '=' not in top_clause else ''
+        # Without a server name this can be ordinary internal Microsoft 365 mail: claim only what is missing.
+        title, detail = (('Topmost authentication results were not written by Microsoft 365', f'Results were written by {top_source}, not Microsoft 365.')
+                         if top_source else ("Microsoft's combined authentication result is missing", "Microsoft's combined result is missing."))
+        rep.add('low', 'AUTH_NOT_MICROSOFT', title, detail, where)
     else:
         gw_in_front, gw_source = header_analysis.detect_gateway(
             all_auth_results,

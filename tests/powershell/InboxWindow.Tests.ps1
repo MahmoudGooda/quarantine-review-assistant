@@ -83,7 +83,7 @@ foreach (`$m in `$modes) {
         }
         if (-not `$ctx.Ctl.LinkSetup.Enabled) { `$deferredBad++ }
         if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.LinkSetup)) { `$deferredBad++ }
-        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Check headers', 'Copy block list', 'Analyze in Sandbox', 'Reopen Sandbox')) {
+        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Copy block list', 'Analyze in Sandbox', 'Reopen Sandbox')) {
             if (`$ctx.Ctl.BtnPrimary.Enabled) { `$deferredBad++ }
             if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnPrimary)) { `$deferredBad++ }
         }
