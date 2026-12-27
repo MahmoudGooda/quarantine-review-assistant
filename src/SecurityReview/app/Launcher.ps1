@@ -2223,12 +2223,6 @@ $bCopyBlock.Add_Click({
     [System.Windows.Forms.Clipboard]::SetText($text)
     Show-QraCopied $bCopyBlock
 })
-function Open-DecisionLog([string]$directory) {
-    $csv = Join-Path $directory 'decisions-log.csv'
-    if (Test-Path -LiteralPath $csv -PathType Leaf) {
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\notepad.exe') -ArgumentList ('"' + $csv + '"')
-    } else { [System.Windows.Forms.MessageBox]::Show('No decisions recorded yet.', 'Decisions log', 'OK', 'Information') | Out-Null }
-}
 $bLog.Add_Click({ Open-DecisionLog $Reports })
 $bReports.Add_Click({
     New-Item -ItemType Directory -Force -Path $Reports | Out-Null

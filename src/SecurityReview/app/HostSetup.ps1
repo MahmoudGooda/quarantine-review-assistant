@@ -5,6 +5,13 @@ $PySha256     = 'a93abe456ab01bd96d7a085b3cdb6566b3063f4241360d114142fbdb07f0a31
 $SandboxFeature = 'Containers-DisposableClientVM'
 $script:ReadinessFunctions = @('Get-ReadinessChecks', 'New-Check', 'Get-SandboxFeatureState', 'Test-SandboxClient', 'Test-RebootPending', 'Get-OrgConfigCheck', 'Get-QraConfiguredDomain', 'Get-SandboxProcess', 'Get-PowerShellEngineCheck', 'Test-QraUseWindowsPowerShellOverride', 'Test-QraStorePowerShellPath', 'ConvertTo-QraPowerShellVersion', 'Get-QraWindowsPowerShellExe', 'Get-QraPwshFileVersion', 'Get-QraInstalledPowerShell7Candidates', 'Get-QraPowerShellEngine')
 
+function Open-DecisionLog([string]$directory) {
+    $csv = Join-Path $directory 'decisions-log.csv'
+    if (Test-Path -LiteralPath $csv -PathType Leaf) {
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\notepad.exe') -ArgumentList ('"' + $csv + '"')
+    } else { [System.Windows.Forms.MessageBox]::Show('No decisions recorded yet.', 'Decisions log', 'OK', 'Information') | Out-Null }
+}
+
 function Get-SandboxProcess {
     Get-Process -Name 'WindowsSandbox', 'WindowsSandboxClient', 'WindowsSandboxRemoteSession', 'WindowsSandboxServer' -ErrorAction SilentlyContinue
 }
@@ -42,7 +49,8 @@ function New-Check($id, $name, $status, $detail, $actionText = $null, $blocking 
 
 function Get-StoreInstallHelpText {
     @(
-        'Windows Sandbox cannot run PowerShell 7 installed from the Microsoft Store. Until you switch to the MSI, Sandbox reviews use built-in Windows PowerShell 5.1.',
+        'Windows Sandbox cannot run PowerShell 7 installed from the Microsoft Store.',
+        'Until you switch to the MSI, Sandbox reviews use built-in Windows PowerShell 5.1.',
         '',
         '1. Open the official PowerShell releases page from Microsoft.',
         '2. Download the Windows x64 MSI installer for PowerShell 7.6 or later.',

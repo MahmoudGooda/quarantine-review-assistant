@@ -1488,6 +1488,50 @@ namespace QraUi
     struct NativeRect { public int Left, Top, Right, Bottom; }
 
     // Thin wrappers over the DPI calls. Each one returns a plain value and never throws (a missing entry point on an older Windows gives false / 0 / -1).
+    // Identify and dispose the same exclusive, non-following handle. Never reopen a
+    // confirmed path by name between comparison and deletion.
+    public static class DownloadFile
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Info {
+            public uint Attributes, CreatedLow, CreatedHigh, ReadLow, ReadHigh, WriteLow, WriteHigh;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string path, uint access,
+            uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, out Info i);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, int kind, ref int value, uint size);
+
+        public static string Check(string path, string expected)
+        {
+            bool remove = !String.IsNullOrEmpty(expected);
+            const uint Read = 0x80000000, Delete = 0x10000, OpenReparsePoint = 0x200000;
+            using (var h = CreateFile(path, remove ? Read | Delete : Read, 0, IntPtr.Zero, 3, OpenReparsePoint, IntPtr.Zero)) {
+                if (h.IsInvalid) {
+                    int code = Marshal.GetLastWin32Error();
+                    if (code == 32 || code == 33) return "Locked";
+                    return code == 2 ? "Changed" : "Unavailable";
+                }
+                Info i;
+                if (!GetFileInformationByHandle(h, out i) || (i.Attributes & 0x410) != 0 || i.Links != 1)
+                    return "Unavailable";
+                using (var file = new System.IO.FileStream(h, System.IO.FileAccess.Read))
+                using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                    string hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+                    string stamp = String.Join("|", new object[] { hash, i.Volume, i.IndexHigh, i.IndexLow,
+                        i.CreatedHigh, i.CreatedLow, i.WriteHigh, i.WriteLow, i.SizeHigh, i.SizeLow, i.Attributes });
+                    if (!remove) return stamp;
+                    if (stamp != expected) return "Changed";
+                    int mark = 1;
+                    return SetFileInformationByHandle(h, 4, ref mark, 4) ? "Deleted" : "Unavailable";
+                }
+            }
+        }
+    }
+
     public static class Native
     {
         // Dispose off the UI thread. Runspace.CloseAsync alone can leave its reusable thread alive.

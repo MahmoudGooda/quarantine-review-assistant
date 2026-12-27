@@ -149,7 +149,7 @@ function Get-QraPowerShellEngine {
                 StoreDetected                 = $false
                 ForcedWindowsPowerShell       = $true
                 IgnoredOlderPowerShell7Version = ''
-                ErrorMessage                  = 'QRA_USE_PS51 is set, but Windows PowerShell 5.1 is not installed on this PC. Clear QRA_USE_PS51 to use PowerShell 7.6 or later.'
+                ErrorMessage                  = 'Windows PowerShell 5.1 is missing. Clear QRA_USE_PS51 to use PowerShell 7.6 or later.'
             }
         }
         return [pscustomobject]@{
@@ -229,7 +229,7 @@ function Get-QraPowerShellEngine {
     }
 
     $msg = if ($olderVer) {
-        "PowerShell $olderVer is too old (minimum is 7.6) and Windows PowerShell 5.1 is not installed. Install PowerShell 7.6 or later from the MSI."
+        "PowerShell $olderVer is too old. Windows PowerShell 5.1 is missing.`r`nInstall PowerShell 7.6 or later from the MSI."
     } else {
         'No supported PowerShell engine was found. Install PowerShell 7.6 or later from the MSI.'
     }

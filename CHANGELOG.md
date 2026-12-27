@@ -6,6 +6,8 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- The inbox rejects empty path arguments and keeps custom folders when switching PowerShell versions.
+- Screen readers can identify inbox labels and messages. PowerShell setup instructions use shorter lines.
 - Compatibility mode leaves your saved Protected Client choice intact and restores it when you switch back.
 - Setup distinguishes an unconfirmed Sandbox installation from a disabled one.
 - Setup shows the cause of warnings and blockers, including pending Windows restarts.
@@ -67,6 +69,11 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Header analysis (`app/HeaderAnalysis.ps1`, `app/header_analysis.py`): a shortened (`Truncated`) header now preserves `HEADER_CUT` and always reaches `Look closer` (or `Problems`), never `No header flags`.
 
 ### Added
+- More can include released and denied requests. Their status is visible and they stay out of the analysis queue.
+- Filter requests by days or recipient and clear the filter above the list. Recipient filters stay in memory for this account.
+- Changing filters during loading cancels the old request and refreshes once with the latest choices.
+- Open the decisions log or Reports folder from More.
+- Delete downloads counts unreviewed files and skips locked, changed and new files. Close Windows Sandbox first. Reports and history stay.
 - Open Setup in the inbox to check this PC. Press F5 to check again or Esc to return to the inbox.
 - On small high-DPI desktops, the Setup cards scroll so status text and actions remain accessible.
 - Setup opens automatically only when a problem blocks Sandbox analysis. You can still sign in and use decided rows.

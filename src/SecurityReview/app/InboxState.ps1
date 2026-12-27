@@ -235,7 +235,10 @@ function Merge-QraInboxRow {
         $qState = if ($id -and $QueueState -and $QueueState.ContainsKey($id)) { [string]$QueueState[$id] }
                   elseif ($fileName -and $QueueState -and $QueueState.ContainsKey($fileName)) { [string]$QueueState[$fileName] }
                   else { '' }
-        $status = Get-QraInboxRowStatus -QueueStatus $qState -Decision $decision -HeaderChecked ($verdict -in $script:QraInboxVerdicts) -ExportOn $ExportOn
+        $handled = $req.Status -in 'Released','Denied'
+        $status = if ($handled) { $req.Status } else {
+            Get-QraInboxRowStatus -QueueStatus $qState -Decision $decision -HeaderChecked ($verdict -in $script:QraInboxVerdicts) -ExportOn $ExportOn
+        }
         $rows.Add([pscustomobject]@{
             Key          = if ($id) { $id } else { $fileName }
             Identity     = $id
@@ -251,7 +254,7 @@ function Merge-QraInboxRow {
             Subject      = Format-QraMessageText $req.Subject
             Type         = Format-QraMessageText $req.QuarantineTypes
             Recipients   = @($req.Recipients | Where-Object { $_ })
-            CopiesText  = [string]$req.CopiesText
+            CopiesText  = if ($handled) { '' } else { [string]$req.CopiesText }
             HeaderChip   = Get-QraInboxHeaderChip $verdict
             Status       = $status
             Decision     = $decision
@@ -332,7 +335,7 @@ function Get-QraQueueableSelection {
         $key = [string]$row.Key
         if ($key -and -not $seen.Add($key)) { continue }
         if ($inSandboxStatuses -contains [string]$row.Status) { $alreadyQueued.Add($row); continue }
-        if ([string]$row.Status -eq 'Decided') { $alreadyDecided.Add($row); continue }
+        if ([string]$row.Status -in 'Decided','Released','Denied') { $alreadyDecided.Add($row); continue }
         if (-not $row.IsLocal -and -not $CanExport) { $cannotExport.Add($row); continue }
         $queueable.Add($row)
     }
@@ -456,7 +459,10 @@ function Get-QraInboxViewState {
         $row = $selected[0]
         if ($noList) { $details.Add('Your role cannot list messages here.') }
         $eligible = Get-QraQueueableSelection -SelectedRows $selected -CanExport ([bool]($SignedIn -and $caps.Export))
-        if ($row.Status -eq 'Open' -and $ExportOn) {
+        if ($row.Status -in 'Released','Denied') {
+            $details.Add("Request already $($row.Status.ToLowerInvariant()).")
+            $primary = 'Open Defender quarantine'
+        } elseif ($row.Status -eq 'Open' -and $ExportOn) {
             $details.Add('This message is already open in the Sandbox.')
         } elseif (-not $ExportOn -and $row.Status -eq 'Open') {
             $details.Add('Sandbox open. Report export is off.')
