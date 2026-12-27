@@ -6,6 +6,9 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- On PCs where PowerShell 7 starts as system aware, the windows still follow each monitor's scale.
+- Setup says that only the Sandbox uses 5.1 when PowerShell is the Store version.
+- A released or denied request with a block decision keeps Copy block list beside Open Defender.
 - The inbox rejects empty path arguments and keeps custom folders when switching PowerShell versions.
 - Screen readers can identify inbox labels and messages. PowerShell setup instructions use shorter lines.
 - Compatibility mode leaves your saved Protected Client choice intact and restores it when you switch back.

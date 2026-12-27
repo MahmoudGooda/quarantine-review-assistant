@@ -28,6 +28,7 @@ $script:QraDpiLastError = ''      # the last error of a live rescale (it is swal
 $script:QraDpiBusy = 0            # > 0 while Invoke-QraDpiChange runs: layout code must not run then
 function Set-QraProcessDpiV2 { try { [bool][QraUi.Native]::SetProcessV2() } catch { $false } }          # PER_MONITOR_AWARE_V2 (Windows 10 1703+)
 function Set-QraProcessDpiShcore { try { [bool][QraUi.Native]::SetProcessShcore() } catch { $false } }  # per monitor (Windows 8.1+)
+function Set-QraThreadDpiV2 { try { [bool][QraUi.Native]::SetThreadV2() } catch { $false } }              # this UI thread only; read back from a window
 function Set-QraProcessDpiSystem {
     # The legacy call: system DPI aware. A new type name is used because QRA.Dpi may exist in a process with another signature.
     try {
@@ -43,6 +44,8 @@ function Get-QraAwarenessLevel {
 }
 function Enable-QraDpiAwareness {
     # Ordered fallback: PerMonitorV2, then per monitor (shcore), then system aware. Returns the step that worked: PerMonitorV2, PerMonitor, System or None.
+    # A host that is already system aware (PowerShell 7 with WPF loaded) refuses both process calls: its UI thread is then set to PerMonitorV2 instead,
+    # before any window exists, so this thread's windows, menus and tooltips are per monitor.
     # Where compiling is not allowed (Constrained Language Mode) nothing is touched. The system-only mode and the plain fallback go straight to System.
     param([string]$Mode = $script:QraDpiMode)
     if ((Get-QraCompileDecision) -ne 'compile') { return 'None' }
@@ -51,6 +54,7 @@ function Enable-QraDpiAwareness {
         if (Set-QraProcessDpiShcore) { return 'PerMonitor' }
     }
     [void](Set-QraProcessDpiSystem)
+    if ($Mode -ne 'system' -and $script:UiNative -and (Set-QraThreadDpiV2)) { return 'PerMonitorV2' }
     'System'
 }
 function Reset-QraScreenCache {
@@ -1571,6 +1575,25 @@ namespace QraUi
         public static bool SetProcessShcore()
         {
             try { return SetProcessDpiAwareness(2) == 0; } catch (Exception) { return false; }
+        }
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+        [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+        // For a process whose awareness is already fixed. A real window shows whether Windows applied it; if not, the thread is put back.
+        public static bool SetThreadV2()
+        {
+            try
+            {
+                IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+                if (old == IntPtr.Zero) return false;
+                NativeWindow probe = new NativeWindow();
+                probe.CreateHandle(new CreateParams());
+                bool ok = AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(probe.Handle), new IntPtr(-4));
+                probe.DestroyHandle();
+                if (!ok) SetThreadDpiAwarenessContext(old);
+                return ok;
+            }
+            catch (Exception) { return false; }
         }
         // 0 unaware, 1 system aware, 2 per monitor aware, -1 unknown.
         public static int AwarenessLevel()

@@ -586,3 +586,17 @@ Describe 'InboxState: merging rows and single-row view states' {
         $vExp.HideHeaderSignIn | Should -BeTrue
     }
 }
+
+Describe 'Handled requests with a block decision' {
+    It 'keeps Copy block list beside Open Defender for a <Status> request' -ForEach @(@{ Status = 'Released' }, @{ Status = 'Denied' }) {
+        $row = @{ Key = 'a'; IsLocal = $false; Status = $Status; Decision = 'Delete and block'; CanCopyBlock = $true; BlockReason = ''; HeaderChip = @{ Code = 'not_checked' } }
+        $view = Get-QraInboxViewState -SignedIn $true -Rows @($row) -SelectedKeys @('a')
+        $view.PrimaryAction | Should -Be 'Open Defender quarantine'
+        $view.SecondaryActions | Should -Contain 'Copy block list'
+        (@($view.PrimaryAction) + @($view.SecondaryActions)) | Should -Not -Contain 'Analyze in Sandbox'
+        $row.CanCopyBlock = $false
+        $blocked = Get-QraInboxViewState -SignedIn $true -Rows @($row) -SelectedKeys @('a')
+        $blocked.SecondaryActions | Should -Not -Contain 'Copy block list'
+        $blocked.DetailLines | Should -Contain 'No blockable values (all protected or none found).'
+    }
+}

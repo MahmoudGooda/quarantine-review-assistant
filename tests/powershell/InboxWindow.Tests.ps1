@@ -1299,7 +1299,9 @@ Add-Type -AssemblyName System.Windows.Forms
     param(`$sender)
     `$window = [System.Windows.Forms.Application]::OpenForms | Select-Object -First 1
     if (`$window -and `$window.Visible) {
-        if (-not `$sender.Tag.Seen) { `$sender.Tag.Seen = `$true; return }
+        # Queued ticks can run before Shown: wait for the signal, with a deadline, while the Inbox is still open.
+        if (-not `$sender.Tag.Deadline) { `$sender.Tag.Deadline = [DateTime]::UtcNow.AddSeconds(20) }
+        if (-not `$sender.Tag.State.Close -and [DateTime]::UtcNow -lt `$sender.Tag.Deadline) { return }
         `$sender.Stop()
         `$sender.Tag.ClosedWhenVisible = `$sender.Tag.State.Close
         `$window.Close()

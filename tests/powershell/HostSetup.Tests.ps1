@@ -16,6 +16,14 @@ Describe 'Host setup' {
             (Read-QraHostSettings $path).save_reports | Should -BeTrue
         }
     }
+    It 'says that only the Sandbox uses 5.1 with the Store version' {
+        $ctx = Initialize-InboxWindow $TestDrive $TestDrive $TestDrive -NoAutoStart
+        try {
+            Show-InboxSetup $ctx
+            Sync-InboxReadiness $ctx @((New-Check 'psengine' 'PowerShell' 'WARN' 'Store' 'How?'))
+            $ctx.Setup.Rows[0].Status.Text | Should -Be '! Store version. Sandbox uses 5.1.'
+        } finally { Close-InboxContext $ctx; $ctx.Form.Dispose() }
+    }
     It 'leaves sign-in and decided rows usable when setup blocks analysis' {
         $row = @{Key='local:a';IsLocal=$true;Status='Decided';Decision='Release'}
         (Get-QraInboxViewState -SetupBlocking $true -Rows @($row) -SelectedKeys @('local:a')).PrimaryAction | Should -Be 'Open Defender quarantine'

@@ -462,6 +462,14 @@ function Get-QraInboxViewState {
         if ($row.Status -in 'Released','Denied') {
             $details.Add("Request already $($row.Status.ToLowerInvariant()).")
             $primary = 'Open Defender quarantine'
+            # A handled request still needs its block list when the decision asked for one.
+            if ($row.Decision -eq 'Delete and block') {
+                if ($row.CanCopyBlock) { $secondary.Add('Copy block list') }
+                else {
+                    $short = Format-QraShortReason $(if ($row.BlockReason) { [string]$row.BlockReason } else { 'No blockable values (all protected or none found).' })
+                    $details.Add($short.Text); $detailTip = $short.Full
+                }
+            }
         } elseif ($row.Status -eq 'Open' -and $ExportOn) {
             $details.Add('This message is already open in the Sandbox.')
         } elseif (-not $ExportOn -and $row.Status -eq 'Open') {

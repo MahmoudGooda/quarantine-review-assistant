@@ -1658,7 +1658,7 @@ function Sync-SetupRow($Ctx) {
             }
             psengine {
                 if ($item.Blocking) { $text = 'No supported engine' }
-                elseif ($action -eq 'How?') { $text = 'Store version. Using 5.1.' }
+                elseif ($action -eq 'How?') { $text = 'Store version. Sandbox uses 5.1.' }
                 elseif ($item.Detail -match '([\d.]+) is below') { $text = "$($Matches[1]) is older than 7.6. Using 5.1." }
                 elseif ($item.Status -eq 'OK') { $text = if ($item.Detail -match 'PowerShell ([\d.]+) ') { "$($Matches[1]) ready" } else { '5.1 ready' } }
             }

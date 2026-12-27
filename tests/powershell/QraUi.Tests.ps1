@@ -705,9 +705,21 @@ Describe 'QraUi kit: DPI awareness order and fallbacks' {
         Mock Set-QraProcessDpiV2 { $false }
         Mock Set-QraProcessDpiShcore { $false }
         Mock Set-QraProcessDpiSystem { $true }
+        Mock Set-QraThreadDpiV2 { $false }
         $script:UiNative = $true
         Enable-QraDpiAwareness 'permonitor' | Should -Be 'System'
         Should -Invoke Set-QraProcessDpiSystem -Times 1 -Exactly
+    }
+    It 'uses PerMonitorV2 on the UI thread when the process call fails' {
+        Mock Get-QraCompileDecision { 'compile' }
+        Mock Set-QraProcessDpiV2 { $false }
+        Mock Set-QraProcessDpiShcore { $false }
+        Mock Set-QraProcessDpiSystem { $false }
+        Mock Set-QraThreadDpiV2 { $true }
+        $script:UiNative = $true
+        Enable-QraDpiAwareness 'permonitor' | Should -Be 'PerMonitorV2'
+        Enable-QraDpiAwareness 'system' | Should -Be 'System'
+        Should -Invoke Set-QraThreadDpiV2 -Times 1 -Exactly
     }
     It 'goes straight to system aware in system mode (the review window) and in the plain fallback' {
         Mock Get-QraCompileDecision { 'compile' }
@@ -768,6 +780,30 @@ $ok = Register-QraDpiWindow $f
         $r.registered | Should -BeTrue
         $r.stored | Should -Be ([int][Math]::Round([double]$r.device))
         $r.monitorDpi | Should -BeGreaterOrEqual 96
+    }
+    It 'a system-aware process still gets PerMonitorV2 windows, menus, tooltips and dialogs' {
+        $r = Get-LastJson (Invoke-ChildPs ($script:DpiHead + @'
+Add-Type -Namespace T -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern System.IntPtr GetWindowDpiAwarenessContext(System.IntPtr h); [DllImport("user32.dll")] public static extern bool AreDpiAwarenessContextsEqual(System.IntPtr a, System.IntPtr b);'
+[void][T.U]::SetProcessDPIAware()
+'@ + "`r`n" + $script:DpiKit + @'
+function Test-V2($handle) { [T.U]::AreDpiAwarenessContextsEqual([T.U]::GetWindowDpiAwarenessContext($handle), [IntPtr](-4)) }
+$f = New-Object System.Windows.Forms.Form
+$f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(-32000, -32000); $f.ShowInTaskbar = $false
+$registered = Register-QraDpiWindow $f
+$f.Show()
+$menu = New-Object System.Windows.Forms.ContextMenuStrip; [void]$menu.Items.Add('One'); $menu.Show($f, 0, 0)
+$tip = New-Object System.Windows.Forms.ToolTip; $tip.Show('Tip', $f, 1, 1, 1000)
+[System.Windows.Forms.Application]::DoEvents()
+$tipHandle = [System.Windows.Forms.ToolTip].GetProperty('Handle', [Reflection.BindingFlags]'NonPublic,Instance').GetValue($tip)
+$dialog = New-Object System.Windows.Forms.Form
+[ordered]@{ level = (Get-QraAwarenessLevel); perMonitor = $script:QraPerMonitor; unit = [string](New-Font 10).Unit; registered = $registered
+    form = (Test-V2 $f.Handle); menu = (Test-V2 $menu.Handle); tip = (Test-V2 $tipHandle); dialog = (Test-V2 $dialog.Handle) } | ConvertTo-Json -Compress
+'@))
+        $r.level | Should -Be 2
+        $r.perMonitor | Should -BeTrue
+        $r.unit | Should -Be 'Pixel'
+        $r.registered | Should -BeTrue
+        foreach ($name in 'form', 'menu', 'tip', 'dialog') { $r.$name | Should -BeTrue -Because $name }
     }
     It 'QRA_DPI_MODE=system keeps the old system-aware behaviour: point fonts, no live rescale' {
         $r = Get-LastJson (Invoke-ChildPs ($script:DpiHead + "`$env:QRA_DPI_MODE = 'system'`r`n" + $script:DpiKit + @'
