@@ -73,6 +73,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Header analysis (`app/HeaderAnalysis.ps1`, `app/header_analysis.py`): a shortened (`Truncated`) header now preserves `HEADER_CUT` and always reaches `Look closer` (or `Problems`), never `No header flags`.
 
 ### Added
+- A Header check screen shows the verdict, short reasons, what was not checked and five expandable sections.
 - The inbox can check the headers of one release request. It reads them with your sign-in and changes nothing.
 - Only the request's identity hash and the header verdict are saved.
 - A request with an unexpected header object offers a report of property names and types, never values.

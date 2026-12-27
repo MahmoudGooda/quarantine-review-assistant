@@ -64,6 +64,7 @@ if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Loading the interfa
 . (Join-Path $PSScriptRoot 'ReleaseRequests.ps1')
 . (Join-Path $PSScriptRoot 'HostSetup.ps1')
 . (Join-Path $PSScriptRoot 'InboxState.ps1')
+. (Join-Path $PSScriptRoot 'InboxHeaderView.ps1')
 
 if ($ScreenshotDpi -gt 0) { Set-QraEmulatedDpi $ScreenshotDpi }
 elseif ($script:QraPerMonitor -and -not $NoAutoStart) { Set-QraEmulatedDpi (Get-QraMonitorDpi) }
@@ -454,6 +455,10 @@ function Sync-InboxLayout($Ctx) {
         }
         Sync-SetupLayout $Ctx
     }
+    if ($Ctx.HeaderVisible) {
+        foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') { $k[$name].Visible = $false }
+        Sync-InboxHeaderLayout $Ctx
+    }
     $k.Header.SetBounds(0, 0, $cw, $hh)
     $k.Title.SetBounds((S 20), (S 10), (S 200), (S 32))
     $setupW = S 56
@@ -677,6 +682,7 @@ function Clear-InboxHeader($Ctx) {
     }
     $Ctx.HeaderView = $null; $Ctx.HeaderKey = ''; $Ctx.HeaderShape = ''; $Ctx.HeaderPending = $false
     if ($Ctx.Phase -in 'HeaderLoading', 'HeaderFailed') { $Ctx.Phase = 'Ready' }
+    if ($Ctx.HeaderVisible) { Hide-InboxHeaderView $Ctx }
 }
 
 function Invoke-InboxHeaderCheck($Ctx) {
@@ -684,7 +690,8 @@ function Invoke-InboxHeaderCheck($Ctx) {
     $sel = @($Ctx.Rows | Where-Object { $Ctx.SelectedKeys -contains $_.Key })
     if ($sel.Count -ne 1 -or $sel[0].IsLocal -or -not (Test-RrIdentity ([string]$sel[0].Identity))) { return }
     $row = $sel[0]
-    $Ctx.HeaderView = $null; $Ctx.HeaderShape = ''; $Ctx.HeaderKey = [string]$row.Key; $Ctx.Phase = 'HeaderLoading'; $Ctx.BannerText = ''
+    Clear-InboxHeader $Ctx
+    $Ctx.HeaderKey = [string]$row.Key; $Ctx.Phase = 'HeaderLoading'; $Ctx.BannerText = ''
     # One pipeline at a time: a cancelled request drains first, then this one starts.
     if ($Ctx.Work) { $Ctx.HeaderPending = $true } else { Invoke-InboxHeaderStep $Ctx $row }
     Sync-InboxDetail $Ctx
@@ -698,13 +705,14 @@ function Invoke-InboxHeaderStep($Ctx, $Row) {
         $analysis = if ($response.Ok) { Get-QraHeaderAnalysis -Header $response.Header -Truncated:$response.Truncated -OrgDomains $RrDomains }
         [pscustomobject]@{ Response = $response; Analysis = $analysis }
     }
+    $domains = [string[]]@(Get-QraConfiguredDomain $Ctx.ConfigFile)
     try {
         $work = Invoke-RrStep $Ctx.Session $step @{
             RrModule = (Join-Path $script:InboxAppDir 'HeaderAnalysis.ps1'); RrIdentity = [string]$Row.Identity
-            RrDomains = [string[]]@(Get-QraConfiguredDomain $Ctx.ConfigFile)
+            RrDomains = $domains
         }
     } catch { $Ctx.Phase = 'HeaderFailed'; return }
-    $work | Add-Member -NotePropertyName Target -NotePropertyValue @{ Key = [string]$Row.Key; IdentityHash = [string]$Row.IdentityHash; TenantKey = [string]$Ctx.TenantKey }
+    $work | Add-Member -NotePropertyName Target -NotePropertyValue @{ HasDomains = [bool]$domains.Count; Key = [string]$Row.Key; IdentityHash = [string]$Row.IdentityHash; TenantKey = [string]$Ctx.TenantKey }
     $Ctx.Work = $work; $Ctx.WorkKind = 'header'; $Ctx.WorkSessionGen = $Ctx.SessionGen
 }
 
@@ -753,10 +761,11 @@ function Complete-InboxHeader($Ctx, $Work, $Result) {
         Save-InboxHeaderVerdict $Ctx $target.IdentityHash ''
     } else {
         $Ctx.Phase = 'Ready'; $Ctx.HeaderShape = ''
-        $Ctx.HeaderView = @{ Key = $target.Key; Analysis = $payload.Analysis; Header = [string]$response.Header; Truncated = [bool]$response.Truncated }
+        $Ctx.HeaderView = @{ Key = $target.Key; HasDomains = $target.HasDomains; Analysis = $payload.Analysis; Header = [string]$response.Header; Truncated = [bool]$response.Truncated }
         Save-InboxHeaderVerdict $Ctx $target.IdentityHash ([string]$payload.Analysis.verdict)
     }
     Sync-InboxRow $Ctx
+    if ($Ctx.HeaderView -and -not $Ctx.SetupVisible) { Show-InboxHeaderView $Ctx }
 }
 
 function Clear-InboxRemote($Ctx) {
@@ -1434,7 +1443,7 @@ function Initialize-InboxWindow {
         SessionGen = 0; ListGen = 0; WorkSessionGen = 0; WorkListGen = 0; ConnectState = 'idle'; PrevConnectState = $null
         SignInOld = @{}; SignInSeen = @{}; SignInLatest = [int64]0; SignInUntil = $null
         ConnectScript = $null; ListScript = $null; ClipboardWriter = $null
-        HeaderView = $null; HeaderKey = ''; HeaderShape = ''; HeaderPending = $false
+        HeaderView = $null; HeaderKey = ''; HeaderShape = ''; HeaderPending = $false; HeaderUi = $null; HeaderVisible = $false; HeaderOpen = ''
         Ctl = @{
             Header = $header; Title = $title; LblAuth = $lblAuth; BtnHdrSignIn = $btnHdrSignIn; LinkSetup = $linkSetup
             BtnRefresh = $btnRefresh; BtnAddFiles = $btnAddFiles; LblCapNotice = $lblCapNotice; BtnMore = $btnMore; MenuSignOut = $miSignOut
@@ -1496,6 +1505,10 @@ function Initialize-InboxWindow {
         if ($ctx.SetupVisible) {
             if ($e.KeyCode -eq 'Escape') { Hide-InboxSetup $ctx; $e.SuppressKeyPress = $true }
             if ($e.KeyCode -eq 'F5') { $ctx.Setup.Check.PerformClick(); $e.SuppressKeyPress = $true }
+            return
+        }
+        if ($ctx.HeaderVisible) {
+            if ($e.KeyCode -eq 'Escape') { Invoke-InboxHeaderCancel $ctx; $e.SuppressKeyPress = $true }
             return
         }
         if ($e.KeyCode -eq 'Escape' -and $ctx.MoreMenu.Visible) { $ctx.MoreMenu.Close(); $e.Handled = $true }
@@ -1695,6 +1708,7 @@ function Sync-SetupLayout($Ctx) {
 }
 
 function Show-InboxSetup($Ctx) {
+    if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }
     $Ctx.PendingSetup = $false
     if (-not $Ctx.Setup) { Initialize-InboxSetup $Ctx; Sync-SetupRow $Ctx }
     $Ctx.SetupVisible = $true

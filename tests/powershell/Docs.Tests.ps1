@@ -63,7 +63,7 @@ Describe 'Security-team documentation' {
         $sha = [Security.Cryptography.SHA256]::Create()
         try {
             $actual = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($section.Trim())))
-            $actual.Replace('-', '').ToLowerInvariant() | Should -Be '1fcdd50c25b5bbe15bdfdf366d1e8f9517008c298599457df4ed5598737d9eb1'
+            $actual.Replace('-', '').ToLowerInvariant() | Should -Be '236e600ce9452837696398f55edee637c340bce7dab79e1a4c9c2884e8244756'
         } finally { $sha.Dispose() }
     }
 

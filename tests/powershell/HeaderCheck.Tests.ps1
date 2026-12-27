@@ -185,7 +185,7 @@ Select-TestRow `$one
 Set-Mode 'slow'; Invoke-InboxHeaderCheck `$ctx
 Invoke-InboxAction `$ctx 'Cancel'
 `$out.Cancelled = Get-Snap
-Set-Mode 'ok'; Invoke-InboxHeaderCheck `$ctx
+Invoke-InboxHeaderCheck `$ctx   # the cancelled request may still be draining
 `$null = Wait-Until { -not `$ctx.Work -and `$ctx.HeaderView }
 `$out.AfterCancel = Get-Snap
 # Refresh while reading: one list load after the header request drains.
