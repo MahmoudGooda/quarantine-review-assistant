@@ -112,3 +112,65 @@ Describe 'Setup work and display' {
         }
     }
 }
+
+Describe 'Setup follow-up' {
+    BeforeEach { $ctx = Initialize-InboxWindow $TestDrive $TestDrive $TestDrive -NoAutoStart }
+    AfterEach { Close-InboxContext $ctx; $ctx.Form.Dispose() }
+    It 'restores the saved protection choice after compatibility and restart' {
+        $ctx.Checks=@()
+        Show-InboxSetup $ctx
+        $ctx.Setup.Protected.Checked=$true
+        $ctx.Setup.Compat.Checked=$true
+        $ctx.Setup.Reports.Checked=$false
+        (Read-QraHostSettings $ctx.SettingsPath).protected_client | Should -BeTrue
+        $ctx.Setup.Compat.Checked=$false
+        $ctx.Setup.Protected.Checked | Should -BeTrue
+        $ctx.Setup.Compat.Checked=$true
+        Close-InboxContext $ctx; $ctx.Form.Dispose()
+        $ctx=Initialize-InboxWindow $TestDrive $TestDrive $TestDrive -NoAutoStart
+        Show-InboxSetup $ctx
+        $ctx.Setup.Compat.Checked | Should -BeFalse
+        $ctx.Setup.Protected.Checked | Should -BeTrue
+        $ctx.Setup.Reports.Checked | Should -BeFalse
+    }
+    It 'distinguishes unconfirmed Sandbox and shows restart' {
+        Sync-InboxReadiness $ctx @((New-Check sandbox Sandbox WARN Unknown Install),(New-Check reboot Restart WARN Pending 'Restart now'))
+        Show-InboxSetup $ctx
+        $ctx.Setup.Rows[0].Status.Text | Should -Match 'Could not confirm'
+        $ctx.Setup.Rows[0].Action.Text | Should -Be 'Enable Sandbox'
+        $ctx.Setup.Rows[1].Status.Text | Should -Match 'pending'
+    }
+    It 'explains blockers and warnings within the word budget' {
+        $ctx.ModuleInstalled=$false
+        Sync-InboxReadiness $ctx @(
+            New-Check edition Windows FAIL 'Windows Home' $null $true
+            New-Check virt Virtualization FAIL 'Disabled in BIOS/UEFI' $null $true
+            New-Check res Resources WARN '2 GB RAM, 4 logical CPUs, 21 GB free'
+            New-Check sandbox Sandbox WARN Unknown Install
+            New-Check python Python FAIL Missing Download $true
+            New-Check psengine PowerShell WARN Store 'How?'
+            New-Check reboot Restart WARN Pending 'Restart now'
+            New-Check folder Folder FAIL 'Inside a cloud-synced folder' $null $true
+        )
+        Show-InboxSetup $ctx
+        $text=($ctx.Setup.Rows.Status.Text -join ' ')
+        foreach ($term in 'BIOS','Pro','Low memory','cloud') { $text | Should -Match $term }
+        $all = @($ctx.Setup.Left.Controls.Text)+@($ctx.Setup.Right.Controls.Text)+@($ctx.Ctl.LblFooter.Text,'Setup Back to inbox Not signed in Sign in')
+        ([regex]::Matches(($all -join ' '),'\S*[\p{L}\d]\S*')).Count | Should -BeLessOrEqual 90
+    }
+    It 'defers automatic Setup during <phase> and rechecks blockers' -ForEach @('SigningIn','Loading' | ForEach-Object { @{phase=$_} }) {
+        $ctx.Phase=$phase
+        Sync-InboxReadiness $ctx @((New-Check python Python FAIL Missing Download $true)) -Automatic
+        $ctx.SetupVisible | Should -BeFalse
+        $ctx.Phase='Ready'
+        Step-InboxSetup $ctx
+        $ctx.SetupVisible | Should -BeTrue
+        Hide-InboxSetup $ctx
+        $ctx.Phase=$phase
+        Sync-InboxReadiness $ctx @((New-Check python Python FAIL Missing Download $true)) -Automatic
+        Sync-InboxReadiness $ctx @((New-Check python Python OK Ready))
+        $ctx.Phase='Ready'
+        Step-InboxSetup $ctx
+        $ctx.SetupVisible | Should -BeFalse
+    }
+}

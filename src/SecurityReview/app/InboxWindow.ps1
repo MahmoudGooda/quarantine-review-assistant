@@ -1246,7 +1246,7 @@ function Initialize-InboxSetup($Ctx) {
         Back=New-QraButton 'Back to inbox' 'Link'
         Check=New-QraButton 'Check again' 'Secondary' $QraGlyph.Refresh
         Shortcut=New-QraButton 'Create desktop shortcut' 'Secondary' $QraGlyph.Link
-        Reports=New-QraCheckBox 'Save reports to Reports folder'
+        Reports=New-QraCheckBox 'Save reports'
         Protected=New-QraCheckBox 'Protected Client mode'
         Compat=New-QraCheckBox 'Compatibility mode (weaker isolation)'
         Progress=[Windows.Forms.ProgressBar]::new() }
@@ -1289,11 +1289,15 @@ function Save-InboxOption($Ctx) {
     $Ctx.SavingOptions = $true
     $v = $Ctx.Setup
     try {
-        $Ctx.CompatibilityMode = $v.Compat.Checked
-        if ($v.Compat.Checked) { $v.Protected.Checked = $false }
-        $v.Protected.Enabled = -not $v.Compat.Checked
-        $Ctx.Settings = @{save_reports=$v.Reports.Checked;protected_client=$v.Protected.Checked}
-        Write-QraHostSettings $Ctx.SettingsPath $v.Reports.Checked $v.Protected.Checked
+        if ($Ctx.CompatibilityMode -ne $v.Compat.Checked) {
+            $Ctx.CompatibilityMode = $v.Compat.Checked
+            $v.Protected.Enabled = -not $Ctx.CompatibilityMode
+            $v.Protected.Checked = $v.Protected.Enabled -and $Ctx.Settings.protected_client
+            return
+        }
+        $Ctx.Settings.save_reports = $v.Reports.Checked
+        if (-not $Ctx.CompatibilityMode) { $Ctx.Settings.protected_client = $v.Protected.Checked }
+        Write-QraHostSettings $Ctx.SettingsPath $v.Reports.Checked $Ctx.Settings.protected_client
         $v.Error.Text = ''
     } catch { $v.Error.Text = 'Could not save settings. Check folder permissions.' }
     finally { $Ctx.SavingOptions = $false }
@@ -1342,6 +1346,7 @@ function Sync-SetupLayout($Ctx) {
 }
 
 function Show-InboxSetup($Ctx) {
+    $Ctx.PendingSetup = $false
     if (-not $Ctx.Setup) { Initialize-InboxSetup $Ctx; Sync-SetupRow $Ctx }
     $Ctx.SetupVisible = $true
     $Ctx.Ctl.Title.Text = 'Setup'; $Ctx.Ctl.LinkSetup.Visible = $false
@@ -1367,38 +1372,67 @@ function Sync-InboxReadiness($Ctx, $Checks, [switch]$Automatic) {
     $Ctx.SetupBlocking = $Ctx.Blockers -gt 0
     if ($Ctx.Setup) { Sync-SetupRow $Ctx }
     Sync-InboxDetail $Ctx
-    if ($Automatic -and $Ctx.SetupBlocking -and -not $Ctx.SetupVisible) { Show-InboxSetup $Ctx }
+    if ($Automatic) { $Ctx.PendingSetup = $Ctx.SetupBlocking }
+    Show-PendingSetup $Ctx
+}
+
+function Show-PendingSetup($Ctx) {
+    if (-not $Ctx.PendingSetup -or $Ctx.Phase -in 'SigningIn','Loading' -or $Ctx.WorkKind -in 'connect','list') { return }
+    $Ctx.PendingSetup = $false
+    if ($Ctx.SetupBlocking -and -not $Ctx.SetupVisible) { Show-InboxSetup $Ctx }
 }
 
 function Sync-SetupRow($Ctx) {
     $v = $Ctx.Setup
     foreach ($row in $v.Rows) { foreach ($control in $row.Values) { $control.Dispose() } }
     $v.Rows = @()
-    $names = @{edition='Windows';virt='Virtualization';res='Resources';sandbox='Windows Sandbox';python='Python';psengine='PowerShell';module='Exchange module';folder='Tool folder';reboot='Restart';display='Display'}
-    $rows = @($Ctx.Checks | Where-Object { ($_.Id -ne 'folder' -or $_.Status -ne 'OK') -and $_.Id -ne 'reboot' })
+    $names = @{edition='Windows';virt='Virtualization';res='Resources';sandbox='Windows Sandbox';python='Python';psengine='PowerShell';module='Exchange module';folder='Tool folder';reboot='Windows';display='Display'}
+    $rows = @($Ctx.Checks | Where-Object { $_ -and ($_.Id -ne 'folder' -or $_.Status -ne 'OK') })
     if ($rows.Count) {
         $rows += if ($Ctx.ModuleInstalled) { New-Check 'module' '' OK 'Optional, ready' }
-            else { New-Check 'module' '' INFO 'Not installed (optional)' 'Install' }
+            else { New-Check 'module' '' INFO 'Missing (optional)' 'Install' }
     }
     $hasPrimary = $false
     foreach ($item in $rows) {
         $name = $names[$item.Id]; if (-not $name) { $name = $item.Name }
         $action = [string]$item.Action
         $text = 'Ready'
-        if ($item.Status -ne 'OK') { $text = 'Check details' }
-        if ($item.Blocking) { $text = 'Not ready' }
+        if ($item.Status -ne 'OK') { $text = 'Could not confirm' }
+        if ($item.Blocking) { $text = 'Check failed' }
         switch ($item.Id) {
             module { $text = $item.Detail }
             python { if ($item.Blocking) { $text = 'Missing' } }
             sandbox {
-                if ($action -eq 'Install') { $action = 'Enable Sandbox'; $text = 'Not enabled' }
+                if ($action -eq 'Install') { $action = 'Enable Sandbox'; $text = if ($item.Status -eq 'WARN') { 'Could not confirm' } else { 'Not enabled' } }
                 elseif ($action) { $text = 'Restart pending' }
                 elseif ($item.Blocking) { $text = 'Unavailable' }
             }
-            folder { $text = 'Move to a local folder' }
-            edition { if ($item.Blocking) { $text = 'Unsupported' } }
+            reboot { $text = 'Restart pending' }
+            checks { $text = 'Checks incomplete. Retry.' }
+            running { $text = 'Already open' }
+            display { $text = 'Basic display mode' }
+            folder { $text = if ($item.Blocking) { 'Cloud-synced folder' } else { 'Network folder' } }
+            edition {
+                if ($item.Detail -match '1903') { $text = 'Needs Windows 10 1903 or later' }
+                elseif ($item.Blocking) { $text = 'Needs Pro, Enterprise or Education' }
+            }
+            virt {
+                if ($item.Detail -match 'nested') { $text = 'Needs nested virtualization' }
+                elseif ($item.Blocking) { $text = 'Turned off in BIOS/UEFI' }
+            }
+            res {
+                if ($item.Status -eq 'WARN') {
+                    $low = @(
+                        if ($item.Detail -match '^([0-9.,]+) GB RAM' -and [double]$Matches[1].Replace(',','.') -lt 4) { 'Low memory' }
+                        if ($item.Detail -match '(\d+) logical CPUs' -and [int]$Matches[1] -lt 2) { 'One CPU' }
+                        if ($item.Detail -match '([0-9.,]+) GB free' -and [double]$Matches[1].Replace(',','.') -lt 1) { 'Low disk' }
+                    )
+                    if ($low.Count) { $text = $low -join ', ' }
+                }
+            }
             psengine {
-                if ($action -eq 'How?') { $text = 'Store install. Sandbox uses 5.1.' }
+                if ($item.Blocking) { $text = 'No supported engine' }
+                elseif ($action -eq 'How?') { $text = 'Store version. Using 5.1.' }
                 elseif ($item.Detail -match '([\d.]+) is below') { $text = "$($Matches[1]) is older than 7.6. Using 5.1." }
                 elseif ($item.Status -eq 'OK') { $text = if ($item.Detail -match 'PowerShell ([\d.]+) ') { "$($Matches[1]) ready" } else { '5.1 ready' } }
             }
@@ -1443,7 +1477,7 @@ function Sync-SetupProgress($Ctx) {
     } elseif ($busy) { $Ctx.SetupMessage }
     elseif ($n) {
         $v.Summary.ForeColor = $C.Danger
-        "Fix $n item$(if ($n -gt 1) {'s'}) before analyzing."
+        "$n blocking issue$(if ($n -gt 1) {'s'})"
     } elseif ($null -eq $Ctx.Checks) { 'Checking this PC...' }
     else { 'Ready to analyze.' }
     $v.Summary.Text = $msg; $v.Summary.AccessibleName = $msg
@@ -1507,6 +1541,7 @@ function Invoke-SetupAction($Ctx, [string]$Action, [switch]$Automatic) {
 }
 
 function Step-InboxSetup($Ctx) {
+    Show-PendingSetup $Ctx
     $work = $Ctx.SetupWork
     if (-not $work) { return }
     if (-not (Test-QraWork $work)) { Sync-SetupProgress $Ctx; return }

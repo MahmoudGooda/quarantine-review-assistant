@@ -6,6 +6,10 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- Compatibility mode leaves your saved Protected Client choice intact and restores it when you switch back.
+- Setup distinguishes an unconfirmed Sandbox installation from a disabled one.
+- Setup shows the cause of warnings and blockers, including pending Windows restarts.
+- Automatic Setup waits for sign-in and message loading to finish and opens only if analysis is still blocked.
 - Sender domains with an underscore inside a label keep their look-alike and reply-address warnings.
 - Malformed sender domains remain visible for review. They cannot establish ownership or alignment.
 - Exchange errors inside nested exceptions now identify expired sessions, permission failures and cancelled sign-ins. Other AADSTS codes take priority over generic token text.
