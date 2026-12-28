@@ -80,6 +80,7 @@ After **Analyze**, the review opens on **Decision**:
    **Delete and block** decision. When only sender authentication failed, the Sandbox window does not list the sender; recording that decision adds the sender to the saved block list.
 6. **Record decision** (bottom of the left column, in view on every tab): saves the decision, your answers, a note and the full report, and adds a line to
    `Reports\decisions-log.csv` as an audit trail. **Copy block list** on the host requires a completed decision matching the SHA-256 of the single incoming package.
+   The test inbox copies one tab and batch at a time, values only, after the same check.
    **Open decisions log** opens the CSV in Notepad. Older rows may contain spreadsheet formulas. Use the text view for logs carried over from earlier versions.
 
 Confidence shows how strongly the offline evidence and Microsoft's verdict agree. No static review can be 100%;
@@ -212,6 +213,7 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\header_analysis.py` | Header, authentication and sender ownership rules (standard library only) |
 | `app\HeaderAnalysis.ps1` | The same header rules for the host, used by the inbox header check |
 | `app\BlockList.ps1` | Verifies a decision and prepares block values for the host |
+| `app\InboxBlockView.ps1` | The block list screen of the test inbox |
 | `app\InboxHeaderView.ps1` | The Header check screen of the test inbox |
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |

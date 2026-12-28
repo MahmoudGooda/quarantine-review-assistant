@@ -450,7 +450,7 @@ Sync-InboxView `$ctx
         if (-not $json) { throw ('Child printed no JSON: ' + ($raw -join ' | ')) }
         $r = $json | ConvertFrom-Json
         $r.One | Should -Be 'Copy block list'
-        $r.OneOn | Should -BeFalse
+        $r.OneOn | Should -BeTrue
         $r.TwoShown | Should -BeTrue
         $r.Two | Should -Be 'Check headers'
         $r.TwoOn | Should -BeTrue

@@ -18,7 +18,6 @@ $script:InboxVersion = '2.3.5'
 $script:InboxQuarantineUrl = 'https://security.microsoft.com/quarantine'
 # QRA-TEMP: DeferredActions
 $script:QraDeferredHelp = @{
-    CopyBlockList = 'Block list view is deferred until Step 5.'
     Sandbox       = 'Sandbox launch and queue are deferred until Step 6.'
 }
 
@@ -65,6 +64,7 @@ if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Loading the interfa
 . (Join-Path $PSScriptRoot 'HostSetup.ps1')
 . (Join-Path $PSScriptRoot 'InboxState.ps1')
 . (Join-Path $PSScriptRoot 'InboxHeaderView.ps1')
+. (Join-Path $PSScriptRoot 'InboxBlockView.ps1')
 
 if ($ScreenshotDpi -gt 0) { Set-QraEmulatedDpi $ScreenshotDpi }
 elseif ($script:QraPerMonitor -and -not $NoAutoStart) { Set-QraEmulatedDpi (Get-QraMonitorDpi) }
@@ -117,7 +117,6 @@ function Get-InboxTextWidth([string]$Text, $Font) {
 
 function Get-InboxDeferredReason([string]$Action) {
     switch ($Action) {
-        'Copy block list'                                 { return $script:QraDeferredHelp.CopyBlockList }
         { $_ -in 'Analyze in Sandbox', 'Reopen Sandbox' } { return $script:QraDeferredHelp.Sandbox }
         default                                           { return '' }
     }
@@ -459,8 +458,12 @@ function Sync-InboxLayout($Ctx) {
         foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') { $k[$name].Visible = $false }
         Sync-InboxHeaderLayout $Ctx
     }
+    if ($Ctx.BlockVisible) {
+        foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') { $k[$name].Visible = $false }
+        Sync-InboxBlockLayout $Ctx
+    }
     $k.Header.SetBounds(0, 0, $cw, $hh)
-    $k.Title.SetBounds((S 20), (S 10), (S 200), (S 32))
+    $k.Title.SetBounds((S 20), (S 10), (S $(if ($Ctx.BlockVisible) { 320 } else { 200 })), (S 32))
     $setupW = S 56
     $k.LinkSetup.SetBounds(($cw - $setupW - $pad), (S 13), $setupW, (S 26))
     $hdrBtnW = S 84
@@ -770,6 +773,7 @@ function Complete-InboxHeader($Ctx, $Work, $Result) {
 
 function Clear-InboxRemote($Ctx) {
     Clear-InboxHeader $Ctx
+    if ($Ctx.BlockVisible -and $Ctx.Block.Key -notlike 'local:*') { Hide-InboxBlockView $Ctx }
     Clear-InboxFilter $Ctx
     $Ctx.RemoteRows = @()
     $Ctx.SelectedKeys = @($Ctx.SelectedKeys | Where-Object { $_ -like 'local:*' })
@@ -1040,6 +1044,7 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
         'Sign in'                  { Invoke-InboxConnect $Ctx }
         'Try again'                { if ($Ctx.Phase -eq 'HeaderFailed') { Invoke-InboxHeaderCheck $Ctx } else { Invoke-InboxListLoad $Ctx } }
         'Check headers'            { Invoke-InboxHeaderCheck $Ctx }
+        'Copy block list'          { Show-InboxBlockView $Ctx }
         'Copy report'              {
             if ($Ctx.ClipboardWriter) { & $Ctx.ClipboardWriter $Ctx.HeaderShape } else { [Windows.Forms.Clipboard]::SetText($Ctx.HeaderShape) }
             $Ctx.BannerText = 'Report copied. It holds names and types only.'
@@ -1445,6 +1450,7 @@ function Initialize-InboxWindow {
         SessionGen = 0; ListGen = 0; WorkSessionGen = 0; WorkListGen = 0; ConnectState = 'idle'; PrevConnectState = $null
         SignInOld = @{}; SignInSeen = @{}; SignInLatest = [int64]0; SignInUntil = $null
         ConnectScript = $null; ListScript = $null; ClipboardWriter = $null
+        BlockUi = $null; Block = $null; BlockVisible = $false
         HeaderView = $null; HeaderKey = ''; HeaderShape = ''; HeaderPending = $false; HeaderUi = $null; HeaderVisible = $false; HeaderOpen = ''
         Ctl = @{
             Header = $header; Title = $title; LblAuth = $lblAuth; BtnHdrSignIn = $btnHdrSignIn; LinkSetup = $linkSetup
@@ -1509,6 +1515,10 @@ function Initialize-InboxWindow {
             if ($e.KeyCode -eq 'F5') { $ctx.Setup.Check.PerformClick(); $e.SuppressKeyPress = $true }
             return
         }
+        if ($ctx.BlockVisible) {
+            if ($e.KeyCode -eq 'Escape') { Invoke-InboxBlockClose $ctx; $e.SuppressKeyPress = $true }
+            return
+        }
         if ($ctx.HeaderVisible) {
             if ($e.KeyCode -eq 'Escape') { Invoke-InboxHeaderCancel $ctx; $e.SuppressKeyPress = $true }
             return
@@ -1534,6 +1544,7 @@ function Initialize-InboxWindow {
 function Close-InboxContext($Ctx) {
     if (-not $Ctx) { return }
     $Ctx.HeaderView = $null; $Ctx.HeaderShape = ''
+    Stop-InboxBlockWork $Ctx
     Clear-InboxFilter $Ctx
     if ($Ctx.CleanupWork -and $script:UiNative) {
         [QraUi.Native]::FinishWorker($Ctx.CleanupWork.Handle,$Ctx.CleanupWork.PowerShell,$Ctx.CleanupWork.PowerShell.Runspace)
@@ -1711,6 +1722,7 @@ function Sync-SetupLayout($Ctx) {
 
 function Show-InboxSetup($Ctx) {
     if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }
+    if ($Ctx.BlockVisible) { Hide-InboxBlockView $Ctx }
     $Ctx.PendingSetup = $false
     if (-not $Ctx.Setup) { Initialize-InboxSetup $Ctx; Sync-SetupRow $Ctx }
     $Ctx.SetupVisible = $true
@@ -1742,7 +1754,7 @@ function Sync-InboxReadiness($Ctx, $Checks, [switch]$Automatic) {
 }
 
 function Show-PendingSetup($Ctx) {
-    if (-not $Ctx.PendingSetup -or $Ctx.Phase -in 'SigningIn','Loading','HeaderLoading' -or $Ctx.WorkKind -in 'connect','list','header') { return }
+    if (-not $Ctx.PendingSetup -or $Ctx.BlockVisible -or $Ctx.Phase -in 'SigningIn','Loading','HeaderLoading' -or $Ctx.WorkKind -in 'connect','list','header') { return }
     $Ctx.PendingSetup = $false
     if ($Ctx.SetupBlocking -and -not $Ctx.SetupVisible) { Show-InboxSetup $Ctx }
 }
