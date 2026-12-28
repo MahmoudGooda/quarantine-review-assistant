@@ -41,7 +41,7 @@ function Initialize-InboxBlockView($Ctx) {
 }
 
 # The controls that depend on the model: rebuilt when the values change.
-function Initialize-InboxBlockRows($Ctx) {
+function Initialize-InboxBlockRow($Ctx) {
     $v = $Ctx.BlockUi; $body = $v.Body; $model = $Ctx.Block.Model
     foreach ($control in $v.Dynamic) { $control.Dispose() }
     $v.Groups = @(); $v.Note = $null; $v.LeftHead = $null; $v.LeftList = $null
@@ -181,23 +181,23 @@ function Show-InboxBlockView($Ctx) {
     Clear-InboxHeader $Ctx
     if (-not $Ctx.BlockUi) { Initialize-InboxBlockView $Ctx }
     $subject = if ($record.subject) { [string]$record.subject } else { [string]$row.Subject }
-    $sender = if ($record.sender) { [string]$record.sender } else { [string]$record.iocs.sender }
+    $from = if ($record.sender) { [string]$record.sender } else { [string]$record.iocs.sender }
     $present = @($Ctx.LocalItems | Where-Object { $_.Sha256 -eq $row.Sha256 }).Count
     $Ctx.Block = @{ Key = [string]$row.Key; Hash = [string]$row.Sha256; Model = $model; Copied = @{}; State = $(if ($present) { 'ready' } else { 'missing' })
         Work = $null; Button = $null; Timer = $null
-        Subject = Format-QraMessageText $subject; Sender = $(if ($sender) { Format-QraLeftOutValue $sender } else { '' }) }
+        Subject = Format-QraMessageText $subject; Sender = $(if ($from) { Format-QraLeftOutValue $from } else { '' }) }
     $Ctx.BlockVisible = $true
     $v = $Ctx.BlockUi
     $Ctx.Ctl.Title.Text = 'Decision: Delete and block'; $Ctx.Ctl.Title.AutoSize = $false
     $Ctx.Form.Text = "Quarantine Review Assistant $script:InboxVersion - Block list"
-    Initialize-InboxBlockRows $Ctx
+    Initialize-InboxBlockRow $Ctx
     $v.Panel.Visible = $true; $v.Panel.BringToFront()
     Sync-InboxLayout $Ctx
     Sync-InboxBlockState $Ctx
     [void]$v.Back.Focus()
 }
 
-function Stop-InboxBlockWork($Ctx) {
+function Clear-InboxBlockWork($Ctx) {
     $b = $Ctx.Block
     if (-not $b) { return }
     if ($b.Timer) { $b.Timer.Stop(); $b.Timer.Dispose(); $b.Timer = $null }
@@ -205,7 +205,7 @@ function Stop-InboxBlockWork($Ctx) {
 }
 
 function Hide-InboxBlockView($Ctx) {
-    Stop-InboxBlockWork $Ctx
+    Clear-InboxBlockWork $Ctx
     $Ctx.BlockVisible = $false; $Ctx.Block = $null
     $v = $Ctx.BlockUi
     if (-not $v) { return }
@@ -224,7 +224,7 @@ function Invoke-InboxBlockClose($Ctx) {
 }
 
 # The check runs on its own runspace; $Button is the batch to copy afterwards, or nothing to refresh the screen.
-function Start-InboxBlockCheck($Ctx, $Button) {
+function Invoke-InboxBlockCheck($Ctx, $Button) {
     $b = $Ctx.Block
     if ($b.Work) { return }
     $b.Button = $Button; $b.State = 'checking'
@@ -238,7 +238,7 @@ function Start-InboxBlockCheck($Ctx, $Button) {
 }
 
 function Invoke-InboxBlockCopy($Ctx, $Button) {
-    if ($Ctx.Block -and $Ctx.Block.State -in 'ready', 'busy') { Start-InboxBlockCheck $Ctx $Button }
+    if ($Ctx.Block -and $Ctx.Block.State -in 'ready', 'busy') { Invoke-InboxBlockCheck $Ctx $Button }
 }
 
 function Invoke-InboxBlockRefresh($Ctx) {
@@ -250,7 +250,7 @@ function Invoke-InboxBlockRefresh($Ctx) {
         Sync-InboxRow $Ctx
         return
     }
-    Start-InboxBlockCheck $Ctx $null
+    Invoke-InboxBlockCheck $Ctx $null
 }
 
 function Step-InboxBlockWork($Ctx) {
@@ -262,7 +262,7 @@ function Step-InboxBlockWork($Ctx) {
     $model = if (-not $result.Error) { @($result.Output | Where-Object { $_ -and $_.PSObject.Properties['Signature'] }) | Select-Object -Last 1 }
     if (-not $b.Button) {
         $b.Copied = @{}
-        if ($model) { $b.Model = $model; $b.State = 'ready'; Initialize-InboxBlockRows $Ctx; Sync-InboxBlockLayout $Ctx }
+        if ($model) { $b.Model = $model; $b.State = 'ready'; Initialize-InboxBlockRow $Ctx; Sync-InboxBlockLayout $Ctx }
         else { $b.State = 'missing' }
     } elseif (-not $model -or $model.Signature -cne $b.Model.Signature -or @($Ctx.SelectedKeys).Count -ne 1 -or $Ctx.SelectedKeys[0] -ne $b.Key) {
         $b.Copied = @{}; $b.State = 'stale'

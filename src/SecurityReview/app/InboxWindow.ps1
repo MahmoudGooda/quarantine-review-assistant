@@ -917,7 +917,7 @@ function Invoke-InboxSignOut($Ctx) {
 }
 
 # A cancelled or superseded request has drained: start what the user asked for meanwhile.
-function Start-InboxPending($Ctx) {
+function Invoke-InboxPending($Ctx) {
     if ($Ctx.RefreshPending) { $Ctx.RefreshPending = $false; Invoke-InboxListLoad $Ctx }
     elseif ($Ctx.HeaderPending) {
         $Ctx.HeaderPending = $false
@@ -959,11 +959,11 @@ function Step-InboxSessionWork($Ctx) {
         $w.Result = $null   # the window keeps the only reference to the header
         if ($w.Session.Runspace.RunspaceStateInfo.State -eq 'Opened') { $w.Session.Runspace.SessionStateProxy.SetVariable('RrIdentity','') }
         if (-not $w.Cancelled -and $ws -eq $Ctx.SessionGen) { Complete-InboxHeader $Ctx $w $res }
-        else { Start-InboxPending $Ctx }
+        else { Invoke-InboxPending $Ctx }
         return
     }
     if ($w.Cancelled -or $ws -ne $Ctx.SessionGen -or ($kind -eq 'list' -and $wl -ne $Ctx.ListGen)) {
-        Start-InboxPending $Ctx
+        Invoke-InboxPending $Ctx
         return
     }
     if ($kind -eq 'connect') {
@@ -1544,7 +1544,7 @@ function Initialize-InboxWindow {
 function Close-InboxContext($Ctx) {
     if (-not $Ctx) { return }
     $Ctx.HeaderView = $null; $Ctx.HeaderShape = ''
-    Stop-InboxBlockWork $Ctx
+    Clear-InboxBlockWork $Ctx
     Clear-InboxFilter $Ctx
     if ($Ctx.CleanupWork -and $script:UiNative) {
         [QraUi.Native]::FinishWorker($Ctx.CleanupWork.Handle,$Ctx.CleanupWork.PowerShell,$Ctx.CleanupWork.PowerShell.Runspace)

@@ -16,7 +16,7 @@ BeforeAll {
         }
     }
 
-    function New-Case([hashtable]$Iocs, [string]$Name = 'one.eml', [string]$Decision = 'Delete and block', [string]$Root = '') {
+    function Get-TestCase([hashtable]$Iocs, [string]$Name = 'one.eml', [string]$Decision = 'Delete and block', [string]$Root = '') {
         if (-not $Root) { $Root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')) }
         $inc = Join-Path $Root 'Incoming'; $rep = Join-Path $Root 'Reports'
         New-Item -ItemType Directory -Force -Path $inc, $rep | Out-Null
@@ -27,7 +27,7 @@ BeforeAll {
         $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $rep "Decision-$Name.json") -Encoding UTF8
         [pscustomobject]@{ Root = $Root; Incoming = $inc; Reports = $rep; File = $file; Hash = $hash; Record = (Read-DecisionMap $rep)[$hash] }
     }
-    function New-Iocs([int]$Links = 1, [int]$Hashes = 1) {
+    function Get-TestIoc([int]$Links = 1, [int]$Hashes = 1) {
         @{ sender = 'billing@invoice-pay.example'; sender_domain = 'invoice-pay.example'
            domains = @(if ($Links) { 1..$Links | ForEach-Object { "l$_.bad.example" } }); urls = @()
            sha256 = @(if ($Hashes) { 1..$Hashes | ForEach-Object { '{0:x64}' -f $_ } }); not_blocked = @() }
@@ -40,9 +40,9 @@ Describe 'Old launcher output' {
         '{"org_domains":["corp.example"]}' | Set-Content -LiteralPath $ConfigFile
     }
     It 'is unchanged for two verified decisions with a left-out value' {
-        $a = New-Case @{ sender = 'Billing@invoice-pay.example'; sender_domain = 'invoice-pay.example'; domains = @('files.invoice-pay.example', 'corp.example')
+        $a = Get-TestCase @{ sender = 'Billing@invoice-pay.example'; sender_domain = 'invoice-pay.example'; domains = @('files.invoice-pay.example', 'corp.example')
             urls = @('hxxps://files[.]invoice-pay[.]example/inv', 'hxxp://files[.]invoice-pay[.]example:8443/inv'); sha256 = @('A' * 64); not_blocked = @() }
-        $b = New-Case @{ sender = 'ship@parcel.example'; sender_domain = 'parcel.example'; domains = @(); urls = @(); sha256 = @(); not_blocked = @() } 'two.eml' 'Delete and block' $a.Root
+        $b = Get-TestCase @{ sender = 'ship@parcel.example'; sender_domain = 'parcel.example'; domains = @(); urls = @(); sha256 = @(); not_blocked = @() } 'two.eml' 'Delete and block' $a.Root
         $expected = @(
             '# Block list from Quarantine Review Assistant - 2 decisions, newest recorded 2026-12-24 10:00'
             '# Paste into Defender > Policies & rules > Threat policies > Tenant Allow/Block Lists (block).', ''
@@ -67,7 +67,7 @@ Describe 'Block model' {
         @{ Count = 0; Labels = '' }, @{ Count = 1; Labels = 'Copy' }, @{ Count = 20; Labels = 'Copy' }, @{ Count = 21; Labels = 'Copy 1-20,Copy 21-21' },
         @{ Count = 23; Labels = 'Copy 1-20,Copy 21-23' }, @{ Count = 40; Labels = 'Copy 1-20,Copy 21-40' }, @{ Count = 41; Labels = 'Copy 1-20,Copy 21-40,Copy 41-41' }
     ) {
-        $m = Get-QraBlockModel (New-Case (New-Iocs -Links $Count)).Record $ConfigFile
+        $m = Get-QraBlockModel (Get-TestCase (Get-TestIoc -Links $Count)).Record $ConfigFile
         $urls = @($m.Groups | Where-Object Name -eq 'URLs')
         @($urls.Batches.Label) -join ',' | Should -Be $Labels
         @($urls | ForEach-Object Batches | ForEach-Object Values).Count | Should -Be $Count
@@ -75,7 +75,7 @@ Describe 'Block model' {
     }
 
     It 'batches each tab on its own and keeps the order' {
-        $m = Get-QraBlockModel (New-Case (New-Iocs -Links 2 -Hashes 23)).Record $ConfigFile
+        $m = Get-QraBlockModel (Get-TestCase (Get-TestIoc -Links 2 -Hashes 23)).Record $ConfigFile
         @($m.Groups.Name) -join ',' | Should -Be 'Domains and addresses,URLs,Files'
         @($m.Groups[0].Batches.Label) -join ',' | Should -Be 'Copy'
         @($m.Groups[2].Batches.Label) -join ',' | Should -Be 'Copy 1-20,Copy 21-23'
@@ -83,10 +83,10 @@ Describe 'Block model' {
     }
 
     It 'holds exactly the values of the old launcher text, shows them defanged and never offers a left-out value' {
-        $iocs = New-Iocs -Links 2
+        $iocs = Get-TestIoc -Links 2
         $iocs.urls = @('hxxp://l1[.]bad[.]example:8443/x', 'hxxps://l1[.]bad[.]example/Path')
         $iocs.domains += 'mail.corp.example'
-        $case = New-Case $iocs
+        $case = Get-TestCase $iocs
         $m = Get-QraBlockModel $case.Record $ConfigFile
         $copied = @($m.Groups | ForEach-Object { $_.Batches } | ForEach-Object { $_.Values })
         $legacy = @((Get-BlockListText $case.Record) -split "`r`n" | Where-Object { $_ -and $_ -notlike '#*' })
@@ -99,13 +99,13 @@ Describe 'Block model' {
     }
 
     It 'gives the reason and no groups when nothing may be blocked' {
-        $m = Get-QraBlockModel (New-Case @{ sender = 'a@corp.example'; sender_domain = 'corp.example'; domains = @(); urls = @(); sha256 = @() }).Record $ConfigFile
+        $m = Get-QraBlockModel (Get-TestCase @{ sender = 'a@corp.example'; sender_domain = 'corp.example'; domains = @(); urls = @(); sha256 = @() }).Record $ConfigFile
         $m.Groups.Count | Should -Be 0
         $m.Reason | Should -Be 'No blockable values (all protected or none found).'
     }
 
     It 'is nothing for another decision' {
-        Get-QraBlockModel (New-Case (New-Iocs) 'keep.eml' 'Keep in quarantine').Record $ConfigFile | Should -BeNullOrEmpty
+        Get-QraBlockModel (Get-TestCase (Get-TestIoc) 'keep.eml' 'Keep in quarantine').Record $ConfigFile | Should -BeNullOrEmpty
     }
 
     It 'explains the Defender steps in short lines and never says to submit for you' {
@@ -118,7 +118,7 @@ Describe 'Verification before a copy' {
     BeforeEach {
         $script:ConfigFile = Join-Path $TestDrive 'org.json'
         '{"org_domains":["corp.example"]}' | Set-Content -LiteralPath $ConfigFile
-        $script:case = New-Case (New-Iocs -Links 3)
+        $script:case = Get-TestCase (Get-TestIoc -Links 3)
         $script:shown = (Get-QraBlockModel $case.Record $ConfigFile).Signature
         function Get-Now { Get-QraVerifiedBlockModel $case.Incoming $case.Reports $ConfigFile $case.Hash }
     }
