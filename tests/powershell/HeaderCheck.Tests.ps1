@@ -300,6 +300,124 @@ Close-InboxContext `$ctx
     }
 }
 
+Describe 'Pending work after a cancelled request drains' {
+    BeforeAll {
+        $work = Join-Path $TestDrive ('pw-' + [guid]::NewGuid().ToString('N'))
+        foreach ($d in 'Incoming', 'Reports', 'State') { New-Item -ItemType Directory -Force -Path (Join-Path $work $d) | Out-Null }
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:QRA_DPI_MODE = 'system'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. '$script:AppDir\InboxWindow.ps1' -NoAutoStart
+
+function Wait-Settled([int]`$Ms = 5000) {
+    `$sw = [Diagnostics.Stopwatch]::StartNew()
+    while (`$sw.ElapsedMilliseconds -lt `$Ms) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Step-InboxSessionWork `$ctx
+        if (-not `$ctx.Work -and -not `$ctx.HeaderPending -and -not `$ctx.RefreshPending) { return `$true }
+        Start-Sleep -Milliseconds 25
+    }
+    `$false
+}
+`$ctx = Initialize-InboxWindow -Incoming '$work\Incoming' -Reports '$work\Reports' -StateDir '$work\State' -ConfigFile '$work\org.json' -NoAutoStart
+`$ctx.ModuleInstalled = `$true
+`$f = `$ctx.Form
+`$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+`$f.Show()
+`$ctx.ConnectScript = {
+    `$global:StubCalls = 0
+    function global:Get-QuarantineMessageHeader {
+        param(`$Identity, `$ErrorAction)
+        `$null = `$ErrorAction
+        `$global:StubCalls++
+        Start-Sleep -Milliseconds 600
+        [pscustomobject]@{ Identity = `$Identity; Organization = ''; Header = "From: a@vendor.example``r``n" }
+    }
+    [pscustomobject]@{ Capabilities = [pscustomobject]@{ List = `$true; Header = `$true; Export = `$true; AcceptedDomains = `$true }; TenantDomain = 'corp.example'; TenantKey = '11111111-1111-4111-8111-111111111111' }
+}
+`$ctx.ListScript = {
+    Start-Sleep -Milliseconds 600
+    [pscustomobject]@{ Messages = @([pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 10:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@x.example'; Subject = 'One'; QuarantineTypes = 'Phish'; Recipients = @(); CopiesText = '1 pending' }); RawPending = 1; Handled = `$false }
+}
+Invoke-InboxConnect `$ctx
+`$null = Wait-Settled
+`$ctx.SelectedKeys = @(`$ctx.Rows[0].Key); Sync-InboxList `$ctx; Sync-InboxDetail `$ctx
+function Invoke-Case([string[]]`$Steps) {
+    `$ctx.HeaderView = `$null; `$ctx.Phase = 'Ready'; Invoke-InboxHeaderCancel `$ctx
+    `$ctx.Session.Runspace.SessionStateProxy.SetVariable('StubCalls', 0)
+    `$lists = `$ctx.ListGen
+    foreach (`$step in `$Steps) {
+        switch (`$step) {
+            'refresh'      { Invoke-InboxListLoad `$ctx }
+            'check'        { Invoke-InboxHeaderCheck `$ctx }
+            'cancelList'   { Invoke-InboxListCancel `$ctx }
+            'cancelHeader' { Invoke-InboxHeaderCancel `$ctx }
+        }
+    }
+    `$settled = Wait-Settled
+    [pscustomobject]@{ Settled = `$settled; Phase = [string]`$ctx.Phase; Held = [bool]`$ctx.HeaderView
+        Calls = if (`$settled) { `$ctx.Session.Runspace.SessionStateProxy.GetVariable('StubCalls') }; Lists = `$ctx.ListGen - `$lists }
+    if (`$ctx.HeaderVisible) { Invoke-InboxHeaderCancel `$ctx }
+}
+`$out = @{}
+`$out.ListThenHeader = Invoke-Case 'refresh', 'cancelList', 'check'
+`$out.HeaderThenList = Invoke-Case 'check', 'cancelHeader', 'refresh'
+`$out.HeaderWins = Invoke-Case 'refresh', 'cancelList', 'refresh', 'check'
+`$out.RefreshWins = Invoke-Case 'refresh', 'cancelList', 'check', 'refresh'
+# Setup does not open by itself while headers load.
+`$ctx.SetupBlocking = `$true; `$ctx.PendingSetup = `$true
+Invoke-InboxHeaderCheck `$ctx
+Show-PendingSetup `$ctx
+`$out.SetupDuring = [bool]`$ctx.SetupVisible
+`$null = Wait-Settled
+Invoke-InboxHeaderCancel `$ctx
+Show-PendingSetup `$ctx
+`$out.SetupAfter = [bool]`$ctx.SetupVisible
+Close-InboxContext `$ctx
+`$f.Dispose()
+`$out | ConvertTo-Json -Compress -Depth 4
+"@
+        $tmp = Join-Path $work 'child.ps1'
+        [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding($true)))
+        $raw = @(& $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { [string]$_ })
+        $json = @($raw | Where-Object { $_ -like '{*' }) | Select-Object -Last 1
+        if (-not $json) { throw ('Child printed no JSON: ' + ($raw -join ' | ')) }
+        $script:P = $json | ConvertFrom-Json
+    }
+
+    It 'starts the header check that waited for a cancelled list' {
+        $P.ListThenHeader.Settled | Should -BeTrue
+        $P.ListThenHeader.Held | Should -BeTrue
+        $P.ListThenHeader.Calls | Should -Be 1
+        $P.ListThenHeader.Phase | Should -Be 'Ready'
+    }
+
+    It 'starts the list that waited for a cancelled header check' {
+        $P.HeaderThenList.Settled | Should -BeTrue
+        $P.HeaderThenList.Lists | Should -Be 1
+        $P.HeaderThenList.Held | Should -BeFalse
+        $P.HeaderThenList.Phase | Should -Be 'Ready'
+    }
+
+    It 'keeps only the last action when both are waiting' {
+        $P.HeaderWins.Settled | Should -BeTrue
+        $P.HeaderWins.Held | Should -BeTrue
+        $P.HeaderWins.Lists | Should -Be 2 -Because 'one load and its cancel, no second load'
+        $P.RefreshWins.Settled | Should -BeTrue
+        $P.RefreshWins.Held | Should -BeFalse
+        $P.RefreshWins.Calls | Should -Be 0
+        $P.RefreshWins.Lists | Should -Be 3
+        $P.RefreshWins.Phase | Should -Be 'Ready'
+    }
+
+    It 'does not open Setup by itself while headers load' {
+        $P.SetupDuring | Should -BeFalse
+        $P.SetupAfter | Should -BeTrue
+    }
+}
+
 Describe 'Two secondary actions on the detail card' {
     It 'shows Copy block list and Check headers for a handled block decision, without overlap' {
         $body = @"

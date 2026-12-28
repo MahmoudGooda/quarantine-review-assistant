@@ -692,8 +692,8 @@ function Invoke-InboxHeaderCheck($Ctx) {
     $row = $sel[0]
     Clear-InboxHeader $Ctx
     $Ctx.HeaderKey = [string]$row.Key; $Ctx.Phase = 'HeaderLoading'; $Ctx.BannerText = ''
-    # One pipeline at a time: a cancelled request drains first, then this one starts.
-    if ($Ctx.Work) { $Ctx.HeaderPending = $true } else { Invoke-InboxHeaderStep $Ctx $row }
+    # One pipeline at a time: a cancelled request drains first, then this one starts. The last action wins.
+    if ($Ctx.Work) { $Ctx.HeaderPending = $true; $Ctx.RefreshPending = $false } else { Invoke-InboxHeaderStep $Ctx $row }
     Sync-InboxDetail $Ctx
 }
 
@@ -886,8 +886,8 @@ function Invoke-InboxConnectCancel($Ctx) {
 }
 
 function Invoke-InboxListLoad($Ctx) {
-    if ($Ctx.WorkKind -eq 'list' -and $Ctx.Work.Cancelled) { $Ctx.RefreshPending = $true; return }
-    if ($Ctx.WorkKind -eq 'header') { Clear-InboxHeader $Ctx; $Ctx.RefreshPending = $true; Sync-InboxDetail $Ctx; return }
+    # A request that is still draining goes first; a header check that was waiting for it is dropped.
+    if ($Ctx.WorkKind -eq 'header' -or ($Ctx.WorkKind -eq 'list' -and $Ctx.Work.Cancelled)) { Clear-InboxHeader $Ctx; $Ctx.RefreshPending = $true; Sync-InboxDetail $Ctx; return }
     if ($Ctx.Work -or -not $Ctx.SignedIn -or -not $Ctx.Capabilities.List -or -not $Ctx.Session) { return }
     $Ctx.ListGen++; $Ctx.WorkSessionGen = $Ctx.SessionGen; $Ctx.WorkListGen = $Ctx.ListGen; $Ctx.Phase = 'Loading'; $Ctx.BannerText = ''; $Ctx.WorkKind = 'list'
     $script = if ($Ctx.ListScript) { $Ctx.ListScript } else { { Get-RrMessages -Days $RrDays -Recipient $RrRecipient -IncludeHandled:$RrHandled } }
@@ -910,6 +910,17 @@ function Invoke-InboxSignOut($Ctx) {
     $Ctx.SignedIn = $false; $Ctx.ConnectState = 'idle'; $Ctx.Phase = 'Ready'; $Ctx.LastConnectError = ''
     Clear-InboxRemote $Ctx
     Sync-InboxRow $Ctx
+}
+
+# A cancelled or superseded request has drained: start what the user asked for meanwhile.
+function Start-InboxPending($Ctx) {
+    if ($Ctx.RefreshPending) { $Ctx.RefreshPending = $false; Invoke-InboxListLoad $Ctx }
+    elseif ($Ctx.HeaderPending) {
+        $Ctx.HeaderPending = $false
+        $row = @($Ctx.Rows | Where-Object { $_.Key -eq $Ctx.HeaderKey }) | Select-Object -First 1
+        if ($row) { Invoke-InboxHeaderStep $Ctx $row } else { Clear-InboxHeader $Ctx }
+        Sync-InboxDetail $Ctx
+    }
 }
 
 function Step-InboxSessionWork($Ctx) {
@@ -944,20 +955,11 @@ function Step-InboxSessionWork($Ctx) {
         $w.Result = $null   # the window keeps the only reference to the header
         if ($w.Session.Runspace.RunspaceStateInfo.State -eq 'Opened') { $w.Session.Runspace.SessionStateProxy.SetVariable('RrIdentity','') }
         if (-not $w.Cancelled -and $ws -eq $Ctx.SessionGen) { Complete-InboxHeader $Ctx $w $res }
-        elseif ($Ctx.RefreshPending) { $Ctx.RefreshPending = $false; Invoke-InboxListLoad $Ctx }
-        elseif ($Ctx.HeaderPending) {
-            $Ctx.HeaderPending = $false
-            $row = @($Ctx.Rows | Where-Object { $_.Key -eq $Ctx.HeaderKey }) | Select-Object -First 1
-            if ($row) { Invoke-InboxHeaderStep $Ctx $row } else { Clear-InboxHeader $Ctx }
-            Sync-InboxDetail $Ctx
-        }
+        else { Start-InboxPending $Ctx }
         return
     }
     if ($w.Cancelled -or $ws -ne $Ctx.SessionGen -or ($kind -eq 'list' -and $wl -ne $Ctx.ListGen)) {
-        if ($kind -eq 'list' -and $Ctx.RefreshPending) {
-            $Ctx.RefreshPending = $false
-            Invoke-InboxListLoad $Ctx
-        }
+        Start-InboxPending $Ctx
         return
     }
     if ($kind -eq 'connect') {
@@ -1740,7 +1742,7 @@ function Sync-InboxReadiness($Ctx, $Checks, [switch]$Automatic) {
 }
 
 function Show-PendingSetup($Ctx) {
-    if (-not $Ctx.PendingSetup -or $Ctx.Phase -in 'SigningIn','Loading' -or $Ctx.WorkKind -in 'connect','list') { return }
+    if (-not $Ctx.PendingSetup -or $Ctx.Phase -in 'SigningIn','Loading','HeaderLoading' -or $Ctx.WorkKind -in 'connect','list','header') { return }
     $Ctx.PendingSetup = $false
     if ($Ctx.SetupBlocking -and -not $Ctx.SetupVisible) { Show-InboxSetup $Ctx }
 }

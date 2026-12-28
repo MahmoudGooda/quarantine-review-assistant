@@ -153,6 +153,12 @@ foreach (`$m in @(@{N='96';Dpi=96;W=1120;H=620}, @{N='120';Dpi=120;W=1120;H=620}
             if (`$a.Right -gt `$v.Body.ClientSize.Width) { `$issues.Add("`$(`$m.N) `$title too wide: `$(`$a.Text)") }
             for (`$j = `$i + 1; `$j -lt `$kids.Count; `$j++) { if (`$a.Bounds.IntersectsWith(`$kids[`$j].Bounds)) { `$issues.Add("`$(`$m.N) `$title overlap: `$(`$a.Text) / `$(`$kids[`$j].Text)") } }
         }
+        if (`$title) {
+            # Opening a section brings it into view, and the full header gets a usable height.
+            `$toggle = `$v.Toggles[`$title]
+            if (`$toggle.Top -lt 0 -or `$toggle.Bottom + (S 40) -gt `$v.Body.ClientSize.Height) { `$issues.Add("`$(`$m.N) `$title not scrolled into view: `$(`$toggle.Top)") }
+        }
+        if (`$title -eq 'Full header' -and (`$v.Full.Top -lt 0 -or `$v.Full.Bottom -gt `$v.Body.ClientSize.Height -or `$v.Full.Height -lt (S 200))) { `$issues.Add("`$(`$m.N) full header not usable: top `$(`$v.Full.Top) height `$(`$v.Full.Height) view `$(`$v.Body.ClientSize.Height)") }
         `$open = @(`$v.Toggles.Values | Where-Object { `$_.AccessibleName -like '*, expanded' }).Count
         if (`$open -ne [int][bool]`$title) { `$issues.Add("`$(`$m.N) `$title open sections: `$open") }
         if (`$title -eq 'Full header') {
@@ -178,6 +184,9 @@ foreach (`$m in @(@{N='96';Dpi=96;W=1120;H=620}, @{N='120';Dpi=120;W=1120;H=620}
     `$ctx.HeaderView = @{ Key = `$row.Key; Header = `$header; Truncated = `$false; Analysis = (Get-QraHeaderAnalysis -Header `$header) }
     Show-InboxHeaderView `$ctx
     `$out.HandledAnalyze = `$ctx.HeaderUi.Analyze.Visible
+    `$headerBack = `$ctx.HeaderUi.Back.Bounds.ToString()
+    Show-InboxSetup `$ctx
+    `$out.HeaderBack = `$headerBack; `$out.SetupBack = `$ctx.Setup.Back.Bounds.ToString()
 
     Close-InboxContext `$ctx; `$f.Dispose()
 }
@@ -204,6 +213,10 @@ foreach (`$m in @(@{N='96';Dpi=96;W=1120;H=620}, @{N='120';Dpi=120;W=1120;H=620}
         $R.AnalyzeShown | Should -BeTrue
         $R.AnalyzeOn | Should -BeFalse
         $R.HandledAnalyze | Should -BeFalse
+    }
+
+    It 'puts Back to inbox where the Setup screen has it' {
+        $R.HeaderBack | Should -Be $R.SetupBack
     }
 
     It 'keeps the scroll position when the inbox refreshes behind it' {

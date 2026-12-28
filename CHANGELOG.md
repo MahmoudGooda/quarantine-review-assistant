@@ -6,6 +6,10 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- Check headers right after a cancelled refresh no longer stays on "Reading headers". The last action wins.
+- Setup no longer opens by itself while a header check runs.
+- Opening a section on the Header check screen scrolls it into view. Full header fills the screen on small desktops.
+- Back to inbox sits in the same place on the Header check and Setup screens.
 - A message without Microsoft's combined authentication result no longer says another server wrote the results unless one is named.
 - On PCs where PowerShell 7 starts as system aware, the windows still follow each monitor's scale.
 - Setup says that only the Sandbox uses 5.1 when PowerShell is the Store version.

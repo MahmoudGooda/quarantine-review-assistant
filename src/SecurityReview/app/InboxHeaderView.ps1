@@ -146,7 +146,7 @@ function Initialize-InboxHeaderView($Ctx) {
     $index = 1
     foreach ($title in $script:QraHeaderSections) {
         $button = New-QraButton $title 'Link'; $button.Tag = $title; $button.TabIndex = $index++
-        $button.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $ctx.HeaderOpen = if ($ctx.HeaderOpen -eq $s.Tag) { '' } else { [string]$s.Tag }; Invoke-InboxSafe $ctx { Sync-InboxHeaderLayout $ctx } })
+        $button.Add_Click({ param($s); $ctx = $s.FindForm().Tag; $ctx.HeaderOpen = if ($ctx.HeaderOpen -eq $s.Tag) { '' } else { [string]$s.Tag }; Invoke-InboxSafe $ctx { Sync-InboxHeaderLayout $ctx -Reveal $ctx.HeaderOpen } })
         $body.Controls.Add($button)
         $v.Toggles[$title] = $button
     }
@@ -219,12 +219,12 @@ function Move-QraHeaderLine($Label, [int]$X, [int]$Y, [int]$Width) {
     $Y + $height
 }
 
-function Sync-InboxHeaderLayout($Ctx) {
+function Sync-InboxHeaderLayout($Ctx, [string]$Reveal = '') {
     $v = $Ctx.HeaderUi
     $cw = $Ctx.Form.ClientSize.Width; $ch = $Ctx.Form.ClientSize.Height
     $top = S 52
     $v.Panel.SetBounds(0, $top, $cw, [Math]::Max((S 80), ($ch - $top - (S 30))))
-    $v.Back.SetBounds((S 16), (S 6), (S 140), (S 28))
+    $v.Back.SetBounds((S 10), (S 4), (S 106), (S 30))   # where the Setup screen has it
     $v.Card.SetBounds((S 16), (S 40), ($cw - (S 32)), [Math]::Max((S 80), ($v.Panel.Height - (S 44))))
     $inner = $v.Card.ClientSize
     $v.Analyze.Visible = [bool]$v.ShowAnalyze
@@ -249,7 +249,7 @@ function Sync-InboxHeaderLayout($Ctx) {
     foreach ($label in $v.Rows) { $label.Dispose() }
     $v.Rows = @()
     $v.Full.Visible = $false
-    $rowX = $x
+    $rowX = $x; $revealTop = -1; $revealBottom = 0
     foreach ($title in $script:QraHeaderSections) {
         $button = $v.Toggles[$title]
         $open = $Ctx.HeaderOpen -eq $title
@@ -260,6 +260,7 @@ function Sync-InboxHeaderLayout($Ctx) {
         $button.SetBounds($rowX, $y, $w, (S 28))
         $rowX += $w + (S 8)
         if (-not $open) { continue }
+        $openTop = $y
         $y += S 30; $rowX = $x
         $section = @($v.Model.Sections | Where-Object Title -eq $title)[0]
         foreach ($row in $section.Rows) {
@@ -273,10 +274,13 @@ function Sync-InboxHeaderLayout($Ctx) {
         }
         if ($title -eq 'Full header') {
             $v.Full.Visible = $true
-            $v.Full.SetBounds($x, $y, $width, [Math]::Max((S 120), ($body.Height - $y - (S 8))))
+            $v.Full.SetBounds($x, $y, $width, [Math]::Max((S 200), ($body.Height - (S 40))))   # one screenful once scrolled to
             $y = $v.Full.Bottom + (S 4)
         }
+        if ($title -eq $Reveal) { $revealTop = $openTop; $revealBottom = $y }
     }
     $body.ResumeLayout()
+    # A section that was just opened comes into view, as much of it as fits below its own heading.
+    if ($revealTop -ge 0) { $scroll = [Math]::Min($revealTop, [Math]::Max($scroll, $revealBottom - $body.ClientSize.Height)) }
     $body.AutoScrollPosition = [Drawing.Point]::new(0, $scroll)
 }
