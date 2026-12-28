@@ -6,8 +6,8 @@ BeforeAll {
         'Get-QraUrlEntryProblem', 'Format-QraLeftOutValue', 'Get-QraBlockEntrySet', 'Format-BlockTime','Format-BlockListText',
         'Get-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
         'Get-DecisionInputHash', 'Read-DecisionMap', 'Get-IncomingPackages',
-        'Get-IncomingPackageKey', 'Get-IncomingFileKey')
-    foreach ($file in 'QraUi.ps1', 'HostSetup.ps1', 'Launcher.ps1') {
+        'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Get-QraVerifiedDecision')
+    foreach ($file in 'QraUi.ps1', 'HostSetup.ps1', 'Launcher.ps1', 'BlockList.ps1') {
         $tokens = $null; $errors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo "src/SecurityReview/app/$file"), [ref]$tokens, [ref]$errors)
         foreach ($fn in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {

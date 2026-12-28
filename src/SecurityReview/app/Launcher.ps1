@@ -410,6 +410,7 @@ if ($Screenshot) { $env:QRA_DPI_MODE = 'system' }   # the review pictures emulat
 # Optional release-request intake (Exchange Online). Dot-sourced WITHOUT arguments: its parameters are aliased so this script's $Incoming and $Screenshot stay untouched.
 . (Join-Path $PSScriptRoot 'ReleaseRequests.ps1')
 . (Join-Path $PSScriptRoot 'HostSetup.ps1')
+. (Join-Path $PSScriptRoot 'BlockList.ps1')
 Set-LauncherSplashStatus 'Building the window...'
 if ($script:Splash) { [System.Windows.Forms.Application]::DoEvents() }
 # -ScreenshotDpi: emulate another display scale. Must run before any window exists.
@@ -1376,11 +1377,6 @@ function Complete-ReadinessRefresh {
     }
 }
 
-function Get-IncomingPackages([string]$directory) {
-    Get-ChildItem -LiteralPath $directory -File -Force -ErrorAction Stop |
-        Where-Object { $_.Name -ne 'PLACE_ZIP_HERE.txt' } | Sort-Object LastWriteTime -Descending
-}
-
 function Refresh-Incoming {
     $script:IncomingReadFailed = $false
     try { $files = @(Get-IncomingPackages $Incoming) }
@@ -1438,44 +1434,6 @@ function Read-LastDecision([string]$directory) {
     } catch { $null = $_ } # unreadable or malformed decision JSON is treated as no decision
 }
 
-function Get-DecisionInputHash($d) {
-    if ($d.record_complete -is [bool] -and $d.record_complete -and
-        $d.input_sha256 -is [string] -and $d.input_sha256 -match '\A[0-9a-f]{64}\z' -and
-        $d.final_decision -is [string] -and $d.final_decision.Trim()) { return $d.input_sha256 }
-}
-
-# Every complete decision record in $directory as a map input_sha256 -> newest record for that hash. Records that are
-# unreadable, malformed or incomplete (Get-DecisionInputHash) are ignored. Each record carries qra_source (file name, size
-# and write time) so a re-recorded decision can be told from an older one. $cache (sig -> record) spares re-reading old files.
-function Read-DecisionMap([string]$directory, [hashtable]$cache = $null) {
-    $map = @{}
-    try {
-        $files = @(Get-ChildItem -LiteralPath $directory -File -Filter 'Decision-*.json' -ErrorAction Stop |
-            Where-Object { $_.Name -notlike '*-report.json' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
-            Sort-Object LastWriteTimeUtc, Name)
-        $seen = @{}
-        foreach ($f in $files) {
-            $sig = '{0}|{1}|{2}' -f $f.Name, $f.Length, $f.LastWriteTimeUtc.Ticks
-            $seen[$sig] = $true
-            if ($cache -and $cache.ContainsKey($sig)) { $record = $cache[$sig] }
-            else {
-                $record = $null
-                try {
-                    $r = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json -ErrorAction Stop
-                    if ($r -is [pscustomobject] -and (Get-DecisionInputHash $r)) {
-                        Add-Member -InputObject $r -NotePropertyName qra_source -NotePropertyValue $sig -Force
-                        $record = $r
-                    }
-                } catch { $null = $_ } # unreadable or malformed decision JSON is ignored
-                if ($cache) { $cache[$sig] = $record }
-            }
-            if ($record) { $map[[string]$record.input_sha256] = $record }
-        }
-        if ($cache) { foreach ($k in @($cache.Keys)) { if (-not $seen.ContainsKey($k)) { $cache.Remove($k) } } }
-    } catch { $null = $_ } # an unreadable Reports folder means no decisions
-    return $map
-}
-
 # hash -> source of the record, to tell later which decisions are new
 function Get-DecisionSnapshot($map) {
     $snap = @{}
@@ -1495,17 +1453,6 @@ function Test-RunProducedDecision($map, $snapshot, $currentHashes) {
     return $false
 }
 
-# Timestamps identify when to discard work. Only a hash of the bytes can match a record.
-function Get-IncomingFileKey($f) {
-    if ($f.Extension -in '.zip', '.eml' -and -not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        return '{0}|{1}|{2}|{3}' -f $f.FullName, $f.Length, $f.CreationTimeUtc.Ticks, $f.LastWriteTimeUtc.Ticks
-    }
-}
-# One key for every package in Incoming (.zip/.eml, not a reparse point), in a fixed order. Nothing when there is none.
-function Get-IncomingPackageKey($files) {
-    $keys = @(@($files) | Where-Object { $_ } | Sort-Object FullName | ForEach-Object { Get-IncomingFileKey $_ })
-    if ($keys.Count) { return ($keys -join ';') }
-}
 function Get-IncomingPackagePaths($files) {
     @(@($files) | Where-Object { $_ -and (Get-IncomingFileKey $_) } | Sort-Object FullName | ForEach-Object { [string]$_.FullName })
 }
@@ -1812,35 +1759,16 @@ function Set-LastDecisionView {
     if ($changed -and $script:LayoutReady) { Update-StepLayout }
 }
 # The block list for the displayed decisions (one record, or one per reviewed package). Nothing unless every one of them still
-# matches a package in Incoming (checked on its bytes, which stay locked against writes meanwhile) and its record on disk.
+# matches a package in Incoming and its record on disk (BlockList.ps1), with the same values as on screen.
 function Get-VerifiedBlockList([string]$directory, [string]$reportsDir, $displayed) {
-    $shown = @($displayed | Where-Object { $_ })
-    if (-not $shown.Count) { return }
-    foreach ($d in $shown) { if (-not (Get-DecisionInputHash $d)) { return } }
-    $streams = New-Object System.Collections.Generic.List[IO.Stream]
+    $current = Get-QraVerifiedDecision $directory $reportsDir $displayed
+    if (-not $current) { return }
     try {
-        $files = @(Get-IncomingPackages $directory)
-        $key = Get-IncomingPackageKey $files
-        if (-not $key) { return }
-        # Deny writes and replacement while checking the packages and rereading the displayed decisions.
-        $hashes = @{}
-        foreach ($f in $files) {
-            if (-not (Get-IncomingFileKey $f)) { continue }
-            $stream = [IO.File]::OpenRead($f.FullName)
-            $streams.Add($stream)
-            $hashes[[string](Get-FileHash -InputStream $stream -Algorithm SHA256 -ErrorAction Stop).Hash] = $true
+        foreach ($d in @($displayed | Where-Object { $_ })) {
+            if ((Get-BlockListText $current[[string](Get-DecisionInputHash $d)]) -cne (Get-BlockListText $d)) { return }
         }
-        $map = Read-DecisionMap $reportsDir
-        $current = [ordered]@{}
-        foreach ($d in $shown) {
-            $h = [string](Get-DecisionInputHash $d)
-            if (-not $hashes.ContainsKey($h) -or -not $map.ContainsKey($h)) { return }
-            if ((Get-BlockListText $map[$h]) -cne (Get-BlockListText $d)) { return }
-            $current[$h.ToLowerInvariant()] = $map[$h]
-        }
-        if ($key -ne (Get-IncomingPackageKey @(Get-IncomingPackages $directory))) { return }
         return (Get-CombinedBlockListText @($current.Values))
-    } catch { $null = $_ } finally { foreach ($s in $streams) { $s.Dispose() } } # hash/read failure falls back to no block list
+    } catch { $null = $_ } # a formatting failure falls back to no block list
 }
 # The copied text: one section per kind of value, then everything left out of the Tenant Allow/Block List and why (comment lines only).
 function Format-BlockListText([string]$Title, $Set) {

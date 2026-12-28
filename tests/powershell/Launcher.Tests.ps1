@@ -19,6 +19,11 @@ BeforeAll {
     foreach ($fd in $shared.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true)) {
         $script:LauncherFunctions[$fd.Name] = $fd
     }
+    # The verification and decision readers moved to the helper the launcher shares with the inbox.
+    $blocks = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path $script:LauncherPath) 'BlockList.ps1'), [ref]$tokens, [ref]$errs)
+    foreach ($fd in $blocks.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        $script:LauncherFunctions[$fd.Name] = $fd
+    }
     foreach ($fd in $script:LauncherAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
         $script:LauncherFunctions[$fd.Name] = $fd
     }
@@ -403,7 +408,7 @@ Describe 'Launcher: decision cards (step 5)' {
 
 Describe 'Launcher: verify the package before copying' {
     BeforeAll {
-        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText'
+        Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingPackageKey', 'Get-IncomingFileKey', 'Read-LastDecision', 'Read-DecisionMap', 'Get-DecisionInputHash', 'Get-VerifiedBlockList', 'Get-QraVerifiedDecision', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText'
     }
     BeforeEach {
         $inbox = Join-Path $TestDrive 'Incoming'
@@ -498,7 +503,7 @@ Describe 'Launcher: several packages in Incoming' {
     BeforeAll {
         Import-LauncherFunction 'Get-LauncherStepState', 'Format-WaitSeconds'
         Import-LauncherFunction 'Get-IncomingPackages', 'Get-IncomingFileKey', 'Get-IncomingPackageKey', 'Get-IncomingPackagePaths', 'Read-DecisionMap', 'Get-DecisionInputHash',
-            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList',
+            'Get-DecisionSnapshot', 'Test-RunProducedDecision', 'Get-ReviewedPackages', 'Get-BlockListText', 'Format-BlockTime','Format-BlockListText', 'Get-CombinedBlockListText', 'Get-VerifiedBlockList', 'Get-QraVerifiedDecision',
             'Get-ReviewedDecisionsText', 'Get-LastDecisionText'
         function New-Facts([hashtable]$over = @{}) {
             $f = @{
