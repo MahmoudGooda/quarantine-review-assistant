@@ -1608,6 +1608,7 @@ function Add-SetupLabel($Parent, $Text, $Size=9.5, $Style='Regular') {
     $label.Text = $Text; $label.AccessibleName = $Text
     $label.TextAlign = 'MiddleLeft'; $label.ForeColor = $C.Text
     $label.BackColor = $C.Card; $label.Font = New-Font $Size $Style
+    Add-QraDpiControl $Parent.FindForm() $label
     $Parent.Controls.Add($label)
     $label
 }
@@ -1616,7 +1617,6 @@ function Initialize-InboxSetup($Ctx) {
     $panel = [Windows.Forms.Panel]::new()
     $panel.BackColor = $C.Surface
     $panel.Visible = $false
-    $Ctx.Form.Controls.Add($panel)
     $v = @{ Panel=$panel; Left=New-QraCard; Right=New-QraCard; Rows=@()
         Back=New-QraButton 'Back to inbox' 'Link'
         Check=New-QraButton 'Check again' 'Secondary' $QraGlyph.Refresh
@@ -1657,6 +1657,8 @@ function Initialize-InboxSetup($Ctx) {
         $bShortcut = $s
         if ($bShortcut.Enabled -and $Root) { Invoke-CreateDesktopShortcut }
     })
+    Add-QraDpiControl $Ctx.Form $panel
+    $Ctx.Form.Controls.Add($panel)
 }
 
 function Save-InboxOption($Ctx) {
@@ -1827,6 +1829,7 @@ function Sync-SetupRow($Ctx) {
         $row.Action.Visible = [bool]$action; $row.Action.AccessibleName = $action
         $row.Action.Font = New-Font 9
         $row.Action.Add_Click({param($s) Invoke-SetupAction $s.FindForm().Tag $s.Text})
+        Add-QraDpiControl $Ctx.Form $row.Action
         $v.Left.Controls.AddRange(@($row.Action,$row.Rule))
         $v.Rows += $row
     }

@@ -60,6 +60,7 @@ function Get-Snap {
         Enabled = @(Get-Buttons | Where-Object Enabled).Count
         Primary = @(@(Get-Buttons) + `$v.Defender + `$v.Refresh | Where-Object { `$_.Visible -and `$_.Enabled -and [string]`$_.Variant -eq 'Primary' } | ForEach-Object Text) -join ','
         Status = [string]`$v.Status.Text; All = [bool]`$v.AllCopied.Visible; Refresh = [bool]`$v.Refresh.Visible
+        Amber = `$v.Status.ForeColor.ToArgb() -eq `$C.Warning.ToArgb()
     }
 }
 function Test-Fit(`$name) {
@@ -95,7 +96,7 @@ Invoke-InboxAction `$ctx 'Copy block list'
 `$out.ReadOnly = @(`$v.Groups | Where-Object { -not `$_.Box.ReadOnly }).Count -eq 0
 `$out.Note = [string]`$v.Note.Text
 `$out.LeftOut = [string]`$v.LeftHead.Text + ' / ' + `$v.LeftList.Text
-`$fixed = 'Signed in to corp.example', 'Setup', `$ctx.Ctl.Title.Text, `$v.Back.Text, `$v.Instruction.Text, `$v.How.Text, `$v.Note.Text, `$v.LeftHead.Text, `$v.Defender.Text, `$v.Status.Text, `$v.AllText, `$ctx.Ctl.LblFooter.Text
+`$fixed = 'Signed in to corp.example', 'Setup', `$v.Refresh.Text, `$ctx.Ctl.Title.Text, `$v.Back.Text, `$v.Instruction.Text, `$v.How.Text, `$v.Note.Text, `$v.LeftHead.Text, `$v.Defender.Text, `$v.Status.Text, `$v.AllText, `$ctx.Ctl.LblFooter.Text
 `$fixed += @(`$v.Groups | ForEach-Object { `$_.Label.Text }) + @(Get-Buttons | ForEach-Object Text)
 `$out.Words = @(`$fixed -join ' ' -split '\s+' | Where-Object { `$_ -match '\w' }).Count
 `$out.LongLines = @(`$fixed | Where-Object { @(`$_ -split '\s+').Count -gt 20 }).Count
@@ -103,6 +104,7 @@ Invoke-InboxAction `$ctx 'Copy block list'
 Press 0; `$out.First = Get-Snap; `$out.Clip0 = `$script:writes[0]
 Press 1; Press 2; `$out.Partly = Get-Snap
 Press 3; `$out.All = Get-Snap
+`$v.Refresh.PerformClick(); Wait-Copy; `$out.Recheck = Get-Snap
 `$out.Clip1 = `$script:writes[1]; `$out.Clip2 = `$script:writes[2]; `$out.Clip3 = `$script:writes[3]
 # A double click writes once.
 (Get-Buttons)[0].PerformClick(); Invoke-InboxBlockCopy `$ctx (Get-Buttons)[0]; Wait-Copy
@@ -213,6 +215,19 @@ Describe 'Block list screen' {
         $R.All.All | Should -BeTrue
         $R.All.Primary | Should -BeNullOrEmpty
         $R.Double.Writes | Should -Be 5
+    }
+
+    It 'can be refreshed at any time and keeps the marks when nothing changed' {
+        $R.Start.Refresh | Should -BeTrue
+        $R.Start.Primary | Should -Be 'Copy'
+        $R.Recheck.Buttons | Should -Be $R.All.Buttons
+        $R.Recheck.All | Should -BeTrue
+    }
+
+    It 'shows the changed message in amber and no other state' {
+        $R.Changed.Amber | Should -BeTrue
+        $R.Start.Amber | Should -BeFalse
+        $R.Back.Amber | Should -BeFalse
     }
 
     It 'writes nothing and clears the marks when the file changed, then says to add it again' {

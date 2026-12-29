@@ -123,6 +123,7 @@ function Get-QraHeaderViewModel {
 function Add-QraHeaderLabel($Parent, [double]$Size = 9.5, [string]$Style = 'Regular', $Color = $C.Text) {
     $label = [Windows.Forms.Label]::new()
     $label.UseMnemonic = $false; $label.BackColor = $C.Card; $label.ForeColor = $Color; $label.Font = New-Font $Size $Style
+    Add-QraDpiControl $Parent.FindForm() $label
     $Parent.Controls.Add($label)
     $label
 }
@@ -163,6 +164,7 @@ function Initialize-InboxHeaderView($Ctx) {
         $parent.Add_MouseMove({ param($s, $e); $ctx = $s.FindForm().Tag; Sync-InboxDisabledTipHover $ctx $s $e.X $e.Y })
         $parent.Add_MouseLeave({ param($s); $ctx = $s.FindForm().Tag; Clear-InboxDisabledTip $ctx $s })
     }
+    Add-QraDpiControl $Ctx.Form $panel
     $Ctx.Form.Controls.Add($panel)
     $Ctx.HeaderUi = $v
 }

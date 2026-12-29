@@ -915,6 +915,51 @@ $r = 1.25
         $r.col1 | Should -Be 250
         $r.item | Should -Be 25
     }
+    It 'a control added later keeps its font size when its handle creation shrinks it (PowerShell 7, second monitor)' {
+        $out = Invoke-ChildPs ($script:DpiHead + @'
+Set-QraEmulatedDpi 96
+$f = New-Object System.Windows.Forms.Form
+$f.SuspendLayout(); Initialize-QraForm $f; $f.ResumeLayout($false)
+$f.ShowInTaskbar = $false; $f.Opacity = 0; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(-32000, -32000)
+$null = Register-QraDpiWindow $f
+$f.Show()
+# What .NET does on a monitor with another scale than the system: the explicit font shrinks as the handle is created.
+$shrink = { param($s) $s.Font = New-Object System.Drawing.Font($s.Font.FontFamily, [single]($s.Font.Size * 0.8), $s.Font.Style, $s.Font.Unit) }
+$direct = New-Object System.Windows.Forms.Label; $direct.Font = New-Font 9.5; $direct.Add_HandleCreated($shrink)
+$panel = New-Object System.Windows.Forms.Panel
+$nested = New-Object System.Windows.Forms.Label; $nested.Font = New-Font 12 'Bold'; $nested.Add_HandleCreated($shrink)
+$panel.Controls.Add($nested)
+$want = "$($direct.Font.Size),$($nested.Font.Size)"
+Add-QraDpiControl $f $direct; Add-QraDpiControl $f $panel
+$f.Controls.Add($direct); $f.Controls.Add($panel)
+[System.Windows.Forms.Application]::DoEvents()
+[ordered]@{ want = $want; got = "$($direct.Font.Size),$($nested.Font.Size)" } | ConvertTo-Json -Compress
+$f.Dispose()
+'@)
+        $r = Get-LastJson $out
+        $r.want | Should -Match '^\d' -Because 'the child script ran to the end'
+        $r.got | Should -Be $r.want
+    }
+    It 'Invoke-QraDpiChange resizes the window when Windows suggests its current size (PowerShell 7)' {
+        $out = Invoke-ChildPs ($script:DpiHead + @'
+Set-QraEmulatedDpi 96
+$f = New-Object System.Windows.Forms.Form
+$f.SuspendLayout(); Initialize-QraForm $f
+$f.ClientSize = New-Object System.Drawing.Size(400, 300); $f.ResumeLayout($false)
+$null = Register-QraDpiWindow $f
+$start = "$($f.ClientSize.Width),$($f.ClientSize.Height)"
+Invoke-QraDpiChange $f 120 (New-Object System.Drawing.Rectangle(50, 60, $f.Width, $f.Height))
+$up = "$($f.ClientSize.Width),$($f.ClientSize.Height),$($f.Left),$($f.Top)"
+Invoke-QraDpiChange $f 96 (New-Object System.Drawing.Rectangle(70, 80, $f.Width, $f.Height))
+$down = "$($f.ClientSize.Width),$($f.ClientSize.Height),$($f.Left),$($f.Top)"
+[ordered]@{ err = $script:QraDpiLastError; start = $start; up = $up; down = $down } | ConvertTo-Json -Compress
+'@)
+        $r = Get-LastJson $out
+        $r.err | Should -BeNullOrEmpty
+        $r.start | Should -Be '400,300'
+        $r.up | Should -Be '500,375,50,60'
+        $r.down | Should -Be '400,300,70,80'
+    }
     It 'Invoke-QraDpiChange 96 -> 120 -> 96: child bounds x1.25 and back within 1 px, the suggested rectangle is applied, the relayout runs once per change' {
         $out = Invoke-ChildPs ($script:DpiHead + @'
 Set-QraEmulatedDpi 96

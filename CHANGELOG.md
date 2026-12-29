@@ -6,6 +6,10 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 ## [Unreleased]
 
 ### Fixed
+- On PowerShell 7, a window moved between screens with different scaling is resized too, not only its text.
+- On PowerShell 7, Setup, Header check and Block list opened on a second monitor no longer use smaller text.
+- The Block list screen always offers Refresh, so a corrected organization setting can be checked again.
+- The "Something changed" message on the Block list screen is amber.
 - Check headers right after a cancelled refresh no longer stays on "Reading headers". The last action wins.
 - Setup no longer opens by itself while a header check runs.
 - Opening a section on the Header check screen scrolls it into view. Full header fills the screen on small desktops.

@@ -182,6 +182,26 @@ function Sync-QraFormFonts($Form, [hashtable]$Map = $null) {
     }
     $changed
 }
+$script:QraOnChildHandle = {
+    param($s, $e)
+    $null = $e
+    $frm = $s.FindForm()
+    if ($frm -and $script:QraDpiForms[$frm] -and -not $script:QraDpiForms[$frm].Busy) { [void](Sync-QraFormFonts $frm) }
+}
+function Add-QraDpiControl($Form, $Root) {
+    # For controls built after Register-QraDpiWindow. Call it BEFORE they get a handle: PowerShell 7 shrinks an explicit font as the handle
+    # is created on a screen with another scale than the system, and the size noted here puts it back. Nothing for other windows.
+    if ($null -eq $Form -or $null -eq $Root) { return }
+    $st = $script:QraDpiForms[$Form]
+    if (-not $st) { return }
+    foreach ($old in @($st.BaseFonts.Keys)) { if ($old.IsDisposed) { $st.BaseFonts.Remove($old) } }
+    foreach ($c in @(Get-QraControlList $Root)) {
+        if ($c.IsHandleCreated -or $st.BaseFonts.ContainsKey($c) -or -not (Test-QraFontExplicit $c)) { continue }
+        $f = $c.Font
+        $st.BaseFonts[$c] = @{ Family = $f.FontFamily; Size96 = ($f.Size * 96.0 / $st.Dpi); Style = $f.Style; Unit = $f.Unit; GdiCharSet = $f.GdiCharSet }
+        $c.Add_HandleCreated($script:QraOnChildHandle)
+    }
+}
 function Register-QraDpiWindow {
     # Makes $Form follow the screen it is on: its DPI is stored (default: the current scale), WM_DPICHANGED rescales it (Invoke-QraDpiChange) and
     # $Relayout runs once afterwards (called with the form as its only argument). A no-op (returns $false) unless the process is per-monitor aware
@@ -196,14 +216,8 @@ function Register-QraDpiWindow {
         $st.Watcher = $watcher
     } catch { return $false }
     $script:QraDpiForms[$Form] = $st
-    $onChildHandle = {
-        param($s, $e)
-        $null = $e
-        $frm = $s.FindForm()
-        if ($frm -and $script:QraDpiForms[$frm] -and -not $script:QraDpiForms[$frm].Busy) { [void](Sync-QraFormFonts $frm) }
-    }
     foreach ($ctl in @($st.BaseFonts.Keys)) {
-        if (-not [object]::ReferenceEquals($ctl, $Form)) { $ctl.Add_HandleCreated($onChildHandle) }
+        if (-not [object]::ReferenceEquals($ctl, $Form)) { $ctl.Add_HandleCreated($script:QraOnChildHandle) }
     }
     $Form.Add_Load({ param($s, $e) $null = $e; Resolve-QraDpiDrift $s })
     $Form.Add_Shown({ param($s, $e) $null = $e; Resolve-QraDpiDrift $s })
@@ -347,13 +361,16 @@ function Invoke-QraDpiChange {
             Set-QraEmulatedDpi $NewDpi
             $st.Dpi = $NewDpi
             $Form.SuspendLayout()
+            $oldSize = $Form.Size
             try {
                 $map = @{}
                 Update-QraFonts $Form $ratio $st.Tables $map
                 $Form.Scale((New-Object System.Drawing.SizeF([single]$ratio, [single]$ratio)))
                 Update-QraControlMetrics $Form $ratio $map
                 if ($Rect -and $Rect.Width -gt 0 -and $Rect.Height -gt 0 -and [string]$Form.WindowState -eq 'Normal') {
-                    $Form.SetBounds([int]$Rect.X, [int]$Rect.Y, [int]$Rect.Width, [int]$Rect.Height)
+                    # On PowerShell 7 Windows can suggest the current size, which would undo Form.Scale: keep the scaled size then.
+                    $size = if ($Rect.Width -eq $oldSize.Width -and $Rect.Height -eq $oldSize.Height) { $Form.Size } else { New-Object System.Drawing.Size([int]$Rect.Width, [int]$Rect.Height) }
+                    $Form.SetBounds([int]$Rect.X, [int]$Rect.Y, $size.Width, $size.Height)
                 }
             } finally { $Form.ResumeLayout($true) }
             $st.Changes = [int]$st.Changes + 1

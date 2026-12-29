@@ -3,10 +3,11 @@
 # ASCII only. Windows PowerShell 5.1 and PowerShell 7.6+.
 . (Join-Path $PSScriptRoot 'BlockList.ps1')
 
-function Add-QraBlockLabel($Parent, [string]$Text = '', [string]$Style = 'Regular', $Color = $C.Text) {
+function Add-QraBlockLabel($Parent, [string]$Text = '', [string]$Style = 'Regular', $Color = $C.Text, [double]$Size = 9.5) {
     $label = [Windows.Forms.Label]::new()
-    $label.UseMnemonic = $false; $label.BackColor = $C.Card; $label.ForeColor = $Color; $label.Font = New-Font 9.5 $Style
+    $label.UseMnemonic = $false; $label.BackColor = $C.Card; $label.ForeColor = $Color; $label.Font = New-Font $Size $Style
     $label.Text = $Text; $label.AccessibleName = $Text; $label.AutoEllipsis = $true
+    Add-QraDpiControl $Parent.FindForm() $label
     $Parent.Controls.Add($label)
     $label
 }
@@ -16,6 +17,7 @@ function Add-QraBlockBox($Parent, [string[]]$Lines, [string]$Name) {
     $box.Multiline = $true; $box.ReadOnly = $true; $box.BorderStyle = 'FixedSingle'; $box.BackColor = $C.Surface; $box.ForeColor = $C.Text
     $box.Font = [Drawing.Font]::new('Consolas', [single](S 12), [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
     $box.MaxLength = 0; $box.Text = $Lines -join "`r`n"; $box.AccessibleName = $Name; $box.Select(0, 0)
+    Add-QraDpiControl $Parent.FindForm() $box
     $Parent.Controls.Add($box)
     $box
 }
@@ -36,6 +38,7 @@ function Initialize-InboxBlockView($Ctx) {
     $back.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxBlockClose $ctx } })
     $defender.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxAction $ctx 'Open Defender quarantine' } })
     $refresh.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxBlockRefresh $ctx } })
+    Add-QraDpiControl $Ctx.Form $panel
     $Ctx.Form.Controls.Add($panel)
     $Ctx.BlockUi = $v
 }
@@ -45,11 +48,12 @@ function Initialize-InboxBlockRow($Ctx) {
     $v = $Ctx.BlockUi; $body = $v.Body; $model = $Ctx.Block.Model
     foreach ($control in $v.Dynamic) { $control.Dispose() }
     $v.Groups = @(); $v.Note = $null; $v.LeftHead = $null; $v.LeftList = $null
-    $v.Subject = Add-QraBlockLabel $body $Ctx.Block.Subject 'Bold'; $v.Subject.Font = New-Font 12 'Bold'
+    $v.Subject = Add-QraBlockLabel $body $Ctx.Block.Subject 'Bold' -Size 12
     $v.Sender = Add-QraBlockLabel $body $Ctx.Block.Sender 'Regular' $C.TextMuted; $v.Sender.TextAlign = 'MiddleRight'
     $v.Instruction = Add-QraBlockLabel $body 'Copy each group into the matching Defender tab.' 'Regular' $C.TextMuted
     $v.How = New-QraButton 'How?' 'Link'; $v.How.AccessibleName = 'How to add block entries'; $v.How.Font = New-Font 9.5
     $v.How.Add_Click({ param($s); [void][Windows.Forms.MessageBox]::Show($s.FindForm(), (Get-QraBlockHelpText), 'Block entries') })
+    Add-QraDpiControl $Ctx.Form $v.How
     $body.Controls.Add($v.How)
     $index = 0
     $v.Groups = @(foreach ($group in $model.Groups) {
@@ -59,6 +63,7 @@ function Initialize-InboxBlockRow($Ctx) {
             $button = New-QraButton $group.Batches[$i].Label 'Secondary'; $button.Font = New-Font 9.5
             $button.Tag = @{ Key = "$index/$i"; Name = $group.Name; Label = $group.Batches[$i].Label; Values = $group.Batches[$i].Values }
             $button.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Invoke-InboxBlockCopy $ctx $s } })
+            Add-QraDpiControl $Ctx.Form $button
             $body.Controls.Add($button)
             $button
         })
@@ -93,8 +98,8 @@ function Sync-InboxBlockState($Ctx) {
         if (-not $done) { $left++; if (-not $next) { $next = $button } }
     }
     if ($canCopy -and $next) { $next.Variant = 'Primary' }
-    $v.Refresh.Visible = $b.State -in 'stale', 'missing'
-    $v.Refresh.Variant = 'Primary'
+    $v.Refresh.Enabled = $b.State -ne 'checking'
+    $v.Refresh.Variant = if ($b.State -in 'stale', 'missing') { 'Primary' } else { 'Secondary' }
     $v.Defender.Variant = if ($b.State -eq 'ready' -and -not $b.Model.Groups.Count) { 'Primary' } else { 'Secondary' }
     $v.AllCopied.Visible = $canCopy -and -not $left
     $v.Status.Text = switch ($b.State) {
@@ -105,6 +110,7 @@ function Sync-InboxBlockState($Ctx) {
         default    { if ($b.Model.Groups.Count) { 'Delete the message in Defender.' } else { $b.Model.Reason } }
     }
     $v.Status.AccessibleName = $v.Status.Text
+    $v.Status.ForeColor = if ($b.State -eq 'stale') { $C.Warning } else { $C.TextMuted }
 }
 
 function Sync-InboxBlockLayout($Ctx) {
@@ -117,9 +123,9 @@ function Sync-InboxBlockLayout($Ctx) {
     $inner = $v.Card.ClientSize
     $foot = $inner.Height - (S 46)
     $v.Defender.SetBounds((S 18), $foot, (S 232), (S 36))
-    $v.Status.SetBounds((S 262), $foot, [Math]::Max((S 120), ($inner.Width - (S 262) - (S 136))), (S 38))
+    $v.Status.SetBounds((S 262), $foot, [Math]::Max((S 120), ($inner.Width - (S 262) - (S 256))), (S 38))
     $v.Refresh.SetBounds(($inner.Width - (S 128)), $foot, (S 112), (S 36))
-    $v.AllCopied.SetBounds(($inner.Width - (S 128)), $foot, (S 112), (S 36))
+    $v.AllCopied.SetBounds(($inner.Width - (S 248)), $foot, (S 112), (S 36))
     $body = $v.Body
     $body.SetBounds((S 8), (S 6), ($inner.Width - (S 16)), [Math]::Max((S 40), ($foot - (S 10))))
     $body.SuspendLayout()
@@ -261,7 +267,7 @@ function Step-InboxBlockWork($Ctx) {
     $b.Work = $null
     $model = if (-not $result.Error) { @($result.Output | Where-Object { $_ -and $_.PSObject.Properties['Signature'] }) | Select-Object -Last 1 }
     if (-not $b.Button) {
-        $b.Copied = @{}
+        if (-not $model -or $model.Signature -cne $b.Model.Signature) { $b.Copied = @{} }
         if ($model) { $b.Model = $model; $b.State = 'ready'; Initialize-InboxBlockRow $Ctx; Sync-InboxBlockLayout $Ctx }
         else { $b.State = 'missing' }
     } elseif (-not $model -or $model.Signature -cne $b.Model.Signature -or @($Ctx.SelectedKeys).Count -ne 1 -or $Ctx.SelectedKeys[0] -ne $b.Key) {

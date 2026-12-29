@@ -1126,6 +1126,36 @@ Add-Type -AssemblyName System.Drawing
         $r.Errors | Should -BeNullOrEmpty -Because ($r.Errors -join '; ')
     }
 
+    It 'registers the fonts of screens built after the window, so another monitor cannot shrink them' {
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+. '$script:InboxWinPath' -NoAutoStart
+`$ctx = Initialize-InboxWindow -Incoming '$TestDrive\Incoming' -Reports '$TestDrive\Reports' -StateDir '$TestDrive\State' -NoAutoStart
+`$f = `$ctx.Form
+try {
+    `$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
+    `$registered = [bool](Register-QraDpiWindow -Form `$f -Relayout { param(`$frm) Sync-InboxLayout `$frm.Tag })
+    `$f.Show()
+    Initialize-InboxSetup `$ctx
+    Initialize-InboxHeaderView `$ctx
+    Initialize-InboxBlockView `$ctx
+    `$ctx.Block = @{ Subject = 'Invoice'; Sender = 'a@bad[.]example'; Model = [pscustomobject]@{
+        Groups = @([pscustomobject]@{ Name = 'URLs'; Values = @('l.bad.example'); Shown = @('l[.]bad[.]example'); Batches = @([pscustomobject]@{ Label = 'Copy'; Values = @('l.bad.example') }) })
+        LeftOut = @([pscustomobject]@{ Value = 'x'; Reason = 'contains a space' }) } }
+    Initialize-InboxBlockRow `$ctx
+    `$known = `$script:QraDpiForms[`$f].BaseFonts
+    `$missing = @(foreach (`$view in `$ctx.Setup.Panel, `$ctx.HeaderUi.Panel, `$ctx.BlockUi.Panel) {
+        Get-QraControlList `$view | Where-Object { (Test-QraFontExplicit `$_) -and -not `$known.ContainsKey(`$_) } | ForEach-Object { "`$(`$_.GetType().Name) `$(`$_.Text)" } })
+    [pscustomobject]@{ Registered = `$registered; Missing = `$missing; Subject = [Math]::Round(`$ctx.BlockUi.Subject.Font.Size / `$ctx.BlockUi.Instruction.Font.Size, 2)
+        Kept = [Math]::Round([double]`$known[`$ctx.BlockUi.Subject].Size96 / [Math]::Max(0.001, [double]`$known[`$ctx.BlockUi.Instruction].Size96), 2) } | ConvertTo-Json -Compress
+} finally { Close-InboxContext `$ctx; `$f.Dispose() }
+"@
+        $r = Get-InboxChildJson (Invoke-InboxChild $body)
+        $r.Registered | Should -BeTrue
+        @($r.Missing) | Should -BeNullOrEmpty
+        $r.Kept | Should -Be $r.Subject -Because 'the remembered size is the size on screen'
+    }
+
     It 'renders mixed recipients and copies supported files without overwriting existing inputs' {
         $body = @"
 `$ErrorActionPreference = 'Stop'
