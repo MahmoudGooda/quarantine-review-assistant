@@ -532,7 +532,9 @@ function Save-RrExport {
         [Parameter(Mandatory)][string]$Identity,
         [Parameter(Mandatory)][datetime]$Received,
         [Parameter(Mandatory)][securestring]$Password,
-        [Parameter(Mandatory)][string]$Incoming
+        [Parameter(Mandatory)][string]$Incoming,
+        [switch]$KeepBoth,
+        [hashtable]$Stop
     )
     # Exports one message, checks the bytes in memory and writes them only when they are a password-protected ZIP.
     if ([string]::IsNullOrWhiteSpace($Incoming) -or $Incoming.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Incoming -match '[\x00-\x1F"<>|*?]') {
@@ -544,8 +546,11 @@ function Save-RrExport {
         try {
             $export = Export-QuarantineMessage -Identity $Identity -CompressOutput -Password $Password -ReasonForExport 'Offline review with Quarantine Review Assistant' -ErrorAction Stop
         } catch {
-            return (New-RrResult 'Failed' '' ('The export failed: ' + (Get-RrErrorText $_)) $null)
+            $failed = New-RrResult 'Failed' '' ('The export failed: ' + (Get-RrErrorText $_)) $null
+            $failed.PSObject.Properties.Add([psnoteproperty]::new('Cause', $_))
+            return $failed
         }
+        if (@($export).Count -gt 1) { return (New-RrResult 'Failed' '' 'The export returned more than one message.' $null) }
         $b64 = ''
         if ($export) { $b64 = [string]@($export)[0].Eml }
         if ([string]::IsNullOrWhiteSpace($b64)) { return (New-RrResult 'Failed' '' 'The export returned no data.' $null) }
@@ -554,37 +559,83 @@ function Save-RrExport {
         if (-not $check.Ok) {
             return (New-RrResult 'Rejected' '' ("Not saved: $($check.Reason). The export is not a password-protected ZIP.") (Get-RrZipSummary $bytes))
         }
+        if ($Stop -and $Stop.Stopped) { return (New-RrResult 'Stopped' '' 'Cancelled.' $null) }
         $name = Get-RrFileName $Received $Identity
         $target = Join-Path $Incoming $name
+        # An existing file is never replaced. A download from the inbox saves beside it instead.
+        for ($n = 2; $KeepBoth -and $n -le 9 -and (Test-Path -LiteralPath $target); $n++) {
+            $name = (Get-RrFileName $Received $Identity) -replace '\.zip\z', "-$n.zip"
+            $target = Join-Path $Incoming $name
+        }
         if (Test-Path -LiteralPath $target) { return (New-RrResult 'Exists' $name 'Already in Incoming.' $null) }
-        [void][System.IO.Directory]::CreateDirectory($Incoming)
-        $fs = $null
+        # Written and checked under a temporary name, so Incoming never lists a partial package.
+        $part = "$target.$([guid]::NewGuid().ToString('N')).qra-part"
         try {
-            $fs = [System.IO.File]::Open($target, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        } catch [System.IO.IOException] {
-            if (Test-Path -LiteralPath $target) { return (New-RrResult 'Exists' $name 'Already in Incoming.' $null) }
-            return (New-RrResult 'Failed' '' ('The file could not be created: ' + (Get-RrErrorText $_)) $null)
-        } catch {
-            return (New-RrResult 'Failed' '' ('The file could not be created: ' + (Get-RrErrorText $_)) $null)
-        }
-        try {
-            try { $fs.Write($bytes, 0, $bytes.Length); $fs.Flush() } finally { $fs.Dispose() }
-        } catch {
-            Remove-Item -LiteralPath $target -ErrorAction SilentlyContinue
-            return (New-RrResult 'Failed' '' ('The file could not be written: ' + (Get-RrErrorText $_)) $null)
-        }
-        $disk = [System.IO.File]::ReadAllBytes($target)
-        $again = Test-RrZipBytes $disk
-        if (-not $again.Ok) {
-            $sum = Get-RrZipSummary $disk
-            Remove-Item -LiteralPath $target -ErrorAction SilentlyContinue
-            return (New-RrResult 'Rejected' '' ("The saved file failed the check ($($again.Reason)) and was deleted.") $sum)
-        }
+            try {
+                [void][System.IO.Directory]::CreateDirectory($Incoming)
+                $fs = [System.IO.File]::Open($part, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                try { $fs.Write($bytes, 0, $bytes.Length); $fs.Flush() } finally { $fs.Dispose() }
+                $disk = [System.IO.File]::ReadAllBytes($part)
+            } catch { return (New-RrResult 'Failed' '' ('The file could not be written: ' + (Get-RrErrorText $_)) $null) }
+            $again = Test-RrZipBytes $disk
+            if (-not $again.Ok) { return (New-RrResult 'Rejected' '' ("The saved file failed the check ($($again.Reason)) and was deleted.") (Get-RrZipSummary $disk)) }
+            if ($Stop -and $Stop.Stopped) { return (New-RrResult 'Stopped' '' 'Cancelled.' $null) }
+            try { [System.IO.File]::Move($part, $target) } catch {
+                if (Test-Path -LiteralPath $target) { return (New-RrResult 'Exists' $name 'Already in Incoming.' $null) }
+                return (New-RrResult 'Failed' '' ('The file could not be created: ' + (Get-RrErrorText $_)) $null)
+            }
+        } finally { try { [System.IO.File]::Delete($part) } catch { $null = $_ } } # already renamed, or never written
         New-RrResult 'Saved' $name "Saved $name." $null
     } finally {
         if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
         if ($disk) { [Array]::Clear($disk, 0, $disk.Length) }
     }
+}
+
+function ConvertTo-RrDownload([string]$Status, [string]$FileName, [string]$Sha256, [string]$Message) {
+    [pscustomobject]@{ Status = $Status; FileName = $FileName; Sha256 = $Sha256; Message = $Message }
+}
+
+function ConvertTo-RrDownloadError($Cause, [string]$Message) {
+    $status = if (Test-RrSessionError $Cause) { 'Expired' } elseif (Test-RrAccessError $Cause) { 'Denied' } else { 'Failed' }
+    ConvertTo-RrDownload $status '' '' $Message
+}
+
+# Lower-case SHA-256 of a file in Incoming.
+function Get-RrFileSha256([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try { [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
+# One download from the inbox, on the session worker. Only the selected message: exact identity, found exactly once.
+function Save-RrDownload {
+    param(
+        [string]$Identity, [datetime]$Received, [securestring]$Password, [string]$Incoming,
+        [string]$KnownName = '', [string]$KnownHash = '', [hashtable]$Stop
+    )
+    if (-not (Test-RrIdentity $Identity)) { return (ConvertTo-RrDownload 'Failed' '' '' 'Invalid quarantine message identity.') }
+    if ($KnownName -and $KnownHash) {
+        try {
+            $known = [System.IO.Path]::GetFileName($KnownName)
+            $hash = Get-RrFileSha256 (Join-Path $Incoming $known)
+            if ($hash -eq $KnownHash) { return (ConvertTo-RrDownload 'Present' $known $hash '') }
+        } catch { $null = $_ } # missing or unreadable: download it again
+    }
+    if (-not (Get-RrCapabilitySet).Export) { return (ConvertTo-RrDownload 'Denied' '' '' 'Your role cannot download here.') }
+    try { $found = @(Get-QuarantineMessage -Identity $Identity -ErrorAction Stop) }
+    catch { return (ConvertTo-RrDownloadError $_ ('The message could not be read: ' + (Get-RrErrorText $_))) }
+    if ($found.Count -ne 1 -or -not [string]::Equals([string]$found[0].Identity, $Identity, [StringComparison]::OrdinalIgnoreCase)) {
+        return (ConvertTo-RrDownload 'Failed' '' '' 'The message was not found exactly once.')
+    }
+    if ($Stop -and $Stop.Stopped) { return (ConvertTo-RrDownload 'Stopped' '' '' 'Cancelled.') }
+    $saved = Save-RrExport -Identity $Identity -Received $Received -Password $Password -Incoming $Incoming -KeepBoth -Stop $Stop
+    if ($saved.Cause) { return (ConvertTo-RrDownloadError $saved.Cause $saved.Message) }
+    if ($saved.Status -ne 'Saved') { return (ConvertTo-RrDownload 'Failed' '' '' $saved.Message) }
+    $hash = Get-RrFileSha256 (Join-Path $Incoming $saved.FileName)
+    ConvertTo-RrDownload 'Saved' $saved.FileName $hash ''
 }
 
 # ================================================================= session: one STA runspace per dialog (the Exchange connection lives in it)
@@ -968,7 +1019,7 @@ function Get-RrSessionFunctionNames {
     @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Get-RrExceptionChain', 'Test-RrSessionError', 'Test-RrSignInCancel', 'Get-RrConnectionTenant', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
         'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
-        'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport')
+        'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport', 'ConvertTo-RrDownload', 'ConvertTo-RrDownloadError', 'Get-RrFileSha256', 'Save-RrDownload')
 }
 
 # ================================================================= dialog

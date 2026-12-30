@@ -63,6 +63,7 @@ if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Loading the interfa
 . (Join-Path $PSScriptRoot 'InboxSandbox.ps1')
 . (Join-Path $PSScriptRoot 'InboxHeaderView.ps1')
 . (Join-Path $PSScriptRoot 'InboxBlockView.ps1')
+. (Join-Path $PSScriptRoot 'InboxDownload.ps1')
 
 if ($ScreenshotDpi -gt 0) { Set-QraEmulatedDpi $ScreenshotDpi }
 elseif ($script:QraPerMonitor -and -not $NoAutoStart) { Set-QraEmulatedDpi (Get-QraMonitorDpi) }
@@ -72,7 +73,7 @@ function Get-InboxLocalFile([string]$Directory) {
     if (-not $Directory -or -not (Test-Path -LiteralPath $Directory -PathType Container)) { return @() }
     try {
         @(Get-ChildItem -LiteralPath $Directory -File -Force -ErrorAction Stop |
-            Where-Object { $_.Name -ne 'PLACE_ZIP_HERE.txt' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+            Where-Object { $_.Name -ne 'PLACE_ZIP_HERE.txt' -and $_.Extension -ne '.qra-part' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
             Sort-Object LastWriteTime -Descending)
     } catch { @() }
 }
@@ -477,8 +478,12 @@ function Sync-InboxLayout($Ctx) {
         foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') { $k[$name].Visible = $false }
         Sync-InboxBlockLayout $Ctx
     }
+    if ($Ctx.PasswordVisible -or $Ctx.DownloadedVisible) {
+        foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') { $k[$name].Visible = $false }
+        Sync-InboxDownloadLayout $Ctx
+    }
     $k.Header.SetBounds(0, 0, $cw, $hh)
-    $k.Title.SetBounds((S 20), (S 10), (S $(if ($Ctx.BlockVisible) { 320 } else { 200 })), (S 32))
+    $k.Title.SetBounds((S 20), (S 10), (S $(if ($Ctx.BlockVisible -or $Ctx.PasswordVisible) { 320 } else { 200 })), (S 32))
     $setupW = S 56
     $k.LinkSetup.SetBounds(($cw - $setupW - $pad), (S 13), $setupW, (S 26))
     $hdrBtnW = S 84
@@ -796,6 +801,7 @@ function Complete-InboxHeader($Ctx, $Work, $Result) {
 }
 
 function Clear-InboxRemote($Ctx) {
+    Clear-InboxPassword $Ctx
     Clear-InboxHeader $Ctx
     if ($Ctx.BlockVisible -and $Ctx.Block.Key -notlike 'local:*') { Hide-InboxBlockView $Ctx }
     Clear-InboxFilter $Ctx
@@ -837,6 +843,7 @@ function Invoke-InboxConnect($Ctx) {
         return
     }
     if ($Ctx.Work -and $Ctx.WorkKind -eq 'list') { Invoke-InboxListCancel $Ctx }
+    Close-InboxDownload $Ctx
     $Ctx.PrevConnectState = @{ SignedIn = [bool]$Ctx.SignedIn; Phase = [string]$Ctx.Phase; BannerText = $Ctx.BannerText; LastConnectError = $Ctx.LastConnectError }
     Start-InboxDisconnect $Ctx
     $Ctx.Work = $null
@@ -915,7 +922,7 @@ function Invoke-InboxConnectCancel($Ctx) {
 
 function Invoke-InboxListLoad($Ctx) {
     # A request that is still draining goes first; a header check that was waiting for it is dropped.
-    if ($Ctx.WorkKind -eq 'header' -or ($Ctx.WorkKind -eq 'list' -and $Ctx.Work.Cancelled)) { Clear-InboxHeader $Ctx; $Ctx.RefreshPending = $true; Sync-InboxDetail $Ctx; return }
+    if ($Ctx.WorkKind -eq 'header' -or ($Ctx.WorkKind -in 'list', 'download' -and $Ctx.Work.Cancelled)) { Clear-InboxHeader $Ctx; $Ctx.RefreshPending = $true; Sync-InboxDetail $Ctx; return }
     if ($Ctx.Work -or -not $Ctx.SignedIn -or -not $Ctx.Capabilities.List -or -not $Ctx.Session) { return }
     $Ctx.ListGen++; $Ctx.WorkSessionGen = $Ctx.SessionGen; $Ctx.WorkListGen = $Ctx.ListGen; $Ctx.Phase = 'Loading'; $Ctx.BannerText = ''; $Ctx.WorkKind = 'list'
     $script = if ($Ctx.ListScript) { $Ctx.ListScript } else { { Get-RrMessages -Days $RrDays -Recipient $RrRecipient -IncludeHandled:$RrHandled } }
@@ -983,6 +990,12 @@ function Step-InboxSessionWork($Ctx) {
         $w.Result = $null   # the window keeps the only reference to the header
         if ($w.Session.Runspace.RunspaceStateInfo.State -eq 'Opened') { $w.Session.Runspace.SessionStateProxy.SetVariable('RrIdentity','') }
         if (-not $w.Cancelled -and $ws -eq $Ctx.SessionGen) { Complete-InboxHeader $Ctx $w $res }
+        else { Invoke-InboxPending $Ctx }
+        return
+    }
+    if ($kind -eq 'download') {
+        if ($w.Session.Runspace.RunspaceStateInfo.State -eq 'Opened') { $w.Session.Runspace.SessionStateProxy.SetVariable('RrPassword', $null) }
+        if (-not $w.Cancelled -and $ws -eq $Ctx.SessionGen) { Complete-InboxDownload $Ctx $res }
         else { Invoke-InboxPending $Ctx }
         return
     }
@@ -1076,7 +1089,7 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
             Sync-InboxDetail $Ctx
         }
         'Refresh'                  { Invoke-InboxListLoad $Ctx }
-        'Cancel'                   { if ($Ctx.WorkKind -eq 'connect') { Invoke-InboxConnectCancel $Ctx } elseif ($Ctx.Phase -eq 'HeaderLoading') { Invoke-InboxHeaderCancel $Ctx } else { Invoke-InboxListCancel $Ctx } }
+        'Cancel'                   { if ($Ctx.WorkKind -eq 'connect') { Invoke-InboxConnectCancel $Ctx } elseif ($Ctx.Phase -eq 'HeaderLoading') { Invoke-InboxHeaderCancel $Ctx } elseif ($Ctx.Phase -eq 'Downloading') { Invoke-InboxDownloadCancel $Ctx } else { Invoke-InboxListCancel $Ctx } }
         'Open Defender quarantine' { Start-Process $script:InboxQuarantineUrl }
         'Show sign-in window'      {
             if ($Ctx.WaitingForClose) {
@@ -1092,7 +1105,7 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
 function Sync-InboxDetail($Ctx) {
     $k = $Ctx.Ctl
     if ($Ctx.HeaderKey -and (@($Ctx.SelectedKeys).Count -ne 1 -or $Ctx.SelectedKeys[0] -ne $Ctx.HeaderKey)) { Clear-InboxHeader $Ctx }
-    $view = Get-QraInboxViewState -SetupBlocking ([bool]$Ctx.SetupBlocking) -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending -HeaderShape ([bool]$Ctx.HeaderShape) -LocalPackagesOnly -SandboxRunning ([bool]$Ctx.SandboxSession.Managed) -ExportOn (-not $Ctx.SandboxSession.Managed -or [bool]$Ctx.SandboxSession.Export)
+    $view = Get-QraInboxViewState -SetupBlocking ([bool]$Ctx.SetupBlocking) -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending -HeaderShape ([bool]$Ctx.HeaderShape) -ProgressText ([string]$Ctx.DownloadText) -SandboxRunning ([bool]$Ctx.SandboxSession.Managed) -ExportOn (-not $Ctx.SandboxSession.Managed -or [bool]$Ctx.SandboxSession.Export)
     if ($Ctx.QueueNeedsSetup -and $view.PrimaryAction -in 'Analyze in Sandbox','Reopen Sandbox') { $view.PrimaryAction = 'Open setup' }
     $Ctx.LastView = $view
     $expired = ($Ctx.Phase -eq 'SessionExpired')
@@ -1103,7 +1116,7 @@ function Sync-InboxDetail($Ctx) {
         else { 'Not signed in' }
     $k.BtnHdrSignIn.Visible = ((-not $Ctx.SignedIn) -or $expired) -and (-not $view.HideHeaderSignIn)
     $k.BtnHdrSignIn.Enabled = ($Ctx.ModuleInstalled -and $Ctx.Phase -ne 'SigningIn')
-    $k.BtnRefresh.Enabled = ($Ctx.SignedIn -and (-not $expired) -and $Ctx.Capabilities.List -and $Ctx.Phase -notin @('Loading', 'SigningIn'))
+    $k.BtnRefresh.Enabled = ($Ctx.SignedIn -and (-not $expired) -and $Ctx.Capabilities.List -and $Ctx.Phase -notin @('Loading', 'SigningIn', 'Downloading'))
     $k.BtnAddFiles.Enabled = $true
     Sync-InboxFilter $Ctx
     $k.MenuSignOut.Enabled = $Ctx.SignedIn -and $Ctx.Phase -ne 'SigningIn'
@@ -1112,7 +1125,7 @@ function Sync-InboxDetail($Ctx) {
 
     $emptyMode = ($Ctx.Rows.Count -eq 0 -and (-not $Ctx.SignedIn -or $Ctx.Phase -in @('Loading', 'ListFailed', 'SignInFailed', 'SigningIn', 'SessionExpired')))
     $noListBar = ($Ctx.SignedIn -and (-not $expired) -and (-not $Ctx.Capabilities.List))
-    $busy = $Ctx.Phase -in @('SigningIn', 'Loading', 'HeaderLoading')
+    $busy = $Ctx.Phase -in @('SigningIn', 'Loading', 'HeaderLoading', 'Downloading')
     $moveActions = $busy -and -not $view.NoticeText
     $notice = [string]$view.NoticeText
     $na = @($view.NoticeActions)
@@ -1234,6 +1247,7 @@ function Sync-InboxFilter($Ctx) {
     $k = $Ctx.Ctl
     $reason = if (!$Ctx.SignedIn -or $Ctx.Phase -in 'SigningIn','SessionExpired') { 'Sign in to filter release requests.' }
         elseif (!$Ctx.Capabilities.List) { 'Your role cannot list messages here.' }
+        elseif ($Ctx.Phase -eq 'Downloading') { 'Wait for the download to finish.' }
     foreach ($item in $k.MenuHandled,$k.MenuFilter) {
         $item.Enabled = !$reason
         $item.ToolTipText = [string]$reason
@@ -1332,7 +1346,7 @@ function Invoke-InboxCleanup($Directory,$ReportsPath,$StatePath,$Snapshot) {
 
 function Start-InboxCleanup($Ctx,$Snapshot) {
     if ($Ctx.CleanupWork) { return }
-    if ($Ctx.SandboxSession.Running -or $Ctx.SandboxSession.Starting -or $Ctx.QueuePending -or $Ctx.QueueRefreshPending) {
+    if ($Ctx.SandboxSession.Running -or $Ctx.SandboxSession.Starting -or $Ctx.QueuePending -or $Ctx.QueueRefreshPending -or $Ctx.Download) {
         [void][Windows.Forms.MessageBox]::Show($Ctx.Form,'Close Windows Sandbox before deleting downloads.','Delete downloads')
         return
     }
@@ -1486,6 +1500,7 @@ function Initialize-InboxWindow {
         SignInOld = @{}; SignInSeen = @{}; SignInLatest = [int64]0; SignInUntil = $null
         ConnectScript = $null; ListScript = $null; ClipboardWriter = $null
         BlockUi = $null; Block = $null; BlockVisible = $false
+        DownloadUi = $null; Download = $null; DownloadPlan = $null; DownloadPassword = $null; DownloadText = ''; PasswordVisible = $false; DownloadedVisible = $false
         HeaderView = $null; HeaderKey = ''; HeaderShape = ''; HeaderPending = $false; HeaderUi = $null; HeaderVisible = $false; HeaderOpen = ''
         Ctl = @{
             Header = $header; Title = $title; LblAuth = $lblAuth; BtnHdrSignIn = $btnHdrSignIn; LinkSetup = $linkSetup
@@ -1550,6 +1565,11 @@ function Initialize-InboxWindow {
             if ($e.KeyCode -eq 'F5') { $ctx.Setup.Check.PerformClick(); $e.SuppressKeyPress = $true }
             return
         }
+        if ($ctx.PasswordVisible -or $ctx.DownloadedVisible) {
+            if ($e.KeyCode -eq 'Escape') { if ($ctx.PasswordVisible) { $ctx.DownloadUi.Cancel.PerformClick() } else { $ctx.DownloadUi.Done.PerformClick() }; $e.SuppressKeyPress = $true }
+            elseif ($e.KeyCode -eq 'Enter' -and $ctx.PasswordVisible -and $ctx.Form.ActiveControl -ne $ctx.DownloadUi.Cancel) { Confirm-InboxPassword $ctx; $e.SuppressKeyPress = $true }
+            return
+        }
         if ($ctx.BlockVisible) {
             if ($e.KeyCode -eq 'Escape') { Invoke-InboxBlockClose $ctx; $e.SuppressKeyPress = $true }
             return
@@ -1560,6 +1580,7 @@ function Initialize-InboxWindow {
         }
         if ($e.KeyCode -eq 'Escape' -and $ctx.MoreMenu.Visible) { $ctx.MoreMenu.Close(); $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'connect' -or $ctx.Phase -eq 'SigningIn')) { Invoke-InboxConnectCancel $ctx; $e.Handled = $true }
+        elseif ($e.KeyCode -eq 'Escape' -and $ctx.Phase -eq 'Downloading') { Invoke-InboxDownloadCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and $ctx.Phase -eq 'HeaderLoading') { Invoke-InboxHeaderCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'Escape' -and ($ctx.WorkKind -eq 'list' -or $ctx.Phase -eq 'Loading')) { Invoke-InboxListCancel $ctx; $e.Handled = $true }
         elseif ($e.KeyCode -eq 'F5' -and $ctx.Ctl.BtnRefresh.Enabled) { $ctx.Ctl.BtnRefresh.PerformClick(); $e.Handled = $true }
@@ -1579,6 +1600,7 @@ function Initialize-InboxWindow {
 function Close-InboxContext($Ctx) {
     if (-not $Ctx) { return }
     $Ctx.HeaderView = $null; $Ctx.HeaderShape = ''
+    Clear-InboxPassword $Ctx
     Clear-InboxBlockWork $Ctx
     Clear-InboxFilter $Ctx
     if ($Ctx.CleanupWork -and $script:UiNative) {
@@ -1761,6 +1783,7 @@ function Show-InboxSetup($Ctx) {
     $Ctx.QueueNeedsSetup = $false
     if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }
     if ($Ctx.BlockVisible) { Hide-InboxBlockView $Ctx }
+    if ($Ctx.PasswordVisible -or $Ctx.DownloadedVisible) { $Ctx.DownloadPlan = $null; Hide-InboxDownloadScreen $Ctx }
     $Ctx.PendingSetup = $false
     if (-not $Ctx.Setup) { Initialize-InboxSetup $Ctx; Sync-SetupRow $Ctx }
     $Ctx.SetupVisible = $true

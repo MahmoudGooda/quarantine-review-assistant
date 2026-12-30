@@ -226,10 +226,11 @@ function Sync-InboxHeaderLayout($Ctx, [string]$Reveal = '') {
     $v = $Ctx.HeaderUi
     $row = $Ctx.Rows | Where-Object { $_.Key -eq $Ctx.HeaderKey } | Select-Object -First 1
     $hasFile = $row.HasLocalPackage -and $row.Sha256
-    $v.Analyze.Enabled = [bool]($hasFile -and $row.Status -in 'New','Headers checked','Not reviewed' -and -not $Ctx.QueuePending -and -not $Ctx.QueueRefreshPending)
+    $canDownload = Test-InboxDownloadable $Ctx $row
+    $v.Analyze.Enabled = [bool](($hasFile -or $canDownload) -and $row.Status -in 'New','Headers checked','Not reviewed' -and -not $Ctx.QueuePending -and -not $Ctx.QueueRefreshPending)
     $v.Analyze.Text = if ($row.Status -eq 'Not reviewed') { 'Reopen Sandbox' } else { 'Analyze in Sandbox' }
     $v.Analyze.AccessibleName = $v.Analyze.Text
-    $v.QueueHint.Text = if (-not $hasFile) { 'Add a file to Incoming before opening the Sandbox.' } else { '' }
+    $v.QueueHint.Text = if (-not $hasFile -and -not $canDownload) { 'Add a file to Incoming before opening the Sandbox.' } else { '' }
     Sync-InboxTip -Ctx $Ctx -Ctl $v.Analyze -Text $v.QueueHint.Text
     $cw = $Ctx.Form.ClientSize.Width; $ch = $Ctx.Form.ClientSize.Height
     $top = S 52

@@ -325,8 +325,7 @@ function Format-QraShortReason([string]$Text, [int]$MaxWords = 20) {
 function Get-QraQueueableSelection {
     param(
         [object[]]$SelectedRows = @(),
-        [bool]$CanExport = $true,
-        [switch]$LocalPackagesOnly
+        [bool]$CanExport = $true
     )
     $inSandboxStatuses = @('Starting', 'Waiting', 'Analyzing', 'Ready', 'Open')
     $queueable = New-Object System.Collections.Generic.List[object]
@@ -339,8 +338,7 @@ function Get-QraQueueableSelection {
         if ($key -and -not $seen.Add($key)) { continue }
         if ($inSandboxStatuses -contains [string]$row.Status) { $alreadyQueued.Add($row); continue }
         if ([string]$row.Status -in 'Decided','Released','Denied') { $alreadyDecided.Add($row); continue }
-        if (-not $row.IsLocal -and (($LocalPackagesOnly -and -not $row.HasLocalPackage) -or
-            (-not $LocalPackagesOnly -and -not $CanExport))) { $cannotExport.Add($row); continue }
+        if (-not $row.IsLocal -and -not $row.HasLocalPackage -and -not $CanExport) { $cannotExport.Add($row); continue }
         $queueable.Add($row)
     }
     [pscustomobject]@{
@@ -365,7 +363,7 @@ function Get-QraInboxViewState {
         [int]$Days = 16,
         [int]$RawPending = 0,
         [bool]$HeaderShape = $false,
-        [switch]$LocalPackagesOnly
+        [string]$ProgressText = ''
     )
     $caps = if ($Capabilities) { $Capabilities } else {
         [pscustomobject]@{ List = $SignedIn; Header = $SignedIn; Export = $SignedIn; AcceptedDomains = $SignedIn }
@@ -400,6 +398,9 @@ function Get-QraInboxViewState {
     if ($Phase -eq 'Loading') {
         $primary = 'Cancel'
         $details.Add('Loading messages...')
+    } elseif ($Phase -eq 'Downloading') {
+        $primary = 'Cancel'
+        $details.Add($ProgressText)
     } elseif ($Phase -eq 'HeaderLoading') {
         $primary = 'Cancel'
         $details.Add('Reading headers...')
@@ -425,8 +426,8 @@ function Get-QraInboxViewState {
         $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
         if ($rowList.Count -eq 0) { $hideHeaderSignIn = $true; $secondary.Add('Add files'); $showColumns = $false }
     } elseif ($selected.Count -gt 1) {
-        $canExport = [bool]($SignedIn -and $caps.Export)
-        $split = Get-QraQueueableSelection -SelectedRows $selected -CanExport $canExport -LocalPackagesOnly:$LocalPackagesOnly
+        $canExport = [bool]($SignedIn -and $caps.Export -and $Phase -ne 'SessionExpired')
+        $split = Get-QraQueueableSelection -SelectedRows $selected -CanExport $canExport
         $queueableKeys = @($split.Queueable | ForEach-Object { [string]$_.Key })
         $heading = '{0} messages selected' -f $selected.Count
         if ($noList) { $details.Add('Your role cannot list messages here.') }
@@ -446,14 +447,14 @@ function Get-QraInboxViewState {
                 if ($split.AlreadyQueued.Count -gt 0) { $skipParts.Add(('{0} already in Sandbox' -f $split.AlreadyQueued.Count)) }
                 if ($split.AlreadyDecided.Count -gt 0) { $skipParts.Add(('{0} already decided' -f $split.AlreadyDecided.Count)) }
                 if ($split.CannotExport.Count -gt 0) {
-                    $skipParts.Add($(if ($LocalPackagesOnly) { '{0} without files' -f $split.CannotExport.Count } else { '{0} cannot download here' -f $split.CannotExport.Count }))
+                    $skipParts.Add(('{0} cannot download here' -f $split.CannotExport.Count))
                 }
                 if ($skipParts.Count -gt 0) { $details.Add(($skipParts -join ', ') + ': skipped.') }
             }
         } elseif ($split.CannotExport.Count -gt 0) {
             $primary = 'Open Defender quarantine'
             $secondary.Add('Add files')
-            $details.Add($(if ($LocalPackagesOnly) { 'Download in Defender, then choose Add files.' } else { 'Your role cannot download here. Download it in Defender, then choose Add files.' }))
+            $details.Add('Your role cannot download here. Download it in Defender, then choose Add files.')
         } else {
             if ($noList) {
                 $secondary.Add('Open Defender quarantine')
@@ -470,7 +471,7 @@ function Get-QraInboxViewState {
     } elseif ($selected.Count -eq 1) {
         $row = $selected[0]
         if ($noList) { $details.Add('Your role cannot list messages here.') }
-        $eligible = Get-QraQueueableSelection -SelectedRows $selected -CanExport ([bool]($SignedIn -and $caps.Export)) -LocalPackagesOnly:$LocalPackagesOnly
+        $eligible = Get-QraQueueableSelection -SelectedRows $selected -CanExport ([bool]($SignedIn -and $caps.Export -and $Phase -ne 'SessionExpired'))
         if ($row.Status -in 'Released','Denied') {
             $details.Add("Request already $($row.Status.ToLowerInvariant()).")
             $primary = 'Open Defender quarantine'
@@ -494,8 +495,8 @@ function Get-QraInboxViewState {
             $w = if ($left -eq 1) { 'message' } else { 'messages' }
             $details.Add("Sandbox closed with $left $w left.")
         } elseif ($row.Status -eq 'Starting') {
-            $details.Add($(if ($LocalPackagesOnly -and $SandboxRunning) { 'Adding to the Sandbox queue.' } else { 'Starting Windows Sandbox.' }))
-            if (-not $LocalPackagesOnly -or (-not $SandboxRunning -and $row.FileName -like '*.zip')) { $details.Add('Type the same password in the Sandbox.') }
+            $details.Add($(if ($SandboxRunning) { 'Adding to the Sandbox queue.' } else { 'Starting Windows Sandbox.' }))
+            if (-not $SandboxRunning -and $row.FileName -notlike '*.eml') { $details.Add('Type the same password in the Sandbox.') }
         } elseif ($row.Status -eq 'Analyzing') {
             $waiting = @($rowList | Where-Object { $_.Status -eq 'Waiting' }).Count
             $w = if ($waiting -eq 1) { 'message' } else { 'messages' }
@@ -519,10 +520,10 @@ function Get-QraInboxViewState {
                 $primary = 'Open Defender quarantine'
                 $details.Add('Act on this message in Defender.')
             }
-        } elseif ($row.IsLocal -or ($LocalPackagesOnly -and $row.HasLocalPackage)) {
+        } elseif ($row.IsLocal -or $row.HasLocalPackage) {
             $primary = 'Analyze in Sandbox'
             $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
-            $details.Add($(if ($LocalPackagesOnly -and $SandboxRunning) { 'Adds this file to the open Sandbox queue.' } else { 'Local files are checked only in the Sandbox.' }))
+            $details.Add($(if ($SandboxRunning) { 'Adds this file to the open Sandbox queue.' } else { 'Local files are checked only in the Sandbox.' }))
         } elseif (-not $SignedIn) {
             $primary = 'Sign in'
             $details.Add('Sign in to see release requests.')
@@ -556,8 +557,6 @@ function Get-QraInboxViewState {
         } elseif ($primary -ne 'Check headers' -and $secondary -notcontains 'Check headers') {
             $secondary.Add('Check headers')
         }
-        if ($LocalPackagesOnly -and $row.Status -in 'New','Headers checked' -and -not $row.IsLocal -and
-            -not $eligible.Queueable.Count -and $caps.Export) { $details.Add('Add a file to Incoming before opening the Sandbox.') }
         if ($noList) {
             if ($primary -ne 'Open Defender quarantine') { $secondary.Add('Open Defender quarantine') }
             if ($secondary -notcontains 'Add files') { $secondary.Add('Add files') }
@@ -592,8 +591,7 @@ function Get-QraInboxViewState {
         $details.Add("No release requests in the last $spanDays $dayWord.")
     }
 
-    if ($SetupBlocking -and -not $SandboxRunning -and $primary -in 'Analyze in Sandbox','Reopen Sandbox' -and
-        (-not $LocalPackagesOnly -or $queueableKeys.Count)) {
+    if ($SetupBlocking -and -not $SandboxRunning -and $primary -in 'Analyze in Sandbox','Reopen Sandbox' -and $queueableKeys.Count) {
         $primary = 'Open setup'
         $queueableKeys = @()
         $details.Clear()

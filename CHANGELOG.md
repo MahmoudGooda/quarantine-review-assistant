@@ -5,6 +5,14 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+### Test inbox: download
+- With an account that can export, **Analyze in Sandbox** on a request without a file downloads it first. Several requests can be selected.
+- The download password is asked once and kept in memory until sign-out or close. The same password is typed once in the Sandbox.
+- A download shows its progress and can be cancelled. Saved files stay. A failed message does not stop the others.
+- A single saved file goes straight to Starting. A Downloaded panel shows when several files were saved or one failed.
+- A downloaded file and its request stay one row, also after the inbox is reopened. An unchanged file is not downloaded again.
+- A file already in Incoming is never overwritten. A new download gets a numbered name.
+
 ### Review window
 - **Continue** checks the download password before Analyze opens. A wrong password stays on step 2. Green means the password was proven. Large ZipCrypto files show **Checked during analysis**.
 - Unencrypted ZIPs and `.eml` files show **No password needed**.

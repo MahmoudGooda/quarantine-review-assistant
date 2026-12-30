@@ -134,14 +134,16 @@ function Invoke-InboxSandboxLaunch($Paths, $Selected, [bool]$Compat, [long]$Seen
 }
 
 function Request-InboxSandbox($Ctx, [string[]]$Keys) {
-    if ($Ctx.NoAutoStart -or $Ctx.QueuePending -or $Ctx.QueueWork -or $Ctx.CleanupWork) { return }
-    $rows = @($Ctx.Rows | Where-Object { $_.Key -in $Keys -and $_.Status -in 'New', 'Headers checked', 'Not reviewed' -and $_.HasLocalPackage })
+    if ($Ctx.QueuePending -or $Ctx.QueueWork -or $Ctx.CleanupWork -or $Ctx.Download) { return }
+    $rows = @($Ctx.Rows | Where-Object { $_.Key -in $Keys -and $_.Status -in 'New', 'Headers checked', 'Not reviewed' -and
+        ($_.HasLocalPackage -or (Test-InboxDownloadable $Ctx $_)) })
     if (-not $rows.Count) { return }
-    if (@($rows | Where-Object { $_.Sha256 -notmatch '\A[0-9a-f]{64}\z' -or -not (Test-QraQueueName $_.FileName) }).Count) {
+    if (@($rows | Where-Object { $_.HasLocalPackage -and ($_.Sha256 -notmatch '\A[0-9a-f]{64}\z' -or -not (Test-QraQueueName $_.FileName)) }).Count) {
         $Ctx.BannerText = 'Wait for the inbox to finish checking the selected files.'
         Sync-InboxDetail $Ctx
         return
     }
+    if (@($rows | Where-Object { -not $_.HasLocalPackage }).Count) { Request-InboxDownload $Ctx $rows; return }
     $Ctx.QueuePending = @(foreach ($row in $rows) { [pscustomobject]@{ file_name = $row.FileName; sha256 = $row.Sha256 } })
     $Ctx.QueueNeedsSetup = $false
     if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }

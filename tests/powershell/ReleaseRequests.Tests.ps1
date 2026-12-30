@@ -674,7 +674,7 @@ Describe 'ReleaseRequests: Save-RrExport' {
         $res.Status | Should -Be 'Saved'
         $res.FileName | Should -Match '^\d{8}-\d{4}-[0-9a-f]{10}\.zip$'
         $names.Count | Should -BeGreaterThan 0
-        foreach ($n in $names) { $n | Should -BeLike '*.zip' }
+        foreach ($n in $names) { $n | Should -Match '\.zip(\.[0-9a-f]{32}\.qra-part)?\z' -Because 'it is written under a temporary name, then renamed' }
         @(Get-ChildItem -LiteralPath $script:FakeTemp -Recurse -File).Count | Should -Be 0
         @(Get-ChildItem -LiteralPath $script:Inc -File).Name | Should -Be @($res.FileName)
         (Test-RrZipBytes ([IO.File]::ReadAllBytes((Join-Path $script:Inc $res.FileName)))).Ok | Should -BeTrue

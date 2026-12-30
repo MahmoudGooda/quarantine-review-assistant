@@ -1286,6 +1286,8 @@ foreach (`$item in `$ctx.Ctl.List.Items) { `$item.Selected = (`$item.Tag.HeaderC
 `$ctx.HoverTip | Add-Member ScriptMethod Show { param(`$message, `$parent, `$x, `$y); `$this.Message = `$message }
 `$ctx.HoverTip | Add-Member ScriptMethod Hide { `$this.Message = '' }
 `$ctx.HoverTip | Add-Member ScriptMethod Dispose {}
+# An exporter can analyze a request without a file, so a pending launch is what disables the button here.
+`$ctx.QueuePending = @([pscustomobject]@{ file_name = 'a.zip'; sha256 = '' }); Sync-InboxDetail `$ctx
 `$onMove = [System.Windows.Forms.Control].GetMethod('OnMouseMove', [Reflection.BindingFlags]'NonPublic,Instance')
 `$onLeave = [System.Windows.Forms.Control].GetMethod('OnMouseLeave', [Reflection.BindingFlags]'NonPublic,Instance')
 `$sx = [int](`$ctx.Ctl.LinkSetup.Left + `$ctx.Ctl.LinkSetup.Width / 2)
@@ -1313,7 +1315,7 @@ Close-InboxContext `$ctx
         $r.SetupCleared | Should -BeTrue
         $r.PriText | Should -Be 'Analyze in Sandbox'
         $r.PriActive | Should -BeTrue
-        $r.PriTip | Should -Match 'Add a file to Incoming'
+        $r.PriTip | Should -Match 'Wait for Windows Sandbox'
         $r.PriCleared | Should -BeTrue
     }
 
