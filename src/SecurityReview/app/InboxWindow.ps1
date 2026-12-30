@@ -16,10 +16,6 @@ param(
 
 $script:InboxVersion = '2.3.5'
 $script:InboxQuarantineUrl = 'https://security.microsoft.com/quarantine'
-# QRA-TEMP: DeferredActions
-$script:QraDeferredHelp = @{
-    Sandbox       = 'Sandbox launch and queue are deferred until Step 6.'
-}
 
 function Test-InboxBadPath([string]$Value, [string]$ParamName) {
     if ([string]::IsNullOrWhiteSpace($Value) -or $Value.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Value -match '[\x00-\x1F"<>|*?]') {
@@ -63,6 +59,8 @@ if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Loading the interfa
 . (Join-Path $PSScriptRoot 'ReleaseRequests.ps1')
 . (Join-Path $PSScriptRoot 'HostSetup.ps1')
 . (Join-Path $PSScriptRoot 'InboxState.ps1')
+. (Join-Path $PSScriptRoot 'SandboxQueue.ps1')
+. (Join-Path $PSScriptRoot 'InboxSandbox.ps1')
 . (Join-Path $PSScriptRoot 'InboxHeaderView.ps1')
 . (Join-Path $PSScriptRoot 'InboxBlockView.ps1')
 
@@ -115,12 +113,6 @@ function Get-InboxTextWidth([string]$Text, $Font) {
     [System.Windows.Forms.TextRenderer]::MeasureText($Text, $Font, (New-Object System.Drawing.Size(4000, 100)), $fl).Width
 }
 
-function Get-InboxDeferredReason([string]$Action) {
-    switch ($Action) {
-        { $_ -in 'Analyze in Sandbox', 'Reopen Sandbox' } { return $script:QraDeferredHelp.Sandbox }
-        default                                           { return '' }
-    }
-}
 
 function Get-InboxFileSig([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
@@ -184,7 +176,11 @@ function Invoke-InboxSafe($Ctx, [scriptblock]$Action) {
 function Sync-InboxBgRunspace($Ctx) {
     if ($Ctx.BgRs -or $Ctx.NoAutoStart) { return }
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    foreach ($fn in 'Get-InboxLocalFile', 'Read-InboxDecisionMap', 'Read-QraInboxState', 'Get-InboxFileSig', 'Get-QraConfiguredDomain') {
+    $functions = @('Get-InboxLocalFile', 'Read-InboxDecisionMap', 'Read-QraInboxState', 'Get-InboxFileSig',
+        'Read-QraQueueArray', 'Read-QraQueue', 'Read-QraQueueStatus', 'Test-QraQueueName', 'Write-QraQueueFile',
+        'Get-QraQueueFile', 'Get-QraVerifiedQueueFile', 'Get-InboxSandboxSession', 'Get-InboxSandboxSnapshot',
+        'Invoke-InboxSandboxLaunch', 'Read-QraHostSettings', 'Write-SandboxProfile') + $ReadinessFunctions
+    foreach ($fn in $functions) {
         $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fn, (Get-Item -LiteralPath "function:$fn").ScriptBlock.ToString())))
     }
     $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
@@ -318,7 +314,13 @@ function Sync-InboxSortHeader($Ctx) {
 
 function Sync-InboxRow($Ctx) {
     $Ctx.LocalItems = Build-InboxLocalItem $Ctx
-    $merged = @(Merge-QraInboxRow -Requests @($Ctx.RemoteRows) -LocalFiles $Ctx.LocalItems -Decisions $Ctx.DecisionMap -InboxState @($Ctx.InboxState) -QueueState @{} -ExportOn $true -ConfigPath $Ctx.ConfigFile -ConfiguredDomains $Ctx.Domains)
+    $queue = @{}
+    foreach ($file in $Ctx.LocalItems) {
+        $item = $Ctx.QueueRows[$file.Name]
+        if ($item -and $item.Hash -eq $file.Sha256) { $queue[$file.Name] = $item.Status }
+    }
+    foreach ($item in $Ctx.QueuePending) { $queue[$item.file_name] = 'Starting' }
+    $merged = @(Merge-QraInboxRow -Requests @($Ctx.RemoteRows) -LocalFiles $Ctx.LocalItems -Decisions $Ctx.DecisionMap -InboxState @($Ctx.InboxState) -QueueState $queue -ConfigPath $Ctx.ConfigFile -ConfiguredDomains $Ctx.Domains)
     $Ctx.Rows = @(Get-InboxSortedRow $Ctx $merged)
     Sync-InboxView $Ctx
 }
@@ -367,6 +369,7 @@ function Invoke-InboxScan($Ctx) {
     $cacheCopy = @{}
     foreach ($k in @($Ctx.DecisionCache.Keys)) { $cacheCopy[$k] = $Ctx.DecisionCache[$k] }
     $vars = @{
+        ScanQueue = $Ctx.QueuePaths; ScanVerifyQueue = [bool]$Ctx.VerifyQueue; ScanSeenProfile = $Ctx.SeenProfileTicks; ScanHashes = $(if ($Ctx.FileHashes) { $Ctx.FileHashes.Clone() } else { @{} })
         ScanInc = $Ctx.Incoming; ScanRep = $Ctx.Reports; ScanState = (Join-Path $Ctx.StateDir 'inbox.json')
         ScanCfg = $Ctx.ConfigFile; ScanCache = $cacheCopy; PrevStateSig = $Ctx.InboxStateSig; PrevCfgSig = $Ctx.ConfigSig
     }
@@ -381,7 +384,8 @@ function Invoke-InboxScan($Ctx) {
             $domains = if ($cfgSig -ne $PrevCfgSig) { Get-QraConfiguredDomain $ScanCfg }
             $fSig = (@($files | Sort-Object FullName | ForEach-Object { '{0}|{1}|{2}' -f $_.Name, $_.Length, $_.LastWriteTimeUtc.Ticks }) -join ';')
             $dSig = (@($decMap.Keys | Sort-Object | ForEach-Object { '{0}={1}|{2}' -f $_, $decMap[$_].final_decision, $decMap[$_].SourceSignature }) -join ';')
-            [pscustomobject]@{ Domains = @($domains); Files = $files; DecMap = $decMap; DecCache = $ScanCache; StateSig = $stSig; StateChanged = $stChanged; StateItems = $stItems; CfgSig = $cfgSig; CfgChanged = ($cfgSig -ne $PrevCfgSig); AllSig = "$fSig#$dSig#$stSig#$cfgSig" }
+            $sandbox = if ($ScanQueue) { Get-InboxSandboxSnapshot $ScanQueue $files $decMap $ScanHashes $ScanVerifyQueue $ScanSeenProfile }
+            [pscustomobject]@{ Sandbox = $sandbox; Domains = @($domains); Files = $files; DecMap = $decMap; DecCache = $ScanCache; StateSig = $stSig; StateChanged = $stChanged; StateItems = $stItems; CfgSig = $cfgSig; CfgChanged = ($cfgSig -ne $PrevCfgSig); AllSig = "$fSig#$dSig#$stSig#$cfgSig#$($sandbox.Signature)" }
         } -Variables $vars
     } catch { $Ctx.ScanWork = $null }
 }
@@ -399,13 +403,21 @@ function Step-InboxScanResult($Ctx) {
     $out = @($res.Output | Where-Object { $_ -and $_.PSObject.Properties['Files'] }) | Select-Object -Last 1
     if (-not $out) { $Ctx.LocalDirty = $true; return $false }
     $Ctx.LocalFiles = @($out.Files)
+    if ($out.Sandbox) {
+        $Ctx.QueueRows = $out.Sandbox.Rows
+        $Ctx.SandboxSession = $out.Sandbox.Session
+        if ($Ctx.SandboxSession.Managed) { $Ctx.SeenProfileTicks = $Ctx.SandboxSession.ProfileTicks }
+        foreach ($path in $out.Sandbox.Verified.Keys) { $Ctx.FileHashes[$path] = $out.Sandbox.Verified[$path] }
+    }
+    $queueRefreshed = $Ctx.QueueRefreshPending
+    $Ctx.QueueRefreshPending = $false
     $Ctx.DecisionMap = $out.DecMap
     $Ctx.DecisionCache = $out.DecCache
     if ($out.StateChanged) { $Ctx.InboxState = @($out.StateItems); $Ctx.InboxStateSig = [string]$out.StateSig }
     $cfgChanged = [bool]$out.CfgChanged
     if ($cfgChanged) { $Ctx.Domains = @($out.Domains) }
     $Ctx.ConfigSig = [string]$out.CfgSig
-    if ([string]::Equals($out.AllSig, $Ctx.ScanSig, [StringComparison]::Ordinal) -and -not $cfgChanged) { return $false }
+    if ([string]::Equals($out.AllSig, $Ctx.ScanSig, [StringComparison]::Ordinal) -and -not $cfgChanged -and -not $queueRefreshed) { return $false }
     $Ctx.ScanSig = [string]$out.AllSig
     $true
 }
@@ -418,22 +430,25 @@ function Step-InboxLiveTick($Ctx) {
     Sync-InboxWatcher $Ctx
     $needUpdate = [bool](Sync-InboxHashResult $Ctx)
     if (Step-InboxScanResult $Ctx) { $needUpdate = $true }
+    Step-InboxSandbox $Ctx
     $now = [DateTime]::UtcNow
     if ($now -ge $Ctx.NextRescan) {
         $Ctx.NextRescan = $now.AddSeconds(30)
+        $Ctx.VerifyQueue = $true
         $Ctx.LocalDirty = $true
     }
     if ($now -ge $Ctx.NextPollAt) {
         $Ctx.NextPollAt = $now.AddMilliseconds(2500)
+        $Ctx.LocalDirty = $true
         $dirs = @($Ctx.Incoming, $Ctx.Reports, $Ctx.StateDir, $(if ($Ctx.ConfigFile) { Split-Path -Parent $Ctx.ConfigFile } else { '' }))
         foreach ($d in $dirs) { if ($d -and -not $Ctx.Watchers.ContainsKey($d) -and (Test-Path -LiteralPath $d -PathType Container)) { $Ctx.LocalDirty = $true } }
     }
-    if ($Ctx.LocalDirty -and -not $Ctx.ScanWork -and -not $Ctx.HashWork) {
+    if ($Ctx.LocalDirty -and -not $Ctx.ScanWork -and -not $Ctx.HashWork -and -not $Ctx.QueuePending -and -not $Ctx.CleanupWork) {
         Invoke-InboxScan $Ctx
-        if ($Ctx.ScanWork) { $Ctx.LocalDirty = $false }
+        if ($Ctx.ScanWork) { $Ctx.LocalDirty = $false; $Ctx.VerifyQueue = $false }
     }
     if ($needUpdate) { Sync-InboxRow $Ctx }
-    elseif (-not $Ctx.HashWork -and -not $Ctx.ScanWork) { Invoke-InboxPendingHash $Ctx }
+    elseif (-not $Ctx.HashWork -and -not $Ctx.ScanWork -and -not $Ctx.QueuePending) { Invoke-InboxPendingHash $Ctx }
 }
 
 function Sync-InboxLayout($Ctx) {
@@ -591,10 +606,15 @@ function Get-InboxRowSig([object[]]$Rows) {
 
 function Sync-InboxListItem($It, $Row) {
     $hdr = Format-InboxChipText $Row.HeaderChip
-    $vals = @([string]$Row.ReceivedText, [string]$Row.Sender, [string]$Row.Subject, [string]$Row.Type, [string]$Row.ExpiresText, $hdr, [string]$Row.Status)
+    $statusText = if ($Row.Status -eq 'Not reviewed') { "$([char]0x26A0) Not reviewed" } else { [string]$Row.Status }
+    $vals = @([string]$Row.ReceivedText, [string]$Row.Sender, [string]$Row.Subject, [string]$Row.Type, [string]$Row.ExpiresText, $hdr, $statusText)
     for ($col = 0; $col -lt 7; $col++) { if (-not [string]::Equals($It.SubItems[$col].Text, $vals[$col], [StringComparison]::Ordinal)) { $It.SubItems[$col].Text = $vals[$col] } }
     $hc = if ($Row.HeaderChip.Tone -eq 'Danger') { $C.Danger } elseif ($Row.HeaderChip.Tone -eq 'Warning') { $C.Warning } else { $C.Text }
-    $sc = if ($Row.Status -eq 'Not reviewed') { $C.Warning } else { $C.Text }
+    $sc = switch ($Row.Status) {
+        'Not reviewed' { $C.Warning }
+        'Analyzing' { $C.Primary }
+        default { $C.Text }
+    }
     if ($It.SubItems[5].ForeColor -ne $hc) { $It.SubItems[5].ForeColor = $hc }
     if ($It.SubItems[6].ForeColor -ne $sc) { $It.SubItems[6].ForeColor = $sc }
     $It.Tag = $Row
@@ -651,7 +671,11 @@ function Sync-InboxActionBtn($Ctx, $Btn, [string]$Text, [bool]$Visible) {
     if ($Btn.Text -ne $Text) { $Btn.Text = $Text }
     if (-not $Visible) { Sync-InboxTip -Ctx $Ctx -Ctl $Btn -Text ''; return }
     if ($Btn.AccessibleName -ne $Text) { $Btn.AccessibleName = $Text }
-    $reason = Get-InboxDeferredReason $Text
+    $reason = ''
+    if ($Text -in 'Analyze in Sandbox', 'Reopen Sandbox') {
+        if (-not $Ctx.LastView.QueueableKeys.Count) { $reason = 'Add a file to Incoming before opening the Sandbox.' }
+        elseif ($Ctx.QueuePending -or $Ctx.QueueRefreshPending) { $reason = 'Wait for Windows Sandbox to finish starting.' }
+    }
     $wantOn = (-not [bool]$reason)
     if ($Btn.Enabled -ne $wantOn) { $Btn.Enabled = $wantOn }
     Sync-InboxTip -Ctx $Ctx -Ctl $Btn -Text $reason
@@ -1045,6 +1069,7 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
         'Try again'                { if ($Ctx.Phase -eq 'HeaderFailed') { Invoke-InboxHeaderCheck $Ctx } else { Invoke-InboxListLoad $Ctx } }
         'Check headers'            { Invoke-InboxHeaderCheck $Ctx }
         'Copy block list'          { Show-InboxBlockView $Ctx }
+        { $_ -in 'Analyze in Sandbox', 'Reopen Sandbox' } { Request-InboxSandbox $Ctx $Ctx.LastView.QueueableKeys }
         'Copy report'              {
             if ($Ctx.ClipboardWriter) { & $Ctx.ClipboardWriter $Ctx.HeaderShape } else { [Windows.Forms.Clipboard]::SetText($Ctx.HeaderShape) }
             $Ctx.BannerText = 'Report copied. It holds names and types only.'
@@ -1067,7 +1092,8 @@ function Invoke-InboxAction($Ctx, [string]$Text) {
 function Sync-InboxDetail($Ctx) {
     $k = $Ctx.Ctl
     if ($Ctx.HeaderKey -and (@($Ctx.SelectedKeys).Count -ne 1 -or $Ctx.SelectedKeys[0] -ne $Ctx.HeaderKey)) { Clear-InboxHeader $Ctx }
-    $view = Get-QraInboxViewState -SetupBlocking ([bool]$Ctx.SetupBlocking) -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending -HeaderShape ([bool]$Ctx.HeaderShape)
+    $view = Get-QraInboxViewState -SetupBlocking ([bool]$Ctx.SetupBlocking) -SignedIn $Ctx.SignedIn -ModuleInstalled $Ctx.ModuleInstalled -Capabilities $Ctx.Capabilities -Phase $Ctx.Phase -Rows @($Ctx.Rows) -SelectedKeys @($Ctx.SelectedKeys) -Days $Ctx.Days -RawPending $Ctx.RawPending -HeaderShape ([bool]$Ctx.HeaderShape) -LocalPackagesOnly -SandboxRunning ([bool]$Ctx.SandboxSession.Managed) -ExportOn (-not $Ctx.SandboxSession.Managed -or [bool]$Ctx.SandboxSession.Export)
+    if ($Ctx.QueueNeedsSetup -and $view.PrimaryAction -in 'Analyze in Sandbox','Reopen Sandbox') { $view.PrimaryAction = 'Open setup' }
     $Ctx.LastView = $view
     $expired = ($Ctx.Phase -eq 'SessionExpired')
     $k.LblAuth.Text = if ($Ctx.Phase -eq 'SigningIn') { 'Signing in...' }
@@ -1153,7 +1179,7 @@ function Sync-InboxDetail($Ctx) {
     if ($sel.Count -eq 1) {
         $r = $sel[0]
         $k.LblDetTitle.Text = if ($r.Subject) { [string]$r.Subject } else { Format-QraMessageText $r.FileName }
-        $sub = if ($r.IsLocal) { '' } else {
+        $sub = if ($r.IsLocal) { [string]$r.Sender } else {
             $addresses = @(foreach ($recipient in $r.Recipients) {
                 if ($recipient -is [string]) { $recipient }
                 elseif ($recipient.Address) { [string]$recipient.Address }
@@ -1176,6 +1202,8 @@ function Sync-InboxDetail($Ctx) {
         $d1 = 'No requests match this filter.'
     }
     $k.LblDetail1.Text = $d1; $k.LblDetail2.Text = $d2
+    $k.LblDetail1.ForeColor = if ($sel.Count -eq 1 -and $sel[0].Status -eq 'Not reviewed') { $C.Warning }
+        elseif ($sel.Count -eq 1 -and $sel[0].Status -in 'Starting','Analyzing') { $C.Primary } else { $C.TextMuted }
     Sync-InboxTip -Ctx $Ctx -Ctl $k.LblDetail1 -Text $(if ($view.DetailTooltip) { [string]$view.DetailTooltip } else { $connectTip })
     $showDetPri = [bool]$view.PrimaryAction -and (-not ($noListBar -and $sel.Count -eq 0 -and $view.PrimaryAction -eq 'Open Defender quarantine'))
     Sync-InboxActionBtn -Ctx $Ctx -Btn $k.BtnPrimary -Text $view.PrimaryAction -Visible ($showDetPri -and -not $moveActions)
@@ -1304,7 +1332,7 @@ function Invoke-InboxCleanup($Directory,$ReportsPath,$StatePath,$Snapshot) {
 
 function Start-InboxCleanup($Ctx,$Snapshot) {
     if ($Ctx.CleanupWork) { return }
-    if (Get-SandboxProcess) {
+    if ($Ctx.SandboxSession.Running -or $Ctx.SandboxSession.Starting -or $Ctx.QueuePending -or $Ctx.QueueRefreshPending) {
         [void][Windows.Forms.MessageBox]::Show($Ctx.Form,'Close Windows Sandbox before deleting downloads.','Delete downloads')
         return
     }
@@ -1440,6 +1468,13 @@ function Initialize-InboxWindow {
         Capabilities = [pscustomobject]@{ List = $false; Header = $false; Export = $false; AcceptedDomains = $false }
         Phase = 'Ready'; Days = 16; RawPending = 0; Rows = @(); RemoteRows = @(); LocalFiles = @(); LocalItems = @()
         SelectedKeys = @(); DecisionMap = @{}; DecisionCache = @{}; IncomingHashes = @{}
+        QueueRows = @{}; QueuePending = @(); QueueWork = $null; QueueNeedsSetup = $false; QueueRefreshPending = $false
+        SandboxSession = @{}; SeenProfileTicks = 0L
+        QueuePaths = @{
+            Root = $script:InboxRoot; Incoming = $Incoming; State = $StateDir; Reports = $Reports
+            Queue = Join-Path $StateDir 'queue.json'; Status = Join-Path $Reports 'queue-status.json'
+            Profile = Join-Path $script:InboxRoot 'Profiles\QuarantineReview.wsb'
+        }
         FileHashes = @{}; HashRetryAt = @{}; HashBatchKeys = @(); HashWork = $null; ScanWork = $null; BgRs = $null
         InboxState = @(); InboxStateSig = ''; ConfigSig = ''; ScanSig = ''; RowSig = ''; ListRefillCount = 0
         Watchers = @{}; LocalDirty = $true; NextPollAt = [DateTime]::UtcNow; LastView = $null; Populating = $false
@@ -1723,6 +1758,7 @@ function Sync-SetupLayout($Ctx) {
 }
 
 function Show-InboxSetup($Ctx) {
+    $Ctx.QueueNeedsSetup = $false
     if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }
     if ($Ctx.BlockVisible) { Hide-InboxBlockView $Ctx }
     $Ctx.PendingSetup = $false

@@ -25,14 +25,14 @@ function Test-RebootPending {
     return $false
 }
 
-function Get-SandboxFeatureState {
+function Get-SandboxFeatureState([switch]$Strict, [string]$Feature = $SandboxFeature) {
     # Win32_OptionalFeature is readable without admin rights. InstallState: 1 Enabled, 2 Disabled, 3 Absent.
     try {
-        $f = Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='$SandboxFeature'" -ErrorAction Stop
+        $f = Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='$Feature'" -ErrorAction Stop
         if ($null -eq $f) { return 'Absent' }
         switch ([int]$f.InstallState) { 1 { return 'Enabled' } 2 { return 'Disabled' } 3 { return 'Absent' } default { return 'Unknown' } }
     } catch {
-        if (Test-SandboxClient) { return 'Enabled' }
+        if (-not $Strict -and (Test-SandboxClient)) { return 'Enabled' }
         return 'Unknown'
     }
 }
@@ -235,14 +235,16 @@ function Get-OrgConfigCheck {
     return (New-Check 'orgcfg' 'Organisation settings' 'OK' "$($doms.Count) domain(s): $(($doms | Select-Object -First 3) -join ', ')$(if ($doms.Count -gt 3) { '...' }); $($vips.Count) executive name(s)." 'Edit')
 }
 
-function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$compat, $engine = $null) {
+function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$compat, $engine = $null, [switch]$InboxQueue,
+    [string]$HostRoot = $Root, [string]$ProfileDirectory = $ProfilesDir, [string]$ReportDirectory = $Reports) {
     if ($null -eq $engine) { $engine = Get-QraPowerShellEngine }
-    New-Item -ItemType Directory -Force -Path $ProfilesDir | Out-Null
-    $hostRoot = [System.Security.SecurityElement]::Escape($Root)
-    $hostReports = [System.Security.SecurityElement]::Escape($Reports)
+    New-Item -ItemType Directory -Force -Path $ProfileDirectory | Out-Null
+    $mappedRoot = [System.Security.SecurityElement]::Escape($HostRoot)
+    $hostReports = [System.Security.SecurityElement]::Escape($ReportDirectory)
     $usePwsh = ($engine -and $engine.SandboxEngine -eq 'PowerShell7' -and $engine.SandboxPwshHostDir)
     $sandboxExe = if ($usePwsh) { 'C:\Pwsh\pwsh.exe' } else { 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' }
     $cmd = "$sandboxExe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Review\app\QuarantineReview.ps1"
+    if ($InboxQueue) { $cmd += ' -InboxQueue' }
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine('<Configuration>')
     [void]$sb.AppendLine('  <Networking>Disable</Networking>')
@@ -253,19 +255,19 @@ function Write-SandboxProfile([bool]$allowReports, [bool]$protected, [bool]$comp
         if ($protected) { [void]$sb.AppendLine('  <ProtectedClient>Enable</ProtectedClient>') }
     }
     [void]$sb.AppendLine('  <MappedFolders>')
-    [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostRoot</HostFolder><SandboxFolder>C:\Review</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>")
+    [void]$sb.AppendLine("    <MappedFolder><HostFolder>$mappedRoot</HostFolder><SandboxFolder>C:\Review</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>")
     if ($usePwsh) {
         $hostPwsh = [System.Security.SecurityElement]::Escape([string]$engine.SandboxPwshHostDir)
         [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostPwsh</HostFolder><SandboxFolder>C:\Pwsh</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>")
     }
     if ($allowReports) {
-        New-Item -ItemType Directory -Force -Path $Reports | Out-Null
+        New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
         [void]$sb.AppendLine("    <MappedFolder><HostFolder>$hostReports</HostFolder><SandboxFolder>C:\Reports</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>")
     }
     [void]$sb.AppendLine('  </MappedFolders>')
     [void]$sb.AppendLine("  <LogonCommand><Command>$cmd</Command></LogonCommand>")
     [void]$sb.AppendLine('</Configuration>')
-    $path = Join-Path $ProfilesDir 'QuarantineReview.wsb'
+    $path = Join-Path $ProfileDirectory 'QuarantineReview.wsb'
     [System.IO.File]::WriteAllText($path, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
     return $path
 }

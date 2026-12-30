@@ -81,6 +81,13 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Header analysis (`app/HeaderAnalysis.ps1`, `app/header_analysis.py`): a shortened (`Truncated`) header now preserves `HEADER_CUT` and always reaches `Look closer` (or `Problems`), never `No header flags`.
 
 ### Added
+- Analyze files in Incoming from the test Inbox or a Header check with a matching local file. Requests without a file keep their current action.
+- The Inbox checks Sandbox readiness and queued file hashes in the background before launch. It uses the saved Sandbox options and the current session's Compatibility mode.
+- The Review window lists queued files in order and rechecks the hash before analysis. Without a usable queue it lists Incoming.
+- The Inbox follows an open Sandbox in the background, including after reopening the Inbox. Add files to its queue without starting another Sandbox.
+- Close early to mark remaining files Not reviewed. Reopen Sandbox resumes the queue. Delete downloads stays blocked while the Sandbox runs.
+- With Save reports on, the Inbox shows queue progress and picks up complete decisions. With reports off, the Inbox explains that decisions stay in the Sandbox.
+- Decided added files show the saved sender and subject, with direction controls visible as character codes.
 - **Copy block list** in the inbox opens one decision with defanged previews, grouped by Defender tab, in batches of 20.
 - Each copy rechecks the file, the decision and the organization domains. If anything changed, nothing is copied.
 - The block screen lists left-out values with their reason and never copies them.

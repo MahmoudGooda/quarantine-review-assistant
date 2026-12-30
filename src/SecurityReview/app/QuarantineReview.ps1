@@ -1,7 +1,7 @@
 ﻿# Quarantine Review Assistant v2 - review window that runs INSIDE Windows Sandbox.
 # Sends no network traffic, renders no email content and never launches attachments.
 # The analysis itself is done by inspect_eml.py (offline, in memory).
-param([switch]$AllowHost, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotResult, [string]$ScreenshotSize)
+param([switch]$AllowHost, [string]$Screenshot, [int]$ScreenshotDpi = 0, [switch]$ScreenshotMinSize, [string]$ScreenshotResult, [string]$ScreenshotSize, [switch]$InboxQueue)
 
 if ($PSBoundParameters.ContainsKey('Screenshot') -and ([string]::IsNullOrWhiteSpace($Screenshot) -or $Screenshot.Trim() -match '^(?i)(?:\$?true|\$?false)\z' -or $Screenshot -match '[\x00-\x1F"<>|*?]' )) {
     [Console]::Error.WriteLine("Invalid -Screenshot path: '$Screenshot'. Pass a folder path, not a boolean.")
@@ -24,6 +24,7 @@ try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($fal
 # Shared UI kit: DPI helpers (S, SPad, SSize, SPoint), design tokens ($C), fonts, painted controls (with plain fallbacks).
 $env:QRA_DPI_MODE = 'system'   # this window keeps the system-aware scaling; only the host launcher and its dialog follow each screen
 . (Join-Path $PSScriptRoot 'QraUi.ps1')
+. (Join-Path $PSScriptRoot 'SandboxQueue.ps1')
 # -ScreenshotDpi: emulate another display scale. Must run before any window exists.
 if ($ScreenshotDpi -gt 0) { Set-QraEmulatedDpi $ScreenshotDpi }
 $script:LayoutReady = $false
@@ -44,6 +45,10 @@ $Backend    = Join-Path $AppDir 'inspect_eml.py'
 $ExportDir  = 'C:\Reports'
 $ConfigFile = Join-Path $ReviewRoot 'config\organization.json'
 $InSandbox  = ($env:USERNAME -eq 'WDAGUtilityAccount')
+$QueuePath  = Join-Path $ReviewRoot 'State\queue.json'
+$script:ReviewQueue = @()
+$script:CompletedQueueHashes = @{}
+$script:ReviewQueueSig = ''
 $Work       = if ($InSandbox) { 'C:\Work' } else { Join-Path $env:TEMP 'QuarantineReview' }
 if (-not $InSandbox -and -not (Test-Path -LiteralPath $PythonExe)) {
     # host test mode: look for the runtime next to the app folder
@@ -1327,6 +1332,10 @@ function Save-DecisionRecord {
     }
     if (Show-SaveOutcome $res 'Decision recorded' "Decision recorded: $($record.final_decision)" 'Now carry it out in the Defender portal on the host.') {
         $script:RecordedDecision = [string]$record.final_decision
+        if ($InboxQueue -and $script:ConfirmedPackage.Name) {
+            $script:CompletedQueueHashes[$script:ConfirmedPackage.Name] = $true
+            Refresh-Files $null
+        }
         $decRecorded.Text = Get-QraRecordedMessage $record
         if ($record.block_entries_reason -eq 'organization_domains_not_configured') {
             $tabs.SelectedTab = $tDecision
@@ -1440,23 +1449,46 @@ $script:LastJson = Join-Path $Work 'last-report.json'
 $script:LastText = Join-Path $Work 'last-report.txt'
 $script:ProgressFile = Join-Path $Work 'progress.txt'
 
+function Sync-ReviewQueueStatus([string]$ActiveHash, [string]$Status) {
+    if (-not $InboxQueue -or -not $InSandbox -or -not $EnvStatus.Export -or $envProblems.Count) { return }
+    $items = @(foreach ($entry in $script:ReviewQueue) {
+        if ($script:CompletedQueueHashes.ContainsKey($entry.sha256)) { continue }
+        $value = if ($entry.sha256 -eq $ActiveHash) { $Status } else { 'Waiting' }
+        [pscustomobject]@{ sha256 = $entry.sha256; status = $value }
+    })
+    try { Write-QraQueueFile (Join-Path $ExportDir 'queue-status.json') $items } catch { $null = $_ }
+}
+
 function Refresh-Files([string]$select) {
     if ($script:IsBusy) { return }
     if (-not $select) { $select = Get-SelectedFile }
     $fileList.BeginUpdate(); $fileList.Items.Clear()
     $files = @()
-    if (Test-Path -LiteralPath $Incoming) {
+    $queued = if ($InboxQueue -and $InSandbox) { Read-QraQueue $QueuePath }
+    $script:ReviewQueue = @()
+    $expected = @{}
+    $bBrowse.Visible = -not $queued.Valid
+    if ($queued.Valid) {
+        $script:ReviewQueue = @($queued.Items)
+        $files = @(foreach ($entry in $queued.Items) {
+            if ($script:CompletedQueueHashes.ContainsKey($entry.sha256)) { continue }
+            $file = Get-QraQueueFile $Incoming $entry
+            if ($file) { $expected[$file.FullName] = $entry.sha256; $file }
+        })
+    } elseif (Test-Path -LiteralPath $Incoming) {
         $files = @(Get-ChildItem -LiteralPath $Incoming -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.zip', '.eml' } | Sort-Object LastWriteTime -Descending)
     }
     $highlight = $null
     foreach ($f in $files) {
         $it = New-Object System.Windows.Forms.ListViewItem($f.Name)
-        [void]$it.SubItems.Add((Fmt-Size $f.Length)); [void]$it.SubItems.Add($f.LastWriteTime.ToString('HH:mm dd/MM'))
+        $dateFormat = if ($queued.Valid) { 'dd-MM HH:mm' } else { 'HH:mm dd/MM' }
+        [void]$it.SubItems.Add((Fmt-Size $f.Length)); [void]$it.SubItems.Add($f.LastWriteTime.ToString($dateFormat))
         $it.Tag = $f.FullName; $it.ToolTipText = $f.FullName
+        if ($queued.Valid) { $it.Name = $expected[$f.FullName] }
         [void]$fileList.Items.Add($it)
         if ($it.Tag -eq $select) { $highlight = $it }
     }
-    if ($select -and -not $highlight -and (Test-Path -LiteralPath $select -PathType Leaf)) {
+    if (-not $queued.Valid -and $select -and -not $highlight -and (Test-Path -LiteralPath $select -PathType Leaf)) {
         $highlight = New-Object System.Windows.Forms.ListViewItem([System.IO.Path]::GetFileName($select))
         [void]$highlight.SubItems.Add(''); [void]$highlight.SubItems.Add('browsed'); $highlight.Tag = $select
         [void]$fileList.Items.Insert(0, $highlight)
@@ -1467,7 +1499,12 @@ function Refresh-Files([string]$select) {
     $bPackageOK.Enabled = $fileList.SelectedItems.Count -gt 0
     if ($fileList.Items.Count -and $script:Expanded -eq 1) { $status.Text = Get-EmptyPrompt $false }
     if (-not $fileList.Items.Count) {
-        $status.Text = "No .zip or .eml in $Incoming. Save the Defender download there on the host (Sandbox sees it immediately), then click Refresh."
+        $status.Text = if ($queued.Valid) { 'No queued files left. Add more in the inbox or close the Sandbox.' }
+            else { "No .zip or .eml in $Incoming. Save the Defender download there on the host (Sandbox sees it immediately), then click Refresh." }
+    }
+    if ($queued.Valid) {
+        $readyHash = if ($script:Result -and -not $script:RecordedDecision -and $script:Result.container.password_status -notin 'wrong','missing') { $script:ConfirmedPackage.Name }
+        Sync-ReviewQueueStatus $readyHash 'Ready'
     }
 }
 function Get-SelectedFile { if ($fileList.SelectedItems.Count) { return [string]$fileList.SelectedItems[0].Tag } return $null }
@@ -2125,6 +2162,8 @@ function Stop-Analysis([string]$reason) {
     if (-not $run) { return }
     $script:Run = $null
     try { if (-not $run.Proc.HasExited) { $run.Proc.Kill() } } catch { $null = $_ } # process may have already exited
+    if ($run.QueueInput) { $run.QueueInput.Dispose() }
+    if ($InboxQueue) { Sync-ReviewQueueStatus '' 'Waiting' }
     $runTimer.Stop()
     $script:PwdUsed = $false   # the password box was cleared when the run started: the step asks for it again
     Set-Busy $false
@@ -2187,6 +2226,23 @@ function Start-Analysis {
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
+    $lockedInput = $null
+    $expectedHash = if ($InboxQueue) { $script:ConfirmedPackage.Name }
+    if ($expectedHash) {
+        try {
+            $entry = @{ file_name = [IO.Path]::GetFileName($path); sha256 = $expectedHash }
+            $file = Get-QraQueueFile $Incoming $entry
+            if (-not $file -or $file.FullName -ne $path) { throw 'Queued file unavailable.' }
+            $lockedInput = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            if ((Get-FileHash -InputStream $lockedInput -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expectedHash) { throw 'Queued file changed.' }
+        } catch {
+            if ($lockedInput) { $lockedInput.Dispose() }
+            $proc.Dispose()
+            $status.Text = 'The queued file changed or cannot be read. Refresh the inbox and add it again.'
+            $status.ForeColor = $C.Danger
+            return
+        }
+    }
     try {
         # The redirected writer can emit its encoding preamble before the raw byte write.
         $savedInputEncoding = $null
@@ -2210,6 +2266,9 @@ function Start-Analysis {
         $proc.StandardInput.BaseStream.Flush()
         $proc.StandardInput.Close()
     } catch {
+        try { if (-not $proc.HasExited) { $proc.Kill() } } catch { $null = $_ }
+        $proc.Dispose()
+        if ($lockedInput) { $lockedInput.Dispose() }
         $status.Text = 'Could not start the analysis: ' + $_.Exception.Message
         return
     } finally {
@@ -2217,7 +2276,8 @@ function Start-Analysis {
     }
     $script:PwdUsed = ($pwdBox.Text.Length -gt 0)
     $pwdBox.Clear()
-    $script:Run = @{ Proc = $proc; Out = $outTask; Err = $errTask; Started = Get-Date; Input = $path }
+    $script:Run = @{ Proc = $proc; Out = $outTask; Err = $errTask; Started = Get-Date; Input = $path; QueueInput = $lockedInput }
+    if ($expectedHash) { Sync-ReviewQueueStatus $expectedHash 'Analyzing' }
     Set-Busy $true
     $status.Text = 'Starting offline analysis...'; $status.ForeColor = $C.TextMuted
     $script:stStage.Text = ''
@@ -2248,11 +2308,17 @@ $runTimer.Add_Tick({
     $script:Run = $null
     Set-Busy $false
     $code = $run.Proc.ExitCode
+    if ($run.QueueInput) { $run.QueueInput.Dispose() }
+    $run.Proc.Dispose()
     $stderr = ''
     try { $stderr = $run.Err.Result } catch { $null = $_ } # stderr task may be faulted/cancelled on abort
     $r = $null
     if (Test-Path -LiteralPath $script:LastJson) {
         try { $r = Get-Content -LiteralPath $script:LastJson -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $stderr += "`r`nCould not read JSON: " + $_.Exception.Message }
+    }
+    if ($InboxQueue) {
+        $readyHash = if ($r -and $r.container.password_status -notin 'wrong','missing') { $script:ConfirmedPackage.Name }
+        Sync-ReviewQueueStatus $readyHash 'Ready'
     }
     if ($r) {
         Set-StageTracker 4
@@ -2260,7 +2326,7 @@ $runTimer.Add_Tick({
         Show-Result $r
         if ($script:Result) {
             $status.Text = if ($code -eq 0) { "Finished in $elapsed s. Review the recommendation on Decision." } else { 'Finished with errors - see the red rows in Summary.' }
-            $status.ForeColor = if ($code -eq 0) { $C.Success } else { $C.Danger }
+            $status.ForeColor = if ($code -eq 0) { $C.TextMuted } else { $C.Danger }
         }
         if ($r.container.password_status -in 'wrong', 'missing') { $pwdBox.Focus() }
     } else {
@@ -2406,6 +2472,21 @@ if (-not $Screenshot) { $form.Add_Shown({
     elseif ($fileList.Items.Count) { [void]$fileList.Focus(); $status.Text = Get-EmptyPrompt $false }
     if (-not (Test-Path -LiteralPath $PythonExe)) { $status.Text = 'Analysis runtime missing - run Start-Here.cmd on the host and click Download.'; $status.ForeColor = $C.Danger }
 }) }
+if ($InboxQueue -and $InSandbox -and -not $Screenshot) {
+    $queueTimer = [Windows.Forms.Timer]::new()
+    $queueTimer.Interval = 2500
+    $queueTimer.Add_Tick({
+        if ($script:IsBusy) { return }
+        $file = Get-Item -LiteralPath $QueuePath -ErrorAction SilentlyContinue
+        $sig = if ($file) { '{0}|{1}' -f $file.Length, $file.LastWriteTimeUtc.Ticks } else { '' }
+        if ($sig -ne $script:ReviewQueueSig) {
+            $script:ReviewQueueSig = $sig
+            Refresh-Files $null
+        }
+    })
+    $form.Add_Shown({ $queueTimer.Start() })
+    $form.Add_FormClosed({ $queueTimer.Dispose() })
+}
 $form.Add_FormClosing({ Stop-Analysis 'Analysis cancelled - keep the message quarantined.' })
 
 # ================================================================= accessibility, tab order, shortcuts

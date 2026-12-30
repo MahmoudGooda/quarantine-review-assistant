@@ -111,6 +111,8 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 | Downloads and added files | `Incoming\` | Exchange exports encrypted ZIPs. Add files copies selected ZIP or EML files here. The original stays in place. |
 | Analysis reports and saved decisions | `C:\Work` inside the Sandbox and optionally `Reports\` on the host | Saved decisions include sender and subject. Reports can include message details and findings. Turn off report saving before analysis to keep these files inside the Sandbox. Closing it removes its working files. |
 | Audit log | `Reports\decisions-log.csv` | Saved rows include sender, subject, reviewer, decision, recommendation, Microsoft verdict and input SHA-256. Formula-like fields are escaped. |
+| Review queue | `State\queue.json` | The host writes ordered Incoming file names and SHA-256 hashes atomically. Inside the Sandbox, the tool mapping is read-only. The review window checks the input hash before analysis. A missing, invalid or oversized queue falls back to the Incoming list. |
+| Queue progress | `Reports\queue-status.json` | The Sandbox writes this file only with Save reports on. The host reads up to 64 KiB and accepts only queued SHA-256 hashes paired with Analyzing, Waiting or Ready. Only a complete existing decision record can mark a row Decided or supply block values. |
 | Inbox settings | `State\settings.json` | Stores a format version and the Save reports and Protected Client options. Compatibility mode is never saved. |
 | Inbox state | `State\inbox.json` | When written, request entries can hold the hashed request identity, downloaded file name, SHA-256 and header verdict. Manually added files store only SHA-256. No raw headers or recipient filters are saved here. |
 | Python runtime | `Tools\Python\` in the tool folder | Downloaded once. |
@@ -119,7 +121,7 @@ no attachment is opened or shown on the host. The reviewer selects the messages 
 
 - **Disconnect** ends the intake dialog’s Exchange Online session. In the inbox, use Sign out before closing for the most reliable cleanup. Closing the inbox starts disconnect in the background. The process can exit before it finishes. The Windows account stays signed in to Windows, as with any other Microsoft sign-in, so a later sign-in in the same Windows session is faster.
 - **Encoding:** runtime PowerShell scripts use UTF-8 with BOM. `decisions-log.csv` intentionally keeps its UTF-8 BOM for Excel and is the data-file exception; existing logs are not rewritten. New response JSON and text in the planned response pack will be UTF-8 without BOM, including on Windows PowerShell 5.1.
-- **Clean-up:** after acting in Defender, close the Sandbox and click **Delete Incoming...** in the launcher (step 5). Remove saved reports, the CSV and `State\inbox.json` separately when their retention period ends. The tool sends nothing off the PC.
+- **Clean-up:** after acting in Defender, close the Sandbox and click **Delete Incoming...** in the launcher (step 5). Remove saved reports, the CSV, `State\queue.json` and `State\inbox.json` separately when their retention period ends. The tool sends nothing off the PC.
 
 ## How to verify a release
 

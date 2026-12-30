@@ -83,9 +83,9 @@ foreach (`$m in `$modes) {
         }
         if (-not `$ctx.Ctl.LinkSetup.Enabled) { `$deferredBad++ }
         if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.LinkSetup)) { `$deferredBad++ }
-        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Copy block list', 'Analyze in Sandbox', 'Reopen Sandbox')) {
-            if (`$ctx.Ctl.BtnPrimary.Enabled) { `$deferredBad++ }
-            if (-not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnPrimary)) { `$deferredBad++ }
+        if (`$ctx.Ctl.BtnPrimary.Visible -and `$ctx.Ctl.BtnPrimary.Text -in @('Analyze in Sandbox', 'Reopen Sandbox')) {
+            if (`$ctx.Ctl.BtnPrimary.Enabled -ne [bool]`$ctx.LastView.QueueableKeys.Count) { `$deferredBad++ }
+            if (-not `$ctx.Ctl.BtnPrimary.Enabled -and -not `$ctx.Tip.GetToolTip(`$ctx.Ctl.BtnPrimary)) { `$deferredBad++ }
         }
         if (`$ctx.Ctl.BtnEmptyPri.Visible -and `$ctx.Ctl.BtnEmptyPri.Text -eq 'Open setup') {
             if (-not `$ctx.Ctl.BtnEmptyPri.Enabled) { `$deferredBad++ }
@@ -1277,9 +1277,9 @@ Add-Type -AssemblyName System.Drawing
 `$ctx = Initialize-InboxWindow -Incoming (Join-Path `$env:TEMP 'qra-iw-none') -Reports (Join-Path `$env:TEMP 'qra-iw-none') -StateDir (Join-Path `$env:TEMP 'qra-iw-none') -NoAutoStart
 `$f = `$ctx.Form
 `$f.ShowInTaskbar = `$false; `$f.Opacity = 0; `$f.StartPosition = 'Manual'; `$f.Location = New-Object System.Drawing.Point(-32000, -32000)
-Sync-InboxDemoState `$ctx 'signedout'
+Sync-InboxDemoState `$ctx 'full'
 `$f.Show()
-Sync-InboxLayout `$ctx
+foreach (`$item in `$ctx.Ctl.List.Items) { `$item.Selected = (`$item.Tag.HeaderChip.Code -eq 'look_closer') }
 [System.Windows.Forms.Application]::DoEvents()
 `$ctx.HoverTip.Dispose()
 `$ctx.HoverTip = [pscustomobject]@{ Message = '' }
@@ -1313,7 +1313,7 @@ Close-InboxContext `$ctx
         $r.SetupCleared | Should -BeTrue
         $r.PriText | Should -Be 'Analyze in Sandbox'
         $r.PriActive | Should -BeTrue
-        $r.PriTip | Should -Match 'Step 6'
+        $r.PriTip | Should -Match 'Add a file to Incoming'
         $r.PriCleared | Should -BeTrue
     }
 

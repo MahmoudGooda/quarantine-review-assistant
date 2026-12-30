@@ -136,8 +136,11 @@ function Initialize-InboxHeaderView($Ctx) {
     $analyze = New-QraButton 'Analyze in Sandbox' 'Primary' $QraGlyph.Play; $analyze.Font = New-Font 9.5 'Bold'
     $analyze.AccessibleName = 'Analyze in Sandbox'
     $panel.Controls.AddRange(@($back, $card))
+    $queueHint = Add-QraHeaderLabel $card 9 'Regular' $C.TextMuted
+    $queueHint.AccessibleName = 'Sandbox availability'
     $card.Controls.AddRange(@($body, $analyze))
-    $v = @{ Panel = $panel; Back = $back; Card = $card; Body = $body; Analyze = $analyze; Rows = @(); Reasons = @(); Toggles = [ordered]@{}; Model = $null }
+    $analyze.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Request-InboxSandbox $ctx @($ctx.HeaderKey) } })
+    $v = @{ Panel = $panel; Back = $back; Card = $card; Body = $body; Analyze = $analyze; QueueHint = $queueHint; Rows = @(); Reasons = @(); Toggles = [ordered]@{}; Model = $null }
     $v.Subject = Add-QraHeaderLabel $body 12 'Bold'
     $v.Sender = Add-QraHeaderLabel $body 9.5 'Regular' $C.TextMuted
     $v.Verdict = Add-QraHeaderLabel $body 12 'Bold'
@@ -193,8 +196,6 @@ function Show-InboxHeaderView($Ctx) {
     $v.Panel.Visible = $true; $v.Panel.BringToFront()
     $v.Body.AutoScrollPosition = [Drawing.Point]::new(0, 0)
     Sync-InboxLayout $Ctx
-    $v.Analyze.Enabled = $false
-    Sync-InboxTip -Ctx $Ctx -Ctl $v.Analyze -Text (Get-InboxDeferredReason 'Analyze in Sandbox')
     [void]$v.Back.Focus()
 }
 
@@ -223,6 +224,13 @@ function Move-QraHeaderLine($Label, [int]$X, [int]$Y, [int]$Width) {
 
 function Sync-InboxHeaderLayout($Ctx, [string]$Reveal = '') {
     $v = $Ctx.HeaderUi
+    $row = $Ctx.Rows | Where-Object { $_.Key -eq $Ctx.HeaderKey } | Select-Object -First 1
+    $hasFile = $row.HasLocalPackage -and $row.Sha256
+    $v.Analyze.Enabled = [bool]($hasFile -and $row.Status -in 'New','Headers checked','Not reviewed' -and -not $Ctx.QueuePending -and -not $Ctx.QueueRefreshPending)
+    $v.Analyze.Text = if ($row.Status -eq 'Not reviewed') { 'Reopen Sandbox' } else { 'Analyze in Sandbox' }
+    $v.Analyze.AccessibleName = $v.Analyze.Text
+    $v.QueueHint.Text = if (-not $hasFile) { 'Add a file to Incoming before opening the Sandbox.' } else { '' }
+    Sync-InboxTip -Ctx $Ctx -Ctl $v.Analyze -Text $v.QueueHint.Text
     $cw = $Ctx.Form.ClientSize.Width; $ch = $Ctx.Form.ClientSize.Height
     $top = S 52
     $v.Panel.SetBounds(0, $top, $cw, [Math]::Max((S 80), ($ch - $top - (S 30))))
@@ -232,6 +240,8 @@ function Sync-InboxHeaderLayout($Ctx, [string]$Reveal = '') {
     $v.Analyze.Visible = [bool]$v.ShowAnalyze
     $footer = if ($v.ShowAnalyze) { S 56 } else { S 6 }
     $v.Analyze.SetBounds((S 18), ($inner.Height - (S 48)), (S 210), (S 38))
+    $v.QueueHint.Visible = $v.ShowAnalyze -and [bool]$v.QueueHint.Text
+    $v.QueueHint.SetBounds((S 238), ($inner.Height - (S 38)), [Math]::Max(0, $inner.Width - (S 246)), (S 24))
     $body = $v.Body
     $body.SetBounds((S 8), (S 8), ($inner.Width - (S 16)), [Math]::Max((S 40), ($inner.Height - $footer - (S 8))))
     $body.SuspendLayout()
