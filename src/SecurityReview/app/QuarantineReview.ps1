@@ -51,6 +51,7 @@ $script:ReviewQueue = @()
 $script:ReviewQueueActive = $false
 $script:CompletedQueueHashes = @{}
 $script:ReviewQueueSig = ''
+$script:QueueStale = $false   # the last read failed: the previous valid queue is still shown
 $Work       = if ($InSandbox) { 'C:\Work' } else { Join-Path $env:TEMP 'QuarantineReview' }
 if (-not $InSandbox -and -not (Test-Path -LiteralPath $PythonExe)) {
     # host test mode: look for the runtime next to the app folder
@@ -1039,7 +1040,7 @@ function Update-DecisionOutcome {
     if ($map.ContainsKey($eff)) { $decChoice.SelectedIndex = $map[$eff] }
 }
 
-function Set-ButtonEmphasis($button, [bool]$primary) {
+function Show-ButtonEmphasis($button, [bool]$primary) {
     if ($script:UiNative) {
         $button.Variant = if ($primary) { [QraUi.ButtonVariant]::Primary } else { [QraUi.ButtonVariant]::Secondary }
         $button.Invalidate()
@@ -1048,7 +1049,7 @@ function Set-ButtonEmphasis($button, [bool]$primary) {
         $button.ForeColor = if ($primary) { $C.OnPrimary } else { $C.Text }
     }
 }
-function Set-RecordEmphasis([bool]$primary) { Set-ButtonEmphasis $bRecord $primary }
+function Set-RecordEmphasis([bool]$primary) { Show-ButtonEmphasis $bRecord $primary }
 
 function Show-Decision($r) {
     $d = $r.decision
@@ -1179,8 +1180,8 @@ function Show-Decision($r) {
             $lt = New-WrapLabel ([string]$ck.text) 9.5 'Regular' $C.Text
             $lt.Location = (SPoint 118 11)
             $p.Controls.AddRange(@($yes, $no, $lt))
-            $yes.Add_CheckedChanged({ Update-DecisionOutcome })
-            $no.Add_CheckedChanged({ Update-DecisionOutcome })
+            $yes.Add_CheckedChanged({ Update-DecisionOutcome; Sync-NextEmphasis })
+            $no.Add_CheckedChanged({ Update-DecisionOutcome; Sync-NextEmphasis })
             $script:CheckRows += @{ Id = [string]$ck.id; Text = [string]$ck.text; Yes = $yes; No = $no; Panel = $p }
             [void]$decPanel.Controls.Add($p)
         }
@@ -1366,7 +1367,7 @@ function Save-DecisionRecord {
         $script:RecordedDecision = [string]$record.final_decision
         if ($InboxQueue -and $script:ConfirmedPackage.Name) {
             $script:CompletedQueueHashes[$script:ConfirmedPackage.Name] = $true
-            if ($queued) { $script:RecordedNote = [string]$record.note; $script:NextShown = $true }
+            if ($queued) { $script:RecordedInput = Get-RecordInput; $script:NextShown = $true }
             Refresh-Files $null
         }
         $decRecorded.Text = Get-QraRecordedMessage $record
@@ -1515,6 +1516,9 @@ function Refresh-Files([string]$select) {
     $fileList.BeginUpdate(); $fileList.Items.Clear()
     $files = @()
     $queued = if ($InboxQueue -and $InSandbox) { Read-QraQueue $QueuePath }
+    # A queue that cannot be read for a moment keeps the last valid one. Incoming is listed only if there never was one.
+    $script:QueueStale = [bool]($queued -and -not $queued.Valid -and $script:ReviewQueueActive)
+    if ($script:QueueStale) { $queued = [pscustomobject]@{ Valid = $true; Items = $script:ReviewQueue } }
     $script:ReviewQueue = @()
     $expected = @{}
     $script:ReviewQueueActive = [bool]$queued.Valid
@@ -1566,7 +1570,7 @@ function Refresh-Files([string]$select) {
             else { Get-EmptyPrompt ([bool]$script:ConfirmedPackage) }
         Update-StageLayout
     }
-    if (Test-CheckedFileChanged) { Reset-PasswordCheck; Update-ReviewStepper }   # back to step 2: the file is no longer the checked one
+    if (Test-CheckedFileChanged) { Clear-PasswordCheck; Update-ReviewStepper }   # back to step 2: the file is no longer the checked one
     if ($script:NextShown) { Show-NextPanel }
     if ($script:StepUiReady) { Update-LeftLayout }
 }
@@ -2068,14 +2072,14 @@ function Show-Result($r) {
 # Continue (step 2) needs a password in the box and no analysis running.
 function Update-ContinueState { $bContinue.Enabled = (-not $script:IsBusy) -and $script:PasswordState -ne 'checking' -and ($pwdBox.Text.Length -gt 0) }
 # Analyze needs a password that passed the check (still in the box), or a file that needs none. Never a refused one.
-function Update-AnalyzeState {
+function Sync-AnalyzeState {
     $ready = $script:PasswordState -in 'none', 'open' -or ($script:PasswordState -in 'ok', 'deferred' -and $pwdBox.Text.Length -gt 0)
     $bAnalyze.Enabled = -not $script:IsBusy -and $ready -and -not ($envProblems.Count -and -not $AllowHost)
 }
 function Set-Busy([bool]$busy) {
     $script:IsBusy = $busy
     Update-ContinueState
-    Update-AnalyzeState
+    Sync-AnalyzeState
     $bBrowse.Enabled = -not $busy; $bRefresh.Enabled = -not $busy; $fileList.Enabled = -not $busy
     $bPackageOK.Enabled = -not $busy -and $fileList.SelectedItems.Count -gt 0
     $bClear.Enabled = -not $busy   # a new review would wipe the screen under a running analysis
@@ -2243,7 +2247,7 @@ function Stop-Analysis([string]$reason) {
     if ($InboxQueue) { Sync-ReviewQueueStatus '' 'Waiting' }
     $runTimer.Stop()
     $script:PwdUsed = $false   # the password box was cleared when the run started: the step asks for it again
-    Set-PasswordState ''
+    Show-PasswordState ''
     Set-Busy $false
     Set-WorkingStageWarning
     $status.Text = $reason; $status.ForeColor = $C.Danger
@@ -2282,7 +2286,7 @@ function Open-ReviewInput([string]$path) {
 }
 
 # Starts the analyzer with the secrets on stdin (never an argument or a file). Throws when it cannot start.
-function Start-QraBackend([string]$arguments, [string]$secret) {
+function Open-QraBackend([string]$arguments, [string]$secret) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $PythonExe
     $psi.Arguments = $arguments
@@ -2324,32 +2328,32 @@ function Start-QraBackend([string]$arguments, [string]$secret) {
 function ConvertTo-ArgumentText([string]$value) { '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
 
 # ================================================================= password check (step 2)
-function Set-PasswordState([string]$state, [string]$message = '', [switch]$Warn) {
+function Show-PasswordState([string]$state, [string]$message = '', [switch]$Warn) {
     $script:PasswordState = $state
     $pwdMsg.Text = if ($Warn) { "$($Sym.WARN) $message" } else { $message }
     $pwdMsg.ForeColor = if ($Warn) { $C.Warning } else { $C.TextMuted }
     if ($state -eq 'wrong') { $script:OfferSkip = $true } elseif ($state -in 'ok', 'none') { $script:OfferSkip = $false }
     Update-ContinueState
-    Update-AnalyzeState
+    Sync-AnalyzeState
 }
 # Changes the box without counting as typing.
-function Set-PasswordText([string]$value) {
+function Write-PasswordText([string]$value) {
     $script:SettingPassword = $true
     try { $pwdBox.Text = $value } finally { $script:SettingPassword = $false }
 }
-function Stop-PasswordCheck {
+function Close-PasswordCheck {
     $check = $script:Check
     if (-not $check) { return }
     $script:Check = $null
     $checkTimer.Stop()
     try { if (-not $check.Proc.HasExited) { $check.Proc.Kill() } } catch { $null = $_ } # process may have already exited
     $check.Lock.Dispose(); $check.Proc.Dispose()
-    if ($script:PasswordState -eq 'checking') { Set-PasswordState '' }
+    if ($script:PasswordState -eq 'checking') { Show-PasswordState '' }
 }
-function Reset-PasswordCheck {
-    Stop-PasswordCheck
+function Clear-PasswordCheck {
+    Close-PasswordCheck
     $script:CheckedFile = $null
-    Set-PasswordState ''
+    Show-PasswordState ''
 }
 function Test-CheckedFileChanged {
     $checked = $script:CheckedFile
@@ -2357,8 +2361,10 @@ function Test-CheckedFileChanged {
     $file = Get-Item -LiteralPath $checked.Path -ErrorAction SilentlyContinue
     return (-not $file -or ('{0}|{1}' -f $file.Length, $file.LastWriteTimeUtc.Ticks) -ne $checked.Sig)
 }
-function Start-PasswordCheck([string]$password, [switch]$Carried) {
-    Stop-PasswordCheck
+function Invoke-PasswordCheck {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', 'password', Justification = 'Read from the password box and sent on standard input only; a SecureString would be unwrapped at once.')]
+    param([string]$password, [switch]$Carried)
+    Close-PasswordCheck
     if (-not $script:ConfirmedPackage) { return }
     $path = [string]$script:ConfirmedPackage.Tag
     if ($path -like '*.eml') { Complete-CheckResult 'not_needed' $password; return }
@@ -2369,16 +2375,16 @@ function Start-PasswordCheck([string]$password, [switch]$Carried) {
         $lock = Open-ReviewInput $path
         $file = Get-Item -LiteralPath $path -ErrorAction Stop
         $arguments = '-I -B -X utf8 ' + (ConvertTo-ArgumentText $Backend) + ' --input ' + (ConvertTo-ArgumentText $path) + ' --check-password --secrets-stdin'
-        $run = Start-QraBackend $arguments ('{"zip_password":' + (ConvertTo-JsonString $password) + ',"attachment_passwords":[]}')
+        $run = Open-QraBackend $arguments ('{"zip_password":' + (ConvertTo-JsonString $password) + ',"attachment_passwords":[]}')
     } catch {
         if ($lock) { $lock.Stream.Dispose() }
-        Set-PasswordState '' 'The file changed or cannot be read. Refresh and try again.' -Warn
+        Show-PasswordState '' 'The file changed or cannot be read. Refresh and try again.' -Warn
         Update-ReviewStepper -Keep
         return
     }
     $script:CheckedFile = @{ Path = $path; Hash = $lock.Hash; Sig = '{0}|{1}' -f $file.Length, $file.LastWriteTimeUtc.Ticks }
     $script:Check = @{ Proc = $run.Proc; Out = $run.Out; Lock = $lock.Stream; Path = $path; Hash = $lock.Hash; Password = $password; Carried = [bool]$Carried; Started = Get-Date }
-    Set-PasswordState 'checking' $(if ($password) { 'Checking the password...' } else { 'Checking the file...' })
+    Show-PasswordState 'checking' $(if ($password) { 'Checking the password...' } else { 'Checking the file...' })
     Update-ReviewStepper -Keep
     $checkTimer.Start()
 }
@@ -2397,26 +2403,28 @@ function Complete-PasswordCheck($check) {
     try { $same = (Get-FileHash -LiteralPath $check.Path -Algorithm SHA256 -ErrorAction Stop).Hash -eq $check.Hash } catch { $null = $_ }
     if (-not $same) {
         $script:CheckedFile = $null
-        Set-PasswordState '' 'The file changed during the check. Check it again.' -Warn
+        Show-PasswordState '' 'The file changed during the check. Check it again.' -Warn
         Update-ReviewStepper -Keep
         return
     }
     if ($answer -cnotin 'ok', 'wrong', 'not_needed') { $answer = 'cannot_check' }
     Complete-CheckResult $answer $check.Password -Carried:$check.Carried
 }
-function Complete-CheckResult([string]$answer, [string]$password, [switch]$Carried) {
+function Complete-CheckResult {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', 'password', Justification = 'Read from the password box and sent on standard input only; a SecureString would be unwrapped at once.')]
+    param([string]$answer, [string]$password, [switch]$Carried)
     switch ($answer) {
-        'not_needed' { Set-PasswordText ''; Set-PasswordState 'none' 'No password needed' }
+        'not_needed' { Write-PasswordText ''; Show-PasswordState 'none' 'No password needed' }
         'ok' {
             if ($InboxQueue -and $script:ReviewQueueActive) { $script:ProvenPassword = $password }
-            Set-PasswordState 'ok' 'Password checked'
+            Show-PasswordState 'ok' 'Password checked'
         }
         'wrong' {
-            if (-not $password) { Set-PasswordState 'needed' }
-            elseif ($Carried) { Set-PasswordText ''; Set-PasswordState 'needed' 'Enter the password for this file.' }
-            else { Set-PasswordText ''; Set-PasswordState 'wrong' 'Wrong password for this file.' -Warn }
+            if (-not $password) { Show-PasswordState 'needed' }
+            elseif ($Carried) { Write-PasswordText ''; Show-PasswordState 'needed' 'Enter the password for this file.' }
+            else { Write-PasswordText ''; Show-PasswordState 'wrong' 'Wrong password for this file.' -Warn }
         }
-        default { if ($password) { Set-PasswordState 'deferred' 'Checked during analysis' } else { Set-PasswordState 'open' } }
+        default { if ($password) { Show-PasswordState 'deferred' 'Checked during analysis' } else { Show-PasswordState 'open' } }
     }
     if ($script:PasswordState -in 'ok', 'none', 'deferred' -and $script:Expanded -eq 2) {
         Update-ReviewStepper
@@ -2452,10 +2460,7 @@ function Initialize-NextPanel {
     $script:bNext = New-QraButton 'Next message' 'Primary' $QraGlyph.Play
     $script:bNext.Size = New-Object System.Drawing.Size((S 180), (S 36)); $script:bNext.Margin = (SPad 0 8 0 0)
     $script:bNext.Add_Click({ Open-NextQueueFile })
-    $script:bCloseWindow = New-QraButton 'Close window' 'Primary'
-    $script:bCloseWindow.Size = New-Object System.Drawing.Size((S 150), (S 36)); $script:bCloseWindow.Margin = (SPad 0 8 0 0)
-    $script:bCloseWindow.Add_Click({ $form.Close() })
-    $script:nextPanel.Controls.AddRange(@($script:bNext, $script:bCloseWindow))
+    $script:nextPanel.Controls.Add($script:bNext)
     Set-Access $script:bNext 'Next message' 'Opens the next undecided file in queue order.'
 }
 # Shown after a saved decision (inside the Decision tab) or when nothing is left after a skip (in the empty results area).
@@ -2485,29 +2490,32 @@ function Show-NextPanel {
     $script:nextPanel.Visible = $true
     $script:nextName.Visible = [bool]$left.Count
     $script:bNext.Visible = [bool]$left.Count
-    $script:bCloseWindow.Visible = -not $left.Count
-    Update-NextEmphasis
+    Sync-NextEmphasis
     if ($script:Result) {
         $decPanel.Controls.SetChildIndex($script:nextPanel, 0)
-        foreach ($other in $decPanel.Controls) { if ($other -is [System.Windows.Forms.Button]) { Set-ButtonEmphasis $other $false } }
+        foreach ($other in $decPanel.Controls) { if ($other -is [System.Windows.Forms.Button]) { Show-ButtonEmphasis $other $false } }
         Set-DecWidths
     } else { Update-StageLayout }
 }
-# A changed decision or note after recording makes Record decision the primary action until it is saved.
-function Update-NextEmphasis {
+# The values the analyst can change that are saved in the record.
+function Get-RecordInput {
+    $answers = @(foreach ($row in $script:CheckRows) { '{0}={1}{2}' -f $row.Id, [int]$row.Yes.Checked, [int]$row.No.Checked })
+    ConvertTo-Json -Compress -InputObject @([string]$decReviewer.Text, [string]$decChoice.SelectedItem, [string]$decNote.Text, $answers)
+}
+# Changing any of them after recording makes Record decision the primary action until it is saved.
+function Sync-NextEmphasis {
     if (-not $script:NextShown -or -not $script:nextPanel) { return }
-    $dirty = [bool]$script:RecordedDecision -and ([string]$decChoice.SelectedItem -cne $script:RecordedDecision -or $decNote.Text -cne $script:RecordedNote)
+    $dirty = [bool]$script:RecordedDecision -and (Get-RecordInput) -cne $script:RecordedInput
     Set-RecordEmphasis $dirty
-    Set-ButtonEmphasis $script:bNext (-not $dirty)
-    Set-ButtonEmphasis $script:bCloseWindow (-not $dirty)
+    Show-ButtonEmphasis $script:bNext (-not $dirty)
 }
 # Clears the current review and opens the next undecided file, without going back to the file list.
 function Open-NextQueueFile {
     if ($script:IsBusy) { return }
-    Reset-PasswordCheck
+    Clear-PasswordCheck
     $script:ConfirmedPackage = $null
     Clear-Results
-    Set-PasswordText ''; $attPwd.Clear(); $showPwd.Checked = $false
+    Write-PasswordText ''; $attPwd.Clear(); $showPwd.Checked = $false
     $script:OfferSkip = $false
     Refresh-Files $null
     $left = @(Get-QueueRemaining)
@@ -2523,9 +2531,9 @@ function Open-NextQueueFile {
     $item.Selected = $true
     Confirm-Package $item
     if ($script:ProvenPassword -and $item.Tag -like '*.zip') {
-        Set-PasswordText $script:ProvenPassword
-        Start-PasswordCheck $script:ProvenPassword -Carried
-    } else { Start-PasswordCheck '' }
+        Write-PasswordText $script:ProvenPassword
+        Invoke-PasswordCheck $script:ProvenPassword -Carried
+    } else { Invoke-PasswordCheck '' }
 }
 function Skip-CurrentFile {
     if ($script:IsBusy -or -not $script:ConfirmedPackage.Name) { return }
@@ -2565,7 +2573,7 @@ function Start-Analysis {
         $ans = [System.Windows.Forms.MessageBox]::Show("No download password entered.`r`n`r`nDefender quarantine downloads are always password-protected. Continue without a password? (Only for ZIPs that are not Defender downloads.)", 'Password missing', 'YesNo', 'Question')
         if ($ans -ne 'Yes') { $pwdBox.Focus(); return }
     }
-    Stop-PasswordCheck
+    Close-PasswordCheck
     Clear-Results
     foreach ($f in @($script:LastJson, $script:LastText, $script:ProgressFile)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
 
@@ -2578,13 +2586,13 @@ function Start-Analysis {
         if ($script:CheckedFile -and $script:CheckedFile.Path -eq $path -and $script:CheckedFile.Hash -ne $lock.Hash) { throw 'Changed since the password check.' }
     } catch {
         if ($lock) { $lock.Stream.Dispose() }
-        Reset-PasswordCheck; Update-ReviewStepper
+        Clear-PasswordCheck; Update-ReviewStepper
         $status.Text = 'The file changed or cannot be read. Refresh the inbox and add it again, or check the password again.'
         $status.ForeColor = $C.Danger
         return
     }
     $expectedHash = $lock.Expected
-    try { $run = Start-QraBackend $arguments $secret }
+    try { $run = Open-QraBackend $arguments $secret }
     catch {
         $lock.Stream.Dispose()
         $status.Text = 'Could not start the analysis: ' + $_.Exception.Message
@@ -2592,7 +2600,7 @@ function Start-Analysis {
     } finally { $secret = $null }
     $script:PwdUsed = ($pwdBox.Text.Length -gt 0)
     $script:Run = @{ Proc = $run.Proc; Out = $run.Out; Err = $run.Err; Started = Get-Date; Input = $path; QueueInput = $lock.Stream; Password = $pwdBox.Text }
-    Set-PasswordText ''
+    Write-PasswordText ''
     if ($expectedHash) { Sync-ReviewQueueStatus $expectedHash 'Analyzing' }
     Set-Busy $true
     $status.Text = 'Starting offline analysis...'; $status.ForeColor = $C.TextMuted
@@ -2641,11 +2649,11 @@ $runTimer.Add_Tick({
         $script:LastElapsed = $elapsed
         # The analysis is the last guard: its answer replaces what the check said.
         switch ([string]$r.container.password_status) {
-            'wrong' { Set-PasswordState 'wrong' 'Wrong password for this file.' -Warn }
-            'missing' { Set-PasswordState 'needed' 'Password missing - enter it' }
+            'wrong' { Show-PasswordState 'wrong' 'Wrong password for this file.' -Warn }
+            'missing' { Show-PasswordState 'needed' 'Password missing - enter it' }
             'ok' {
                 if ($InboxQueue -and $script:ReviewQueueActive -and $run.Password) { $script:ProvenPassword = $run.Password }
-                Set-PasswordState 'ok' 'Password checked'
+                Show-PasswordState 'ok' 'Password checked'
             }
         }
         Show-Result $r
@@ -2676,16 +2684,17 @@ $pwdBox.Add_KeyUp({ $script:CapsOn = [System.Windows.Forms.Control]::IsKeyLocked
 $pwdBox.Add_Enter({ $script:CapsOn = [System.Windows.Forms.Control]::IsKeyLocked('CapsLock'); Update-LeftLayout })
 $pwdBox.Add_TextChanged({
     if ($script:SettingPassword) { return }
-    Reset-PasswordCheck   # editing the password cancels a running check and clears its result
+    Clear-PasswordCheck   # editing the password cancels a running check and clears its result
     Update-ReviewStepper -Keep
 })
 $checkTimer = New-Object System.Windows.Forms.Timer
 $checkTimer.Interval = 150
 $checkTimer.Add_Tick({ Complete-PasswordCheck $script:Check })
-$bCheckCancel.Add_Click({ Reset-PasswordCheck; Update-ReviewStepper -Keep; Set-ReviewStepFocus 2 })
+$bCheckCancel.Add_Click({ Clear-PasswordCheck; Update-ReviewStepper -Keep; Set-ReviewStepFocus 2 })
 $bSkip.Add_Click({ Skip-CurrentFile })
-$decChoice.Add_SelectedIndexChanged({ Update-NextEmphasis })
-$decNote.Add_TextChanged({ Update-NextEmphasis })
+$decChoice.Add_SelectedIndexChanged({ Sync-NextEmphasis })
+$decNote.Add_TextChanged({ Sync-NextEmphasis })
+$decReviewer.Add_TextChanged({ Sync-NextEmphasis })
 $fileList.Add_SelectedIndexChanged({ $bPackageOK.Enabled = -not $script:IsBusy -and $fileList.SelectedItems.Count -gt 0 })
 $bPackageOK.Add_Click({
     if ($script:IsBusy -or -not $fileList.SelectedItems.Count) { return }
@@ -2694,11 +2703,11 @@ $bPackageOK.Add_Click({
     if (-not $same) {
         if ($script:ConfirmedPackage) { Clear-Results; $attPwd.Clear(); $pwdBox.Clear() }
         if ($script:NextShown) { $script:NextShown = $false; Show-NextPanel }
-        Reset-PasswordCheck
+        Clear-PasswordCheck
         $script:OfferSkip = $false
     }
     Confirm-Package $choice
-    if (-not $same -or -not $script:PasswordState) { Start-PasswordCheck $pwdBox.Text }
+    if (-not $same -or -not $script:PasswordState) { Invoke-PasswordCheck $pwdBox.Text }
 })
 # When the keyboard focus leaves a card for something other than a card link (or the user clicks elsewhere), the stepper moves on.
 $script:AdvanceTimer = New-Object System.Windows.Forms.Timer
@@ -2715,7 +2724,7 @@ foreach ($entry in $script:StepUi) { $entry.Card.Add_Leave({ $script:AdvanceTime
 # Enter in the box (or Continue) = go to Analyze, Enter on the Analyze button = analyze.
 function Complete-PasswordStep {
     if (-not $bContinue.Enabled) { return }
-    if ($script:PasswordState -notin 'ok', 'deferred') { Start-PasswordCheck $pwdBox.Text; return }
+    if ($script:PasswordState -notin 'ok', 'deferred') { Invoke-PasswordCheck $pwdBox.Text; return }
     Update-ReviewStepper
     Set-ReviewStepFocus $script:Expanded
     if ($script:Expanded -eq 3 -and $bAnalyze.Enabled) { [void]$bAnalyze.Select() }   # also makes it the active control when the window is not foreground yet
@@ -2779,7 +2788,7 @@ $bExplainCopy.Add_Click({
 })
 Enable-RowTips $lvFindings
 Enable-RowTips $lvLinks
-$bClear.Add_Click({ $script:ConfirmedPackage = $null; Clear-Results; Reset-PasswordCheck; $script:OfferSkip = $false; $attPwd.Clear(); $pwdBox.Clear(); $status.Text = ''; Refresh-Files $null })
+$bClear.Add_Click({ $script:ConfirmedPackage = $null; Clear-Results; Clear-PasswordCheck; $script:OfferSkip = $false; $attPwd.Clear(); $pwdBox.Clear(); $status.Text = ''; Refresh-Files $null })
 $bSave.Add_Click({
     if (-not (Test-Path -LiteralPath $script:LastText)) { return }
     $stem = 'QuarantineReview-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
@@ -2811,6 +2820,17 @@ function Use-ReviewWorkArea($Window, [Drawing.Rectangle]$WorkArea) {
     $Window.SetBounds($left, $top, $width, $height)
 }
 
+# One timer tick: a changed or previously unreadable queue file, or a changed checked file, rebuilds the list.
+function Sync-ReviewQueue {
+    if ($script:IsBusy) { return }
+    $file = Get-Item -LiteralPath $QueuePath -ErrorAction SilentlyContinue
+    $sig = if ($file) { '{0}|{1}' -f $file.Length, $file.LastWriteTimeUtc.Ticks } else { '' }
+    if ($sig -ne $script:ReviewQueueSig -or ($script:QueueStale -and (Read-QraQueue $QueuePath).Valid)) {
+        $script:ReviewQueueSig = $sig
+        Refresh-Files $null
+    } elseif (Test-CheckedFileChanged) { Refresh-Files $null }
+}
+
 if (-not $Screenshot) { $form.Add_Shown({
     if ($InboxQueue -and $InSandbox) { Use-ReviewWorkArea $form ([Windows.Forms.Screen]::FromControl($form).WorkingArea) }
     try { $split.SplitterDistance = (S 420) } catch { $null = $_ } # ignore if window is too narrow for the requested splitter distance
@@ -2824,19 +2844,11 @@ if (-not $Screenshot) { $form.Add_Shown({
 if ($InboxQueue -and $InSandbox -and -not $Screenshot) {
     $queueTimer = [Windows.Forms.Timer]::new()
     $queueTimer.Interval = 2500
-    $queueTimer.Add_Tick({
-        if ($script:IsBusy) { return }
-        $file = Get-Item -LiteralPath $QueuePath -ErrorAction SilentlyContinue
-        $sig = if ($file) { '{0}|{1}' -f $file.Length, $file.LastWriteTimeUtc.Ticks } else { '' }
-        if ($sig -ne $script:ReviewQueueSig) {
-            $script:ReviewQueueSig = $sig
-            Refresh-Files $null
-        } elseif (Test-CheckedFileChanged) { Refresh-Files $null }
-    })
+    $queueTimer.Add_Tick({ Sync-ReviewQueue })
     $form.Add_Shown({ $queueTimer.Start() })
     $form.Add_FormClosed({ $queueTimer.Dispose() })
 }
-$form.Add_FormClosing({ Stop-Analysis 'Analysis cancelled - keep the message quarantined.'; Stop-PasswordCheck; $script:ProvenPassword = '' })
+$form.Add_FormClosing({ Stop-Analysis 'Analysis cancelled - keep the message quarantined.'; Close-PasswordCheck; $script:ProvenPassword = '' })
 
 # ================================================================= accessibility, tab order, shortcuts
 Set-Access $fileList 'Downloaded packages' 'Files in the Incoming folder. Select the package to analyze.'
@@ -2885,7 +2897,7 @@ Add-Chip $(if ($EnvStatus.Sandbox) { 'Windows Sandbox' } else { 'NOT IN SANDBOX'
 Initialize-ResultsStage
 Initialize-VerdictPills
 Initialize-NextPanel
-Set-PasswordState ''
+Show-PasswordState ''
 Reset-StageTracker
 Set-ResultsMode 'Empty'
 $script:StepUiReady = $true

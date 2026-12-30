@@ -58,7 +58,8 @@ function Get-NextSnapshot {
     [ordered]@{
         Shown = [bool]($script:NextShown -and $script:nextPanel.Parent); InStage = ($script:nextPanel.Parent -eq $resultsStage)
         Title = $script:nextTitle.Text; Name = $script:nextName.Text; Detail = $script:nextDetail.Text
-        Next = $script:bNext.Visible; Close = $script:bCloseWindow.Visible
+        Next = $script:bNext.Visible
+        Buttons = @($script:nextPanel.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Visible } | ForEach-Object { $_.Text })
         RecordPrimary = [string]$bRecord.Variant; NextPrimary = [string]$script:bNext.Variant
     }
 }
@@ -71,6 +72,8 @@ $InSandbox = $true
 function Set-TestQueue([string[]]$names) {
     Write-QraQueueFile $QueuePath @(foreach ($n in $names) { [pscustomobject]@{ file_name = $n; sha256 = (Get-FileHash (Join-Path $Incoming $n)).Hash.ToLowerInvariant() } })
 }
+Refresh-Files $null
+$o.NeverValid = [ordered]@{ Active = $script:ReviewQueueActive; Count = $fileList.Items.Count }
 Set-TestQueue 'a.zip', 'b.zip', 'c.zip', 'd.eml'
 Refresh-Files $null
 
@@ -114,6 +117,23 @@ $script:CheckedFile.Sig = 'stale'; Refresh-Files $null
 $o.ChangedAfter = Get-Snapshot
 $pwdBox.Text = ''; $pwdBox.Text = 'Sample-Pass-123'; $bContinue.PerformClick(); Wait-Check
 
+# One failed read between two good ones: the queue file is held by a writer while the timer ticks.
+function Get-QueueView {
+    [ordered]@{ Active = $script:ReviewQueueActive; Names = (@($fileList.Items | ForEach-Object { $_.Text }) -join ','); Proven = $script:ProvenPassword; Browse = $bBrowse.Visible; State = $script:PasswordState }
+}
+Sync-ReviewQueue
+$o.GoodBefore = Get-QueueView
+$bytes = [IO.File]::ReadAllBytes($QueuePath)
+Set-TestQueue 'a.zip', 'b.zip', 'c.zip', 'd.eml', 'e.zip'
+$newBytes = [IO.File]::ReadAllBytes($QueuePath)
+[IO.File]::WriteAllBytes($QueuePath, $bytes)
+$writer = [IO.File]::Open($QueuePath, 'Open', 'ReadWrite', 'None')
+try { $writer.Write($newBytes, 0, $newBytes.Length); $writer.Flush(); Sync-ReviewQueue; $o.Unreadable = Get-QueueView } finally { $writer.Dispose() }
+Sync-ReviewQueue
+$o.GoodAfter = Get-QueueView
+Set-TestQueue 'a.zip', 'b.zip', 'c.zip', 'd.eml'
+Sync-ReviewQueue
+
 Invoke-Analyze
 $o.Analyzed = Get-Snapshot
 $csv = Join-Path $ExportDir 'decisions-log.csv'
@@ -126,6 +146,17 @@ $decNote.Text = 'changed'
 $o.Dirty = Get-NextSnapshot
 $decNote.Text = ''
 $o.Clean = Get-NextSnapshot
+$decReviewer.Text = 'Another Analyst'
+$o.DirtyReviewer = Get-NextSnapshot
+$decReviewer.Text = 'J. Analyst'
+$o.CleanReviewer = Get-NextSnapshot
+$o.CheckCount = @($script:CheckRows).Count
+if ($o.CheckCount) {
+    $script:CheckRows[0].Yes.Checked = $true; $decChoice.SelectedIndex = 4
+    $o.DirtyAnswer = Get-NextSnapshot
+    $script:CheckRows[0].Yes.Checked = $false; $decChoice.SelectedIndex = 4
+    $o.CleanAnswer = Get-NextSnapshot
+}
 
 $attPwd.Text = 'attachment-secret'
 $script:bNext.PerformClick(); $o.CarryChecking = $script:PasswordState; Wait-Check
@@ -282,6 +313,25 @@ Describe 'Review window: password check in step 2' {
     }
 }
 
+Describe 'Review window: unreadable queue file' {
+    It 'lists Incoming while there was never a valid queue' {
+        $script:Queue.Data.NeverValid.Active | Should -BeFalse
+        $script:Queue.Data.NeverValid.Count | Should -BeGreaterThan 4
+    }
+    It 'keeps the last valid queue and the proven password through one failed read' {
+        $good = $script:Queue.Data.GoodBefore; $bad = $script:Queue.Data.Unreadable
+        $bad.Active | Should -BeTrue
+        $bad.Names | Should -BeExactly $good.Names
+        $bad.Proven | Should -BeExactly 'Sample-Pass-123'
+        $bad.Browse | Should -BeFalse
+        $bad.State | Should -Be 'ok'
+    }
+    It 'reads the queue again on the next tick' {
+        $script:Queue.Data.GoodAfter.Names | Should -Match 'e\.zip'
+        $script:Queue.Data.GoodAfter.Proven | Should -BeExactly 'Sample-Pass-123'
+    }
+}
+
 Describe 'Review window: Next message' {
     It 'a partial save keeps its message box and offers no Next message' {
         $script:Queue.Data.Partial.Shown | Should -BeFalse
@@ -294,7 +344,7 @@ Describe 'Review window: Next message' {
         $n.Name | Should -BeExactly 'Next: b.zip'
         $n.Detail | Should -BeExactly '3 messages left'
         $n.Next | Should -BeTrue
-        $n.Close | Should -BeFalse
+        $n.Buttons | Should -Be @('Next message')
         $n.RecordPrimary | Should -Be 'Secondary'
         $n.NextPrimary | Should -Be 'Primary'
         $script:Queue.Data.QuietBoxes | Should -Be 1
@@ -303,6 +353,15 @@ Describe 'Review window: Next message' {
         $script:Queue.Data.Dirty.RecordPrimary | Should -Be 'Primary'
         $script:Queue.Data.Dirty.NextPrimary | Should -Be 'Secondary'
         $script:Queue.Data.Clean.RecordPrimary | Should -Be 'Secondary'
+    }
+    It 'a changed reviewer name or check answer does the same' {
+        $script:Queue.Data.CheckCount | Should -BeGreaterThan 0
+        foreach ($s in $script:Queue.Data.DirtyReviewer, $script:Queue.Data.DirtyAnswer) {
+            $s.RecordPrimary | Should -Be 'Primary'
+            $s.NextPrimary | Should -Be 'Secondary'
+        }
+        $script:Queue.Data.CleanReviewer.RecordPrimary | Should -Be 'Secondary'
+        $script:Queue.Data.CleanAnswer.RecordPrimary | Should -Be 'Secondary'
     }
     It 'opens the next file and reuses the proven password, not the attachment passwords' {
         $script:Queue.Data.CarryChecking | Should -Be 'checking'
@@ -333,7 +392,7 @@ Describe 'Review window: Next message' {
     It 'the last file shows the counts and no Next message' {
         $n = $script:Queue.Data.Finished
         $n.Next | Should -BeFalse
-        $n.Close | Should -BeTrue
+        $n.Buttons | Should -BeNullOrEmpty -Because 'closing this window would leave an empty Sandbox'
         $n.Detail | Should -Match '^3 of 4 messages reviewed\. 1 skipped\.'
         $n.Detail | Should -Match 'Close the Sandbox or add more in the inbox\.$'
     }

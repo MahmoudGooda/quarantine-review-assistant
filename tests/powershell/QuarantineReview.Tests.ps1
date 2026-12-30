@@ -718,7 +718,7 @@ Path(sys.argv[sys.argv.index("--json-out") + 1]).write_text(json.dumps(result), 
 }
 
 Describe 'Review window: Inbox queue chooser' {
-    It 'keeps Browse hidden during layout for a valid queue and restores it for fallback' {
+    It 'offers Browse only until there is a valid queue, then keeps the queue' {
         $root = Join-Path $TestDrive 'queue-chooser'
         [void][IO.Directory]::CreateDirectory($root)
         Copy-Item -LiteralPath (Split-Path -Parent $script:ReviewPath) -Destination (Join-Path $root 'app') -Recurse
@@ -729,6 +729,10 @@ Describe 'Review window: Inbox queue chooser' {
             '    $Incoming = Join-Path $Screenshot "Incoming"'
             '    [void][IO.Directory]::CreateDirectory($Incoming)'
             '    $QueuePath = Join-Path $Screenshot "queue.json"'
+            '    [IO.File]::WriteAllText($QueuePath, "{}")'
+            '    Refresh-Files $null'
+            '    Update-LeftLayout'
+            '    if (-not $bBrowse.Visible) { throw "Browse is hidden in the fallback chooser." }'
             '    Write-QraQueueFile $QueuePath @()'
             '    Refresh-Files $null'
             '    Update-LeftLayout'
@@ -737,7 +741,7 @@ Describe 'Review window: Inbox queue chooser' {
             '    [IO.File]::WriteAllText($QueuePath, "{}")'
             '    Refresh-Files $null'
             '    Update-LeftLayout'
-            '    if (-not $bBrowse.Visible) { throw "Browse is hidden in the fallback chooser." }'
+            '    if ($bBrowse.Visible) { throw "Browse returned after one unreadable queue." }'
             '    $form.MinimumSize = [Drawing.Size]::new(1370,888)'
             '    $workArea = [Drawing.Rectangle]::new(0,0,1366,728)'
             '    Use-ReviewWorkArea $form $workArea'

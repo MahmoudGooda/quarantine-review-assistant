@@ -10,6 +10,9 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - Unencrypted ZIPs and `.eml` files show **No password needed**.
 - In a Sandbox queue, a saved decision shows the next file and **Next message**. The last accepted password is tried on that file.
 - A wrong password offers **Skip this file**. A skipped file stays not reviewed.
+- After recording, changing the decision, note, reviewer name or a check answer makes **Record decision** primary again.
+- The finished view has no **Close window** button. Close the Sandbox or add more in the inbox.
+- A queue file that cannot be read for a moment keeps the last queue and the proven password, and is read again.
 
 ### Fixed
 - On PowerShell 7, a window moved between screens with different scaling is resized too, not only its text.
