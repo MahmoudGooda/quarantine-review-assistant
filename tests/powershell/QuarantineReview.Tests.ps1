@@ -134,7 +134,7 @@ Describe 'Review window: step state' {
         ($s.Steps | ForEach-Object { $_.Title }) -join '|' | Should -Be 'Choose the package|Enter the download password|Analyze|Decide'
     }
     It 'file and password' {
-        $s = Get-ReviewStepState @{ FileName = 'Quarantined Messages.zip'; FileSize = '48.0 KB'; PasswordEntered = $true; Analyzing = $false; ResultShown = $false; ElapsedSeconds = 0; RecordedDecision = $null }
+        $s = Get-ReviewStepState @{ FileName = 'Quarantined Messages.zip'; FileSize = '48.0 KB'; PasswordState = 'ok'; Analyzing = $false; ResultShown = $false; ElapsedSeconds = 0; RecordedDecision = $null }
         $s.Steps[0].State | Should -Be 'Done'
         $s.Steps[0].Summary | Should -Be 'Quarantined Messages.zip (48.0 KB)'
         $s.Steps[1].State | Should -Be 'Done'
@@ -143,23 +143,38 @@ Describe 'Review window: step state' {
         $s.Steps[3].State | Should -Be 'Pending'
     }
     It 'password summary never contains the password' {
-        $s = Get-ReviewStepState @{ PasswordEntered = $true }
-        $s.Steps[1].Summary | Should -BeExactly 'Password entered'
+        $s = Get-ReviewStepState @{ PasswordState = 'ok' }
+        $s.Steps[1].Summary | Should -BeExactly 'Password checked'
+    }
+    It "state '<Check>' shows step 2 as <Step> with '<Text>'" -ForEach @(
+        @{ Check = ''; Step = 'Current'; Text = ''; Current = 2 }
+        @{ Check = 'open'; Step = 'Current'; Text = ''; Current = 2 }
+        @{ Check = 'needed'; Step = 'Current'; Text = ''; Current = 2 }
+        @{ Check = 'checking'; Step = 'Current'; Text = 'Checking the password...'; Current = 2 }
+        @{ Check = 'wrong'; Step = 'Warning'; Text = 'Wrong password for this file.'; Current = 2 }
+        @{ Check = 'ok'; Step = 'Done'; Text = 'Password checked'; Current = 3 }
+        @{ Check = 'none'; Step = 'Done'; Text = 'No password needed'; Current = 3 }
+        @{ Check = 'deferred'; Step = 'Neutral'; Text = 'Checked during analysis'; Current = 3 }
+    ) {
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; PasswordState = $Check }
+        $s.Steps[1].State | Should -Be $Step
+        $s.Steps[1].Summary | Should -BeExactly $Text
+        $s.Current | Should -Be $Current
     }
     It 'analysing' {
-        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; Analyzing = $true }
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordState = 'ok'; Analyzing = $true }
         $s.Steps[2].State | Should -Be 'Working'
         $s.Current | Should -Be 3
     }
     It 'result shown' {
-        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $false; ResultShown = $true; ElapsedSeconds = 12 }
-        $s.Steps[1].Summary | Should -Be 'Password entered'
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordState = 'ok'; ResultShown = $true; ElapsedSeconds = 12 }
+        $s.Steps[1].Summary | Should -Be 'Password checked'
         $s.Steps[2].Summary | Should -Be 'Finished in 12 s'
         $s.Steps[2].State | Should -Be 'Done'
         $s.Current | Should -Be 4
     }
     It 'decision recorded' {
-        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; ResultShown = $true; ElapsedSeconds = 3; RecordedDecision = 'Delete and block' }
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordState = 'ok'; ResultShown = $true; ElapsedSeconds = 3; RecordedDecision = 'Delete and block' }
         ($s.Steps | Where-Object { $_.State -eq 'Done' }).Count | Should -Be 4
         $s.Steps[3].Summary | Should -Be 'Delete and block'
     }
@@ -168,7 +183,7 @@ Describe 'Review window: step state' {
 Describe 'Review window: refused password' {
     BeforeAll { Import-ReviewFunction 'Get-ReviewStepState' }
     It "'<Status>' makes step 2 the current step with a warning and the exact summary" -ForEach @(
-        @{ Status = 'wrong'; Text = 'Wrong password - enter it again' }
+        @{ Status = 'wrong'; Text = 'Wrong password for this file.' }
         @{ Status = 'missing'; Text = 'Password missing - enter it' }
     ) {
         $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $false; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = $Status }
@@ -182,32 +197,36 @@ Describe 'Review window: refused password' {
         foreach ($v in 'ok', $null, '') {
             $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = $v }
             $s.Current | Should -Be 4
-            $s.Steps[1].Summary | Should -Be 'Password entered'
+            $s.Steps[1].Summary | Should -Be $(if ($v -eq 'ok') { 'Password checked' } else { 'Checked during analysis' })
         }
     }
-    It "'<Status>' with a new password in the box makes step 3 current" -ForEach @(
+    It "'<Status>' with a new password that passed the check makes step 3 current" -ForEach @(
         @{ Status = 'wrong' }
         @{ Status = 'missing' }
     ) {
-        # The box is cleared when a run starts, so any text in it after a refusal is a new password.
-        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; NewPassword = $true; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = $Status }
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordState = 'ok'; NewPassword = $true; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = $Status }
         $s.Current | Should -Be 3
         $s.Steps[1].State | Should -Be 'Done'
-        $s.Steps[1].Summary | Should -BeExactly 'Password entered'
+        $s.Steps[1].Summary | Should -BeExactly 'Password checked'
         $s.Steps[2].State | Should -Be 'Current'
         $s.Steps[2].Summary | Should -BeExactly ''
         $s.Steps[3].State | Should -Be 'Pending'
     }
+    It 'a typed but unchecked password stays on step 2 and is never green' {
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; NewPassword = $true; ResultShown = $true; PasswordRejected = 'wrong' }
+        $s.Current | Should -Be 2
+        $s.Steps[1].State | Should -Be 'Current'
+    }
     It "'wrong' with an empty box stays on step 2" {
-        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; PasswordEntered = $true; NewPassword = $false; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = 'wrong' }
+        $s = Get-ReviewStepState @{ FileName = 'a.zip'; FileSize = '1 KB'; NewPassword = $false; ResultShown = $true; ElapsedSeconds = 4; PasswordRejected = 'wrong' }
         $s.Current | Should -Be 2
         $s.Steps[1].State | Should -Be 'Warning'
     }
     It 'a new password changes nothing when the last one was accepted' {
-        (Get-ReviewStepState @{ FileName = 'a.zip'; PasswordEntered = $true; NewPassword = $true; ResultShown = $true; PasswordRejected = 'ok' }).Current | Should -Be 4
+        (Get-ReviewStepState @{ FileName = 'a.zip'; NewPassword = $true; ResultShown = $true; PasswordRejected = 'ok' }).Current | Should -Be 4
     }
     It 'a rejection is only meaningful once a result is shown' {
-        (Get-ReviewStepState @{ FileName = 'a.zip'; PasswordEntered = $true; PasswordRejected = 'wrong' }).Current | Should -Be 3
+        (Get-ReviewStepState @{ FileName = 'a.zip'; PasswordState = 'ok'; PasswordRejected = 'wrong' }).Current | Should -Be 3
     }
 }
 
@@ -744,16 +763,16 @@ Describe 'Review window: step 2 Continue button (child Windows PowerShell 5.1)' 
 $form.ShowInTaskbar = $false; $form.Opacity = 0; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(-32000, -32000)
 $form.Show(); [System.Windows.Forms.Application]::DoEvents()
 $script:AnalysisCalls = 0
-$bAnalyze.Enabled = $true   # outside a Sandbox the window disables Analyze; the probe needs it live
+$envProblems = @()   # outside a Sandbox the window disables Analyze; the probe needs it live
 function Get-ActiveLeaf { $ac = $form.ActiveControl; while ($ac -is [System.Windows.Forms.ContainerControl] -and $ac.ActiveControl) { $ac = $ac.ActiveControl }; $ac }
 function Start-Analysis { $script:AnalysisCalls++ }   # a probe: the real one would start the analyzer
 $Incoming = Join-Path $PSScriptRoot 'synthetic-incoming'
 [void][IO.Directory]::CreateDirectory($Incoming)
-[IO.File]::WriteAllText((Join-Path $Incoming 'probe.eml'), 'Synthetic')
+[IO.File]::WriteAllText((Join-Path $Incoming 'probe.zip'), 'Synthetic')
 Refresh-Files $null
 $o = [ordered]@{}
 $o.HighlightStep = $script:Expanded
-[IO.File]::WriteAllText((Join-Path $Incoming 'another.eml'), 'Synthetic')
+[IO.File]::WriteAllText((Join-Path $Incoming 'another.zip'), 'Synthetic')
 $bRefresh.PerformClick()
 $o.RefreshedCount = $fileList.Items.Count
 $o.RefreshStep = $script:Expanded
@@ -776,6 +795,7 @@ $o.ClickExpanded = $script:Expanded
 $o.ClickCurrent = $script:StepState.Current
 $o.ClickStep3State = [string]$script:StepState.Steps[2].State
 $o.ClickStep2State = [string]$script:StepState.Steps[1].State
+$o.ClickStep2Text = [string]$script:StepState.Steps[1].Summary
 $o.ClickActiveIsAnalyze = [bool]((Get-ActiveLeaf) -eq $bAnalyze)
 $o.ClickAnalyzeVisible = $bAnalyze.Visible
 $o.ClickCalls = $script:AnalysisCalls
@@ -846,7 +866,7 @@ $form.Dispose(); exit 0
         $script:ContR.HighlightStep | Should -Be 1
         $script:ContR.RefreshStep | Should -Be 1
         $script:ContR.RefreshedCount | Should -Be 2
-        $script:ContR.RefreshName | Should -Be 'probe.eml'
+        $script:ContR.RefreshName | Should -Be 'probe.zip'
         $script:ContR.DoubleClickStep | Should -Be 1
         $script:ContR.EmptyCurrent | Should -Be 2
     }
@@ -860,7 +880,8 @@ $form.Dispose(); exit 0
     It 'Continue moves the stepper to Analyze and focuses the Analyze button without analyzing' {
         $script:ContR.ClickExpanded | Should -Be 3 -Because $script:ContOut
         $script:ContR.ClickCurrent | Should -Be 3
-        $script:ContR.ClickStep2State | Should -Be 'Done'
+        $script:ContR.ClickStep2State | Should -Be 'Neutral' -Because 'nothing proved this password'
+        $script:ContR.ClickStep2Text | Should -Be 'Checked during analysis'
         $script:ContR.ClickStep3State | Should -Be 'Current'
         $script:ContR.ClickAnalyzeVisible | Should -BeTrue
         $script:ContR.ClickActiveIsAnalyze | Should -BeTrue -Because $script:ContOut

@@ -425,8 +425,9 @@ def _decompress(method: int, data: bytes, expected: int, limit: int) -> bytes:
 
 
 def read_zip_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, budget: Budget,
-                   passwords: list[str] | None = None, limit: int = MAX_READ_ENTRY):
-    """Return (bytes, password_used_or_None). Raises PasswordError / ReviewError."""
+                   passwords: list[str] | None = None, limit: int = MAX_READ_ENTRY, prove_only: bool = False):
+    """Return (bytes, password_used_or_None). Raises PasswordError / ReviewError.
+    prove_only stops an AES entry after its authentication code, without decrypting it."""
     if info.file_size > limit:
         raise ReviewError(f'Entry is {size_fmt(info.file_size)}; inspection limit is {size_fmt(limit)}.')
     enc = zip_encryption(info)
@@ -486,6 +487,8 @@ def read_zip_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, budget: Budget,
             ekey, mkey = km[:keylen], km[keylen:2 * keylen]
             if not hmac.compare_digest(hmac.new(mkey, body, hashlib.sha1).digest()[:10], mac):
                 raise ReviewError('AES authentication code mismatch: archive is corrupt or tampered.')
+            if prove_only:
+                return b'', pwd
             plain = winzip_aes_ctr(ekey, body)
             try:
                 data = _decompress(method, plain, info.file_size, limit)
@@ -522,6 +525,52 @@ def open_zip(data: bytes) -> zipfile.ZipFile:
     if declared > MAX_TOTAL_DECLARED:
         raise ReviewError(f'Archive declares {size_fmt(declared)} uncompressed; limit is {size_fmt(MAX_TOTAL_DECLARED)}.')
     return zf
+
+
+CHECK_FULL_ZIPCRYPTO = 10 * 1024 * 1024   # pure-Python ZipCrypto takes about 0.6 s per MB
+
+
+def quarantine_messages(infos) -> tuple[set, bool]:
+    """The entries Defender names as messages, and whether the archive looks like a quarantine package."""
+    guidish = re.compile(r'^[0-9a-f]{8}-[0-9a-f-]{20,}(\.eml)?$', re.I)
+    named = {i for i in infos if i.filename.lower().endswith('.eml') or guidish.match(i.filename.split('/')[-1])}
+    return named, bool(named) or (len(infos) == 1 and not ext_of(infos[0].filename))
+
+
+def check_password(path: Path, password: str) -> str:
+    """'ok', 'wrong', 'not_needed' or 'cannot_check'. Parses no message and writes nothing."""
+    try:
+        if path.stat().st_size > MAX_SOURCE:
+            return 'cannot_check'
+        data = path.read_bytes()
+        kind, _ = identify(data)
+        if path.suffix.lower() == '.eml' or kind == 'eml':
+            return 'not_needed'
+        if kind != 'zip':
+            return 'cannot_check'
+        with open_zip(data) as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            if all(zip_encryption(i) == 'none' for i in infos):
+                return 'not_needed'
+            named, quarantine_like = quarantine_messages(infos)
+            targets = [i for i in infos if (i in named or not named) and zip_encryption(i) != 'none']
+            if not quarantine_like or not targets:
+                return 'cannot_check'
+            if not password:
+                return 'wrong'
+            info = targets[0]
+            if zip_encryption(info) == 'zipcrypto' and info.compress_size > CHECK_FULL_ZIPCRYPTO:
+                # Too slow to decrypt here: only the one-byte header check, which can reject but never prove.
+                header = _raw_entry_bytes(zf, info)[:12]
+                checks = {(info.CRC >> 24) & 0xFF, (info._raw_time >> 8) & 0xFF}
+                passes = any(zipcrypto_decrypt(header, p, checks) is not None for p in _password_encodings(password))
+                return 'cannot_check' if passes else 'wrong'
+            read_zip_entry(zf, info, Budget(), [password], MAX_EML, prove_only=True)
+            return 'ok'
+    except PasswordError:
+        return 'wrong'
+    except Exception:   # a damaged or unusual file is for the full analysis to explain
+        return 'cannot_check'
 
 
 # =========================================================================== content identification
@@ -2676,9 +2725,7 @@ def inspect_input(path: Path, secrets: dict, progress: Progress, config: dict | 
             encs = sorted({zip_encryption(i) for i in infos})
             result['container'] = {'kind': 'zip', 'entries': len(infos), 'encryption': ', '.join(encs)}
             outer_cands = list(dict.fromkeys(([outer_pwd] if outer_pwd else []) + user_pw))
-            guidish = re.compile(r'^[0-9a-f]{8}-[0-9a-f-]{20,}(\.eml)?$', re.I)
-            named_messages = {i for i in infos if i.filename.lower().endswith('.eml') or guidish.match(i.filename.split('/')[-1])}
-            quarantine_like = bool(named_messages) or (len(infos) == 1 and not ext_of(infos[0].filename))
+            named_messages, quarantine_like = quarantine_messages(infos)
             result['container']['looks_like_quarantine_package'] = bool(quarantine_like)
             msg_entries, others = [], []
             identified = set(named_messages)
@@ -2942,6 +2989,7 @@ def main(argv=None):
     ap.add_argument('--text-out', help='Write the text report here (default: stdout)')
     ap.add_argument('--progress-file', help='File updated with progress messages (for the GUI)')
     ap.add_argument('--config', help='organization.json: your domains, VIP names, M365 tenant names, partner domains')
+    ap.add_argument('--check-password', action='store_true', help='Print ok, wrong, not_needed or cannot_check, then exit')
     args = ap.parse_args(argv)
 
     secrets = {'zip_password': '', 'attachment_passwords': []}
@@ -2960,6 +3008,10 @@ def main(argv=None):
     except (ValueError, OSError) as exc:
         print(f'ERROR: could not read secrets from stdin: {safe(exc)}')
         return 2
+
+    if args.check_password:
+        print(check_password(Path(args.input), secrets['zip_password']))
+        return 0
 
     progress = Progress(args.progress_file)
     try:

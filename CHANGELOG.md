@@ -5,6 +5,12 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+### Review window
+- **Continue** checks the download password before Analyze opens. A wrong password stays on step 2. Green means the password was proven. Large ZipCrypto files show **Checked during analysis**.
+- Unencrypted ZIPs and `.eml` files show **No password needed**.
+- In a Sandbox queue, a saved decision shows the next file and **Next message**. The last accepted password is tried on that file.
+- A wrong password offers **Skip this file**. A skipped file stays not reviewed.
+
 ### Fixed
 - On PowerShell 7, a window moved between screens with different scaling is resized too, not only its text.
 - On PowerShell 7, Setup, Header check and Block list opened on a second monitor no longer use smaller text.
