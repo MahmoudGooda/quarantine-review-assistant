@@ -1465,14 +1465,13 @@ function Sync-ReviewQueueStatus([string]$ActiveHash, [string]$Status) {
 function Refresh-Files([string]$select) {
     if ($script:IsBusy) { return }
     if (-not $select) { $select = Get-SelectedFile }
+    $wasEmptyQueue = $script:ReviewQueueActive -and -not $fileList.Items.Count
     $fileList.BeginUpdate(); $fileList.Items.Clear()
     $files = @()
     $queued = if ($InboxQueue -and $InSandbox) { Read-QraQueue $QueuePath }
     $script:ReviewQueue = @()
     $expected = @{}
     $script:ReviewQueueActive = [bool]$queued.Valid
-    $hint1.Text = if ($script:ReviewQueueActive) { 'Select a file from the queue, then click OK.' }
-        else { 'Select a package from Incoming, then click OK.' }
     if ($queued.Valid) {
         $script:ReviewQueue = @($queued.Items)
         $files = @(foreach ($entry in $queued.Items) {
@@ -1483,6 +1482,10 @@ function Refresh-Files([string]$select) {
     } elseif (Test-Path -LiteralPath $Incoming) {
         $files = @(Get-ChildItem -LiteralPath $Incoming -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.zip', '.eml' } | Sort-Object LastWriteTime -Descending)
     }
+    $emptyQueue = $script:ReviewQueueActive -and -not $files.Count
+    $hint1.Text = if ($emptyQueue) { 'No queued files left.' }
+        elseif ($script:ReviewQueueActive) { 'Select a file from the queue, then click OK.' }
+        else { 'Select a package from Incoming, then click OK.' }
     $highlight = $null
     foreach ($f in $files) {
         $it = New-Object System.Windows.Forms.ListViewItem($f.Name)
@@ -1504,12 +1507,17 @@ function Refresh-Files([string]$select) {
     $bPackageOK.Enabled = $fileList.SelectedItems.Count -gt 0
     if ($fileList.Items.Count -and $script:Expanded -eq 1) { $status.Text = Get-EmptyPrompt $false }
     if (-not $fileList.Items.Count) {
-        $status.Text = if ($queued.Valid) { 'No queued files left. Add more in the inbox or close the Sandbox.' }
+        $status.Text = if ($queued.Valid) { '' }
             else { "No .zip or .eml in $Incoming. Save the Defender download there on the host (Sandbox sees it immediately), then click Refresh." }
     }
     if ($queued.Valid) {
         $readyHash = if ($script:Result -and -not $script:RecordedDecision -and $script:Result.container.password_status -notin 'wrong','missing') { $script:ConfirmedPackage.Name }
         Sync-ReviewQueueStatus $readyHash 'Ready'
+    }
+    if ($script:ResultsMode -eq 'Empty' -and ($emptyQueue -or $wasEmptyQueue)) {
+        $script:stText.Text = if ($emptyQueue) { 'Add more in the inbox or close the Sandbox.' }
+            else { Get-EmptyPrompt ([bool]$script:ConfirmedPackage) }
+        Update-StageLayout
     }
     if ($script:StepUiReady) { Update-LeftLayout }
 }

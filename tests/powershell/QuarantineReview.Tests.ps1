@@ -714,6 +714,7 @@ Describe 'Review window: Inbox queue chooser' {
             '    Refresh-Files $null'
             '    Update-LeftLayout'
             '    if ($bBrowse.Visible) { throw "Browse is visible with a valid empty queue." }'
+            '    if ($hint1.Text -ne "No queued files left.") { throw "The visible picker hint does not explain the empty queue." }'
             '    [IO.File]::WriteAllText($QueuePath, "{}")'
             '    Refresh-Files $null'
             '    Update-LeftLayout'
