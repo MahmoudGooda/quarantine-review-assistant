@@ -698,6 +698,36 @@ Path(sys.argv[sys.argv.index("--json-out") + 1]).write_text(json.dumps(result), 
     }
 }
 
+Describe 'Review window: Inbox queue chooser' {
+    It 'keeps Browse hidden during layout for a valid queue and restores it for fallback' {
+        $root = Join-Path $TestDrive 'queue-chooser'
+        [void][IO.Directory]::CreateDirectory($root)
+        Copy-Item -LiteralPath (Split-Path -Parent $script:ReviewPath) -Destination (Join-Path $root 'app') -Recurse
+        $copy = Join-Path $root 'app/QuarantineReview.ps1'
+        $probe = @(
+            '    $InSandbox = $true'
+            '    $EnvStatus.Export = $false'
+            '    $Incoming = Join-Path $Screenshot "Incoming"'
+            '    [void][IO.Directory]::CreateDirectory($Incoming)'
+            '    $QueuePath = Join-Path $Screenshot "queue.json"'
+            '    Write-QraQueueFile $QueuePath @()'
+            '    Refresh-Files $null'
+            '    Update-LeftLayout'
+            '    if ($bBrowse.Visible) { throw "Browse is visible with a valid empty queue." }'
+            '    [IO.File]::WriteAllText($QueuePath, "{}")'
+            '    Refresh-Files $null'
+            '    Update-LeftLayout'
+            '    if (-not $bBrowse.Visible) { throw "Browse is hidden in the fallback chooser." }'
+            '    $form.Dispose()'
+            '    exit 0'
+        ) -join [Environment]::NewLine
+        $source = [IO.File]::ReadAllText($copy).Replace("    Save-ShotImage 'empty'", $probe)
+        [IO.File]::WriteAllText($copy, $source, [Text.UTF8Encoding]::new($true))
+        $output = & $script:EngineExe -NoProfile -ExecutionPolicy Bypass -File $copy -InboxQueue -Screenshot $root 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($output | Out-String)
+    }
+}
+
 Describe 'Review window: step 2 Continue button (child Windows PowerShell 5.1)' {
     BeforeAll {
         $root = Join-Path $TestDrive 'cont-root'

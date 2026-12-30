@@ -47,6 +47,7 @@ $ConfigFile = Join-Path $ReviewRoot 'config\organization.json'
 $InSandbox  = ($env:USERNAME -eq 'WDAGUtilityAccount')
 $QueuePath  = Join-Path $ReviewRoot 'State\queue.json'
 $script:ReviewQueue = @()
+$script:ReviewQueueActive = $false
 $script:CompletedQueueHashes = @{}
 $script:ReviewQueueSig = ''
 $Work       = if ($InSandbox) { 'C:\Work' } else { Join-Path $env:TEMP 'QuarantineReview' }
@@ -712,8 +713,10 @@ function Set-LeftBounds([int]$W) {
                     $fileList.SetBounds($bx, $by, $bw, (S 110)); $by += (S 110) + (S 8)
                     $fw = [Math]::Max((S 80), $bw - (S 64) - (S 84) - (S 6))
                     $fileList.Columns[0].Width = $fw; $fileList.Columns[1].Width = (S 64); $fileList.Columns[2].Width = (S 84)
+                    $bBrowse.Visible = -not $script:ReviewQueueActive
                     $bBrowse.Location = New-Object System.Drawing.Point($bx, $by)
-                    $bRefresh.Location = New-Object System.Drawing.Point(($bx + $bBrowse.Width + (S 8)), $by)
+                    $refreshX = if ($script:ReviewQueueActive) { $bx } else { $bBrowse.Right + (S 8) }
+                    $bRefresh.Location = New-Object System.Drawing.Point($refreshX, $by)
                     $okX = $bRefresh.Right + (S 8)
                     if ($okX + $bPackageOK.Width -gt $bx + $bw) { $okX = $bx; $by += $bRefresh.Height + (S 4) }
                     $bPackageOK.Location = New-Object System.Drawing.Point($okX, $by)
@@ -1467,7 +1470,9 @@ function Refresh-Files([string]$select) {
     $queued = if ($InboxQueue -and $InSandbox) { Read-QraQueue $QueuePath }
     $script:ReviewQueue = @()
     $expected = @{}
-    $bBrowse.Visible = -not $queued.Valid
+    $script:ReviewQueueActive = [bool]$queued.Valid
+    $hint1.Text = if ($script:ReviewQueueActive) { 'Select a file from the queue, then click OK.' }
+        else { 'Select a package from Incoming, then click OK.' }
     if ($queued.Valid) {
         $script:ReviewQueue = @($queued.Items)
         $files = @(foreach ($entry in $queued.Items) {
@@ -1506,6 +1511,7 @@ function Refresh-Files([string]$select) {
         $readyHash = if ($script:Result -and -not $script:RecordedDecision -and $script:Result.container.password_status -notin 'wrong','missing') { $script:ConfirmedPackage.Name }
         Sync-ReviewQueueStatus $readyHash 'Ready'
     }
+    if ($script:StepUiReady) { Update-LeftLayout }
 }
 function Get-SelectedFile { if ($fileList.SelectedItems.Count) { return [string]$fileList.SelectedItems[0].Tag } return $null }
 
@@ -2392,6 +2398,7 @@ $bRecord.Add_Click({ Save-DecisionRecord })
 $bRefresh.Add_Click({ Refresh-Files $null })
 
 $bBrowse.Add_Click({
+    if ($script:ReviewQueueActive) { return }
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
     $dlg.Title = 'Choose the Defender quarantine download (.zip) or a saved .eml'
     $dlg.Filter = 'Quarantine package or email (*.zip;*.eml)|*.zip;*.eml'
