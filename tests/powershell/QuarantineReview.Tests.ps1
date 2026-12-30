@@ -718,6 +718,10 @@ Describe 'Review window: Inbox queue chooser' {
             '    Refresh-Files $null'
             '    Update-LeftLayout'
             '    if (-not $bBrowse.Visible) { throw "Browse is hidden in the fallback chooser." }'
+            '    $form.MinimumSize = [Drawing.Size]::new(1370,888)'
+            '    $workArea = [Drawing.Rectangle]::new(0,0,1366,728)'
+            '    Use-ReviewWorkArea $form $workArea'
+            '    if (-not $workArea.Contains($form.Bounds)) { throw "Review window exceeds the work area." }'
             '    $form.Dispose()'
             '    exit 0'
         ) -join [Environment]::NewLine

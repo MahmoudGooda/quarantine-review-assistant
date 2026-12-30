@@ -2470,7 +2470,19 @@ $form.Add_KeyDown({ param($s, $e)
     if ($idx -ge 0 -and $idx -lt $tabs.TabCount) { $tabs.SelectedIndex = $idx; $e.Handled = $true; $e.SuppressKeyPress = $true; return }
     if ($e.KeyCode -eq 'S' -and -not $e.Shift) { if ($bSave.Enabled) { $bSave.PerformClick() }; $e.Handled = $true; $e.SuppressKeyPress = $true }
 })
+function Use-ReviewWorkArea($Window, [Drawing.Rectangle]$WorkArea) {
+    $minimum = $Window.MinimumSize
+    $Window.MinimumSize = [Drawing.Size]::new(
+        [Math]::Min($minimum.Width, $WorkArea.Width), [Math]::Min($minimum.Height, $WorkArea.Height))
+    $width = [Math]::Min($Window.Width, $WorkArea.Width)
+    $height = [Math]::Min($Window.Height, $WorkArea.Height)
+    $left = [Math]::Max($WorkArea.Left, [Math]::Min($Window.Left, $WorkArea.Right - $width))
+    $top = [Math]::Max($WorkArea.Top, [Math]::Min($Window.Top, $WorkArea.Bottom - $height))
+    $Window.SetBounds($left, $top, $width, $height)
+}
+
 if (-not $Screenshot) { $form.Add_Shown({
+    if ($InboxQueue -and $InSandbox) { Use-ReviewWorkArea $form ([Windows.Forms.Screen]::FromControl($form).WorkingArea) }
     try { $split.SplitterDistance = (S 420) } catch { $null = $_ } # ignore if window is too narrow for the requested splitter distance
     Update-LeftLayout; Update-HeaderLayout
     Set-AttachmentSplit   # a no-op while the Attachments tab is hidden: the tab's own events apply it when it appears
