@@ -77,6 +77,7 @@ function New-ConnectScript([bool]$Export, [string]$Tenant) {
             'denied'  { throw 'You don''t have permissions to run this.' }
             'expired' { throw 'HTTP 401 the access token has expired.' }
             'slow'    { Start-Sleep -Milliseconds 1200 }
+            'password' { throw 'The password does not meet the complexity requirements.' }
         }
         [pscustomobject]@{ Eml = `$State.Zips[`$Identity] }
     }
@@ -112,13 +113,18 @@ function Set-Mode([int]$n, [string]$mode) { $ctx.Session.State.Modes[(Get-Id $n)
 function Get-CallLog { if ($ctx.Session) { @($ctx.Session.State.Calls) } }
 function Get-Exports { @(Get-CallLog | Where-Object { $_ -like 'export *' }).Count }
 function Get-Row([int]$n) { @($ctx.Rows | Where-Object { $_.Identity -eq (Get-Id $n) })[0] }
-function Get-FileName([int]$n) { Get-RrFileName ([datetime]'2026-12-24 10:00') (Get-Id $n) }
+function Get-FileName([int]$n) { Get-RrDownloadName ([datetime]'2026-12-24 10:00') (Get-Id $n) "Subject $n" $incoming }
 function Request-Rows([int[]]$n) {
     $ctx.QueuePending = @(); Sync-InboxRow $ctx   # as after a launch: nothing is waiting to start
     $ctx.SelectedKeys = @($n | ForEach-Object { Get-Id $_ }); Sync-InboxList $ctx; Sync-InboxDetail $ctx
     Request-InboxSandbox $ctx $ctx.SelectedKeys
 }
-function Enter-Password { $ctx.DownloadUi.Password.Text = $secretText; $ctx.DownloadUi.Continue.PerformClick() }
+function Enter-Password { $ctx.DownloadUi.Password.Text = $secretText; $ctx.DownloadUi.Repeat.Text = $secretText; $ctx.DownloadUi.Continue.PerformClick() }
+# The worker has finished but the window has not looked yet: the moment in which Cancel can race the rename.
+function Wait-WorkerOnly { $sw = [Diagnostics.Stopwatch]::StartNew(); while (-not $ctx.Work.Handle.IsCompleted) { if ($sw.ElapsedMilliseconds -gt 15000) { throw 'worker timeout' }; Start-Sleep -Milliseconds 20 } }
+function Get-Linked([int]$n) { @(Read-QraInboxState -Path "$incoming\..\State\inbox.json" | Where-Object { $_.identity_hash -eq (Get-QraIdentityHash (Get-Id $n)) })[0].file_name }
+function Get-Select([int[]]$n) { $ctx.QueuePending = @(); Sync-InboxRow $ctx; $ctx.SelectedKeys = @($n | ForEach-Object { Get-Id $_ }); Sync-InboxList $ctx; Sync-InboxDetail $ctx }
+function Get-Again { [ordered]@{ Offered = [bool]$ctx.Ctl.MenuAgain.Available; Enabled = [bool]$ctx.Ctl.MenuAgain.Enabled } }
 # A method call, because PowerShell hides the exception of a property read on a disposed object.
 function Get-Disposed($secure) { if (-not $secure) { return 'none' }; try { $secure.Copy().Dispose(); $false } catch { $true } }
 function Get-Snap {
@@ -149,8 +155,17 @@ $o.Ask = Get-Snap
 $o.Ask.Text = @($ctx.DownloadUi.Card.Controls | Where-Object { $_ -is [Windows.Forms.Label] -and $_.Visible } | ForEach-Object { $_.Text }) -join ' | '
 $ctx.DownloadUi.Continue.PerformClick()
 $o.Empty = Get-Snap
+$ctx.DownloadUi.Password.Text = $secretText
+$o.OneBox = [ordered]@{ Continue = $ctx.DownloadUi.Continue.Enabled; Line = [string]$ctx.DownloadUi.Mismatch.Text }
+$ctx.DownloadUi.Repeat.Text = $secretText + 'x'
+$o.Mismatch = [ordered]@{ Continue = $ctx.DownloadUi.Continue.Enabled; Line = [string]$ctx.DownloadUi.Mismatch.Text; Visible = $ctx.DownloadUi.Mismatch.Visible; Masked = $ctx.DownloadUi.Repeat.UseSystemPasswordChar }
+Confirm-InboxPassword $ctx
+$o.Mismatch.Still = [bool]$ctx.PasswordVisible
+$ctx.DownloadUi.Repeat.Text = $secretText
+$o.Match2 = [ordered]@{ Continue = $ctx.DownloadUi.Continue.Enabled; Line = [string]$ctx.DownloadUi.Mismatch.Text }
 $ctx.DownloadUi.Cancel.PerformClick()
 $o.AskCancelled = Get-Snap
+$o.AskCancelled.Boxes = $ctx.DownloadUi.Password.Text + $ctx.DownloadUi.Repeat.Text
 Request-Rows 1
 Enter-Password
 $o.Downloading = Get-Snap
@@ -265,6 +280,78 @@ Enter-Password
 Wait-Idle
 $o.Expired = Get-Snap
 
+# Exchange refuses the password: it is cleared and asked again, saved files stay
+Invoke-InboxSignOut $ctx; Wait-Idle
+Connect-Stub
+Set-Mode 2 ''; Set-Mode 3 ''
+Get-ChildItem -LiteralPath $incoming -File | Remove-Item
+[IO.File]::Delete("$incoming\..\State\inbox.json"); Sync-InboxLocal $ctx
+Set-Mode 3 'password'
+Request-Rows 2, 3
+Enter-Password
+Wait-Until { $ctx.PasswordVisible -or -not $ctx.Download }
+$o.Refused = Get-Snap
+$o.Refused.Line = [string]$ctx.DownloadUi.Mismatch.Text
+Set-Mode 3 ''
+Enter-Password
+Wait-Idle
+$o.Refused.After = Get-Snap
+$o.Refused.Exports = @(Get-CallLog | Where-Object { $_ -like 'export *' }).Count
+$ctx.DownloadUi.Done.PerformClick()
+
+# Download again: new password, new file, the old one leaves the queue but stays
+Get-Select 2
+$o.Again = Get-Again
+$oldName = (Get-Row 2).FileName
+$oldHash = (Get-FileHash (Join-Path $incoming $oldName)).Hash.ToLowerInvariant()
+Write-QraQueueFile $ctx.QueuePaths.Queue @([pscustomobject]@{ file_name = $oldName; sha256 = $oldHash })
+Get-Select 2, 3; $o.Again.Two = (Get-Again).Offered
+Get-Select 5; $o.Again.NoFile = (Get-Again).Offered
+Get-Select 2
+$ctx.SandboxSession = @{ Running = $true; Managed = $true; Export = $true }; Sync-InboxDetail $ctx
+$o.Again.Open = Get-Again
+$ctx.SandboxSession = @{}; Sync-InboxDetail $ctx
+$kept = $ctx.DownloadPassword
+$ctx.Session.State.Zips[(Get-Id 2)] = New-StubZip 'second export'
+Invoke-InboxMore $ctx $ctx.Ctl.MenuAgain
+$o.Again.Asked = [bool]$ctx.PasswordVisible
+$o.Again.Disposed = Get-Disposed $kept
+Enter-Password
+Wait-Idle
+$o.Again.Linked = Get-Linked 2
+$o.Again.OldName = $oldName
+$o.Again.OldKept = Test-Path -LiteralPath (Join-Path $incoming $oldName)
+$o.Again.Queue = @($ctx.QueuePending | ForEach-Object { $_.file_name })
+$o.Again.OldRows = @($ctx.Rows | Where-Object { $_.FileName -eq $oldName }).Count
+$o.Again.QueueFile = [IO.File]::ReadAllText($ctx.QueuePaths.Queue)
+
+# The file is renamed just as Cancel, sign-out or close happens: it still belongs to its request
+Request-Rows 6
+Wait-WorkerOnly
+Invoke-InboxDownloadCancel $ctx
+Sync-InboxLocal $ctx
+$o.Race = [ordered]@{ Banner = $ctx.BannerText; Linked = Get-Linked 6; Added = @($ctx.Rows | Where-Object { $_.IsLocal -and $_.FileName -eq (Get-FileName 6) }).Count; Queue = @($ctx.QueuePending).Count }
+Wait-Idle
+Request-Rows 7
+Wait-WorkerOnly
+Invoke-InboxSignOut $ctx; Wait-Idle
+$o.RaceSignOut = [ordered]@{ Linked = Get-Linked 7 }
+Connect-Stub
+Request-Rows 8
+Enter-Password
+Wait-WorkerOnly
+$o.RaceClose = [ordered]@{}
+Close-InboxContext $ctx
+$o.RaceClose.Linked = Get-Linked 8
+$f.Dispose()
+$ctx = Initialize-InboxWindow -Incoming $incoming -Reports "$incoming\..\Reports" -StateDir "$incoming\..\State" -ConfigFile "$incoming\..\org.json" -NoAutoStart
+$ctx.ModuleInstalled = $true
+$f = $ctx.Form
+$f.ShowInTaskbar = $false; $f.Opacity = 0; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(-32000, -32000)
+$f.Show()
+$ctx.ListScript = [scriptblock]::Create('[pscustomobject]@{ Messages = @($State.Rows); RawPending = 0; Handled = $false }')
+Connect-Stub
+
 # Headers checked on a request without a file: the header screen offers the download
 Invoke-InboxSignOut $ctx; Wait-Idle
 Connect-Stub
@@ -297,7 +384,11 @@ Close-InboxContext $ctx
 $o.Close.Disposed = Get-Disposed $kept
 $f.Dispose()
 
-# Reopened: the request and its file are still one row
+# Leftover temporary files: only exact QRA names, at start and in Delete downloads, never through a linked folder
+$mine = "$incoming\mine.qra-part", "$incoming\report.zip.$('a' * 32).qra-part"
+$ours = "$incoming\qra-$('b' * 32).qra-part", "$incoming\20261224-1000-abcdef0123.zip.$('c' * 32).qra-part", "$incoming\20261224-1000-abcdef0123-2.zip.$('d' * 32).qra-part"
+foreach ($p in $mine + $ours) { [IO.File]::WriteAllText($p, 'x') }
+$o.Parts = [ordered]@{}
 $NoAutoStart = $false
 $ctx = Initialize-InboxWindow -Incoming $incoming -Reports "$incoming\..\Reports" -StateDir "$incoming\..\State" -ConfigFile "$incoming\..\org.json"
 $ctx.ModuleInstalled = $true
@@ -306,8 +397,19 @@ $f.ShowInTaskbar = $false; $f.Opacity = 0; $f.StartPosition = 'Manual'; $f.Locat
 $f.Show()
 $ctx.ListScript = [scriptblock]::Create('[pscustomobject]@{ Messages = @($State.Rows); RawPending = 0; Handled = $false }')
 Connect-Stub
-Wait-Until { (Get-Row 5).HasLocalPackage -and (Get-Row 14).HasLocalPackage }
-$o.Reopen = [ordered]@{ Rows5 = @($ctx.Rows | Where-Object { $_.FileName -eq (Get-FileName 5) }).Count; Rows14 = @($ctx.Rows | Where-Object { $_.FileName -eq (Get-FileName 14) }).Count }
+$o.Parts.AtStart = @($ours | Where-Object { Test-Path -LiteralPath $_ }).Count
+$o.Parts.Others = @($mine | Where-Object { Test-Path -LiteralPath $_ }).Count
+foreach ($p in $ours) { [IO.File]::WriteAllText($p, 'x') }
+[void](Invoke-InboxCleanup $incoming "$incoming\..\Reports" "$incoming\..\State")
+$o.Parts.AfterDelete = @($ours | Where-Object { Test-Path -LiteralPath $_ }).Count
+$real = New-Item -ItemType Directory -Path "$incoming\..\Real"
+$link = New-Item -ItemType Junction -Path "$incoming\..\Linked" -Target $real.FullName
+$inside = Join-Path $real.FullName "qra-$('e' * 32).qra-part"; [IO.File]::WriteAllText($inside, 'x')
+Clear-QraPartialFile $link.FullName
+$o.Parts.Linked = Test-Path -LiteralPath $inside
+[IO.Directory]::Delete($link.FullName)
+Wait-Until { (Get-Row 6).HasLocalPackage -and (Get-Row 8).HasLocalPackage }
+$o.Reopen = [ordered]@{ Rows6 = @($ctx.Rows | Where-Object { $_.FileName -eq (Get-FileName 6) }).Count; Rows8 = @($ctx.Rows | Where-Object { $_.FileName -eq (Get-FileName 8) }).Count }
 Close-InboxContext $ctx
 $f.Dispose()
 ($o | ConvertTo-Json -Depth 5 -Compress)
@@ -400,6 +502,76 @@ Describe 'Download from the inbox: who and what' {
     }
 }
 
+Describe 'Download from the inbox: typing the password' {
+    It 'waits for the same password in both boxes' {
+        $script:R.OneBox.Continue | Should -BeFalse
+        $script:R.OneBox.Line | Should -BeExactly '' -Because 'nothing differs yet'
+        $script:R.Mismatch.Continue | Should -BeFalse
+        $script:R.Mismatch.Line | Should -BeExactly 'The two passwords differ.'
+        $script:R.Mismatch.Visible | Should -BeTrue
+        $script:R.Mismatch.Masked | Should -BeTrue
+        $script:R.Mismatch.Still | Should -BeTrue
+        $script:R.Match2.Continue | Should -BeTrue
+        $script:R.Match2.Line | Should -BeExactly ''
+        $script:R.AskCancelled.Boxes | Should -BeExactly ''
+    }
+    It 'clears a password that Exchange refuses, keeps the saved files and asks again' {
+        $s = $script:R.Refused
+        $s.Password | Should -BeTrue
+        $s.Kept | Should -BeFalse
+        $s.Line | Should -BeExactly 'Exchange did not accept that password. Type another one.'
+        $s.Files | Should -HaveCount 1
+        $s.After.Heading | Should -BeExactly 'Saved 2 of 2 messages'
+        $s.After.Queue | Should -HaveCount 2
+        $s.Exports | Should -Be 3 -Because 'the saved message is not exported twice'
+    }
+}
+
+Describe 'Download from the inbox: download again' {
+    It 'is offered for one selected request with a file, and not while a Sandbox is open' {
+        $s = $script:R.Again
+        $s.Offered | Should -BeTrue
+        $s.Enabled | Should -BeTrue
+        $s.Two | Should -BeFalse
+        $s.NoFile | Should -BeFalse
+        $s.Open.Offered | Should -BeTrue
+        $s.Open.Enabled | Should -BeFalse
+    }
+    It 'asks for a new password, links the new file and leaves the old one' {
+        $s = $script:R.Again
+        $s.Asked | Should -BeTrue
+        $s.Disposed | Should -BeTrue
+        $s.Linked | Should -BeExactly ($s.OldName -replace '\.zip$', '-2.zip')
+        $s.OldKept | Should -BeTrue
+        $s.OldRows | Should -Be 0
+        $s.Queue | Should -Be @($s.Linked)
+        $s.QueueFile | Should -Not -Match ([regex]::Escape($s.OldName))
+    }
+}
+
+Describe 'Download from the inbox: a file renamed as the download stops' {
+    It 'is linked to its request and counted after Cancel' {
+        $s = $script:R.Race
+        $s.Linked | Should -BeExactly $script:R.Ids.n6
+        $s.Added | Should -Be 0
+        $s.Queue | Should -Be 0
+        $s.Banner | Should -BeExactly 'Download cancelled. 1 file saved to Incoming.'
+    }
+    It 'is linked after sign-out and after close' {
+        $script:R.RaceSignOut.Linked | Should -BeExactly $script:R.Ids.n7
+        $script:R.RaceClose.Linked | Should -BeExactly $script:R.Ids.n8
+    }
+}
+
+Describe 'Download from the inbox: leftover temporary files' {
+    It 'removes only QRA temporary files, at start and in Delete downloads' {
+        $script:R.Parts.AtStart | Should -Be 0
+        $script:R.Parts.Others | Should -Be 2
+        $script:R.Parts.AfterDelete | Should -Be 0
+    }
+    It 'removes nothing through a linked folder' { $script:R.Parts.Linked | Should -BeTrue }
+}
+
 Describe 'Download from the inbox: files' {
     It 'keeps what was saved before Cancel and nothing of the rest' {
         $script:R.Progress.Notice | Should -BeExactly 'Downloading 2 of 3...'
@@ -429,8 +601,8 @@ Describe 'Download from the inbox: files' {
         @($script:R.SignOut.Files | Where-Object { $_ -notmatch '\.zip$' }) | Should -BeNullOrEmpty
     }
     It 'still shows one row after the inbox is reopened' {
-        $script:R.Reopen.Rows5 | Should -Be 1
-        $script:R.Reopen.Rows14 | Should -Be 1
+        $script:R.Reopen.Rows6 | Should -Be 1
+        $script:R.Reopen.Rows8 | Should -Be 1
     }
     It 'keeps the files when the Sandbox cannot start and offers Analyze again' {
         $s = $script:R.NoStart
@@ -488,3 +660,57 @@ Describe 'Download from the inbox: the session and the password' {
         $script:Out | Should -Not -Match ([regex]::Escape($script:Secret))
     }
 }
+
+Describe 'Download file names' {
+    BeforeAll {
+        . (Join-Path $script:AppDir 'ReleaseRequests.ps1')
+        . (Join-Path $script:AppDir 'SandboxQueue.ps1')
+        $script:When = [datetime]'2026-12-30 10:41'
+        $script:Id = '00000001-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $script:Hash = (Get-RrFileName $script:When $script:Id) -replace '^\d{8}-\d{4}-|\.zip$'
+        function Get-Name([string]$Subject, [string]$Incoming = 'C:\q\Incoming', [string]$Id = $script:Id) { Get-RrDownloadName $script:When $Id $Subject $Incoming }
+        function Get-Part([string]$Name) { $Name -replace '^20261230-1041 ' -replace " - $script:Hash\.zip$" }
+    }
+    It 'is date, subject and identity hash' {
+        Get-Name 'QRA demo 2' | Should -BeExactly "20261230-1041 QRA demo 2 - $script:Hash.zip"
+    }
+    It 'keeps letters and digits of any language: <Case>' -ForEach @(
+        @{ Case = 'Arabic'; In = -join [char[]](0x0641, 0x0627, 0x062A, 0x0648, 0x0631, 0x0629, 0x20, 0x0661, 0x0662); Out = -join [char[]](0x0641, 0x0627, 0x062A, 0x0648, 0x0631, 0x0629, 0x20, 0x0661, 0x0662) }
+        @{ Case = 'emoji'; In = "Pay $([char]::ConvertFromUtf32(0x1F4B0))$([char]0x2757)$([char]0xFE0F) now"; Out = 'Pay now' }
+        @{ Case = 'a letter outside the basic plane'; In = "A$([char]::ConvertFromUtf32(0x20000))B"; Out = "A$([char]::ConvertFromUtf32(0x20000))B" }
+        @{ Case = 'direction override'; In = "invoice$([char]0x202E)fdp.exe$([char]0x200B)$([char]0x2066)x"; Out = 'invoicefdpexex' }
+        @{ Case = 'invisible letters'; In = "a$([char]0x3164)b$([char]0x034F)c"; Out = 'abc' }
+        @{ Case = 'dots, slashes and wildcards'; In = '..\..\a/b:c*d?"e<f>g|h.zip'; Out = 'abcdefghzip' }
+        @{ Case = 'spaces and line breaks'; In = "  a `t`r`n  b - c_d  "; Out = 'a b - c_d' }
+        @{ Case = 'empty'; In = ''; Out = 'no subject' }
+        @{ Case = 'only symbols'; In = '!!! ...'; Out = 'no subject' }
+    ) {
+        $name = Get-Name $In
+        Get-Part $name | Should -BeExactly $Out
+        Test-QraQueueName $name | Should -BeTrue
+    }
+    It 'is a plain file for a reserved device name' {
+        $name = Get-Name 'CON'
+        $name | Should -BeExactly "20261230-1041 CON - $script:Hash.zip"
+        Test-QraQueueName $name | Should -BeTrue
+    }
+    It 'cuts a very long subject to 50 characters without splitting one' {
+        (Get-Part (Get-Name ('a' * 200))).Length | Should -Be 50
+        $pair = [char]::ConvertFromUtf32(0x20000)
+        Get-Part (Get-Name (('a' * 49) + $pair + 'z')) | Should -BeExactly ('a' * 49)
+        $accent = "e$([char]0x0301)"
+        Get-Part (Get-Name (('a' * 49) + $accent)) | Should -BeExactly ('a' * 49)
+    }
+    It 'shortens the subject to fit the path limit in Incoming' {
+        $incoming = 'C:\' + ('d' * 190)
+        $name = Get-Name ('s' * 80) $incoming
+        (Join-Path $incoming ($name -replace '\.zip$', '-9.zip')).Length | Should -BeLessOrEqual 259
+        $name | Should -Match " - $script:Hash\.zip$"
+        $tight = Get-Name 'sssss' ('C:\' + ('d' * 222))
+        $tight | Should -BeExactly (Get-RrFileName $script:When $script:Id) -Because 'no room for any subject'
+    }
+    It 'differs for two messages with the same subject' {
+        Get-Name 'Same' | Should -Not -BeExactly (Get-Name 'Same' -Id ($script:Id -replace 'a$', 'b'))
+    }
+}
+

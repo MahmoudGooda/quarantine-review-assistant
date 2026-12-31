@@ -21,7 +21,7 @@ Describe 'More' {
     AfterEach { Close-InboxContext $ctx; $ctx.Form.Dispose() }
     It 'renders all actions and gates remote queries' {
         Sync-InboxDemoState $ctx signedout
-        ($ctx.MoreMenu.Items.Text -join '|') | Should -Be 'Show released and denied|Days and recipient filter|Decisions log|Reports folder||Delete downloads|Sign out'
+        ($ctx.MoreMenu.Items.Text -join '|') | Should -Be 'Show released and denied|Days and recipient filter|Decisions log|Reports folder|Download again||Delete downloads|Sign out'
         $ctx.Ctl.MenuFilter.Enabled | Should -BeFalse
         Sync-InboxDemoState $ctx no-list
         $ctx.Ctl.MenuHandled.Enabled | Should -BeFalse

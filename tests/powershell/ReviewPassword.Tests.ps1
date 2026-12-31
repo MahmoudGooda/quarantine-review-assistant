@@ -15,6 +15,7 @@ name = '00000000-0000-4000-8000-000000000001.eml'
 for stem, password in (('a', 'Sample-Pass-123'), ('b', 'Sample-Pass-123'), ('c', 'Other-Pass-456'), ('e', 'Third-Pass-789')):
     (out / (stem + '.zip')).write_bytes(ms.zipcrypto_zip([(name, ms.build_eml('Case ' + stem, 'Synthetic'))], password))
 (out / 'd.eml').write_bytes(ms.case_benign())
+(out / 'f.eml').write_bytes(ms.build_eml('Invoice \u202eexe.pdf & more', 'Synthetic'))
 (out / 'aes.zip').write_bytes(ms.package(ms.case_benign(), 'aes'))
 (out / 'plain.zip').write_bytes(ms.zipcrypto_free_zip([(name, ms.case_benign())]))
 (out / 'large.zip').write_bytes(ms.zipcrypto_zip([(name, random.Random(3).randbytes(11 * 1024 * 1024))], 'Sample-Pass-123'))
@@ -205,6 +206,11 @@ Select-File 'a.zip'; Wait-Check
 $pwdBox.Text = 'Sample-Pass-123'; $bContinue.PerformClick(); Wait-Check
 Invoke-Analyze; Invoke-Record
 $o.NoQueue = Get-NextSnapshot; $o.NoQueueBoxes = $script:Boxes; $o.NoQueueCarried = $script:ProvenPassword
+function Get-Subject { $sum = $script:StepUi[0].Summary; [ordered]@{ Text = [string]$script:SubjectLabel.Text; Shown = $script:SubjectLabel.Visible; Below = $script:SubjectLabel.Top -ge $sum.Bottom; Inside = $script:SubjectLabel.Bottom -le $script:StepUi[0].Card.Height } }
+Select-File 'f.eml'; Wait-Check
+$o.SubjectBefore = Get-Subject
+Invoke-Analyze
+$o.Subject = Get-Subject
 ($o | ConvertTo-Json -Depth 4 -Compress)
 $form.Dispose(); exit 0
 '@
@@ -288,6 +294,15 @@ Describe 'Review window: password check in step 2' {
         $script:Queue.Data.ChangedDuring.Analyze | Should -BeFalse
         $script:Queue.Data.ChangedAfter.State | Should -BeExactly ''
         $script:Queue.Data.ChangedAfter.Analyze | Should -BeFalse
+    }
+    It 'shows the subject under the file name after analysis, with direction controls visible' {
+        $script:Plain.Data.SubjectBefore.Text | Should -BeExactly ''
+        $s = $script:Plain.Data.Subject
+        $s.Text | Should -BeExactly 'Invoice \u202eexe.pdf & more' -Because 'the analyzer writes the control as text'
+        $s.Text | Should -Not -Match '[\u202A-\u202E\u2066-\u2069]'
+        $s.Shown | Should -BeTrue
+        $s.Below | Should -BeTrue
+        $s.Inside | Should -BeTrue
     }
     It 'needs no password for an unencrypted ZIP or an .eml' {
         foreach ($s in $script:Plain.Data.Plain, $script:Plain.Data.Eml) {

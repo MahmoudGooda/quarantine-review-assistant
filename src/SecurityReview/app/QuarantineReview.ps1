@@ -231,6 +231,13 @@ $bRefresh.Size = New-Object System.Drawing.Size(100, 30)
 $bPackageOK = New-QraButton 'OK' 'Primary'
 $bPackageOK.Size = New-Object System.Drawing.Size(88, 30); $bPackageOK.Enabled = $false
 Add-StepBody 1 @($fileList, $bBrowse, $bRefresh, $bPackageOK)
+# The message subject under the file name, once an analysis has read it. Plain text from the message: direction controls are shown.
+$script:SubjectLabel = New-Object System.Windows.Forms.Label
+$script:SubjectLabel.AutoSize = $false; $script:SubjectLabel.UseMnemonic = $false; $script:SubjectLabel.AutoEllipsis = $true
+$script:SubjectLabel.ForeColor = $C.Text; $script:SubjectLabel.Visible = $false
+$script:StepUi[0].Card.Controls.Add($script:SubjectLabel)
+$script:SubjectLabel.Cursor = [System.Windows.Forms.Cursors]::Hand
+$script:SubjectLabel.Add_Click({ Open-ReviewStep 1 })
 
 # ---- step 2: the download password
 $hint2 = New-Hint 'The password you typed in Defender > Download message (not your account password).' 2
@@ -714,6 +721,11 @@ function Set-LeftBounds([int]$W) {
         $e.Badge.Location = New-Object System.Drawing.Point(($ins + $pad), ($top + [int](($hdrH - $e.Badge.Height) / 2)))
         $e.Title.SetBounds($tx, ($top + [int](($hdrH - $titleH - $sumH) / 2)), $tw, $titleH)
         $e.Summary.SetBounds($tx, $e.Title.Bottom, $tw, $sumH); $e.Summary.Visible = $hasSum
+        if ($n -eq 1) {
+            $subjectH = if ($script:SubjectLabel.Text) { $e.Summary.Font.Height + (S 2) } else { 0 }
+            $script:SubjectLabel.SetBounds($tx, ($top + $hdrH), $tw, $subjectH); $script:SubjectLabel.Visible = [bool]$subjectH
+            $hdrH += $subjectH
+        }
         $e.Link.Size = New-Object System.Drawing.Size($linkW, (S 28))
         $e.Link.Location = New-Object System.Drawing.Point(($W - $ins - $pad - $linkW + (S 6)), ($top + [int](($hdrH - (S 28)) / 2)))
         $e.Link.Visible = -not $open
@@ -1464,6 +1476,11 @@ function Update-ReviewStepper([switch]$Keep) {
         $entry = $script:StepUi[$i]; $stp = $state.Steps[$i]
         Set-QraBadgeState $entry.Badge $(if ($stp.State -eq 'Neutral') { 'Pending' } else { $stp.State })
         $entry.Summary.Text = $stp.Summary
+        if ($i -eq 0) {
+            $message = @($script:Result.messages | Where-Object { $_ }) | Select-Object -First 1
+            $subject = if ($message -and $message.headers) { Format-QraMessageText (([string]$message.headers.Subject) -replace '\p{Cc}+', ' ') } else { '' }
+            $script:SubjectLabel.Text = $subject
+        }
         $entry.Link.Text = if ($stp.State -in 'Done', 'Neutral') { 'Change' } else { 'Open' }
         $desc = "Step $($stp.Index) of 4, $($stp.Title), " + $(if ($stp.Summary) { $stp.Summary } else { $stp.State.ToLowerInvariant() })
         Set-Access $entry.Card $desc

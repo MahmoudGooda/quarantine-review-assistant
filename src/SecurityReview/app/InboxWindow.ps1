@@ -1119,6 +1119,7 @@ function Sync-InboxDetail($Ctx) {
     $k.BtnRefresh.Enabled = ($Ctx.SignedIn -and (-not $expired) -and $Ctx.Capabilities.List -and $Ctx.Phase -notin @('Loading', 'SigningIn', 'Downloading'))
     $k.BtnAddFiles.Enabled = $true
     Sync-InboxFilter $Ctx
+    Sync-InboxAgainItem $Ctx
     $k.MenuSignOut.Enabled = $Ctx.SignedIn -and $Ctx.Phase -ne 'SigningIn'
     $k.LblCapNotice.Text = [string]$view.CapNotice
     $k.LblCapNotice.Visible = [bool]$view.CapNotice
@@ -1326,6 +1327,7 @@ function Invoke-InboxCleanup($Directory,$ReportsPath,$StatePath,$Snapshot) {
     for ($parent=$root; $parent; $parent=$parent.Parent) {
         if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Cannot delete through a linked folder.' }
     }
+    if (-not $Snapshot) { Clear-QraPartialFile $Directory }
     if ($Snapshot) {
         $result.Locked = $Snapshot.Locked; $result.Unavailable = $Snapshot.Unavailable
         $paths = $Snapshot.Files.Keys
@@ -1353,7 +1355,7 @@ function Start-InboxCleanup($Ctx,$Snapshot) {
     $Ctx.CleanupWork = Start-QraWork {
         Invoke-InboxCleanup $Dir $LogDir $HistoryDir $Batch
     } @{Dir=$Ctx.Incoming; LogDir=$Ctx.Reports; HistoryDir=$Ctx.StateDir; Batch=$Snapshot} @(
-        'Invoke-InboxCleanup','Get-SandboxProcess','Get-InboxLocalFile','Read-InboxDecisionMap')
+        'Invoke-InboxCleanup','Get-SandboxProcess','Get-InboxLocalFile','Read-InboxDecisionMap','Clear-QraPartialFile')
     $Ctx.Ctl.MenuDelete.Enabled = $false
     $Ctx.Deleting = [bool]$Snapshot
 }
@@ -1392,6 +1394,7 @@ function Invoke-InboxMore($Ctx,$Item) {
             $folder = [IO.Directory]::CreateDirectory($Ctx.Reports)
             Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList ('"' + $folder.FullName + '"')
         }
+        'Download again' { Invoke-InboxDownloadAgain $Ctx }
         'Delete downloads' { Start-InboxCleanup $Ctx }
     }
 }
@@ -1433,6 +1436,7 @@ function Initialize-InboxWindow {
     $miFilter = $menu.Items.Add('Days and recipient filter')
     $miLog = $menu.Items.Add('Decisions log')
     $miReports = $menu.Items.Add('Reports folder')
+    $miAgain = $menu.Items.Add('Download again'); $miAgain.Available = $false
     [void]$menu.Items.Add([Windows.Forms.ToolStripSeparator]::new())
     $miDelete = $menu.Items.Add('Delete downloads'); $miDelete.ForeColor = $C.Danger
     $filterLabel = Add-SetupLabel $form ''
@@ -1505,7 +1509,7 @@ function Initialize-InboxWindow {
         Ctl = @{
             Header = $header; Title = $title; LblAuth = $lblAuth; BtnHdrSignIn = $btnHdrSignIn; LinkSetup = $linkSetup
             BtnRefresh = $btnRefresh; BtnAddFiles = $btnAddFiles; LblCapNotice = $lblCapNotice; BtnMore = $btnMore; MenuSignOut = $miSignOut
-            MenuHandled=$miHandled; MenuFilter=$miFilter; MenuDelete=$miDelete; Filter=$filterLabel; ClearFilter=$clearFilter
+            MenuHandled=$miHandled; MenuFilter=$miFilter; MenuDelete=$miDelete; MenuAgain=$miAgain; Filter=$filterLabel; ClearFilter=$clearFilter
             NoticeBar = $noticeBar; SpNotice = $spNotice; LblNotice = $lblNotice; BtnNotice = $btnNotice; BtnNotice2 = $btnNotice2
             EmptyCard = $emptyCard; LblEmpty = $lblEmpty; LblEmptyErr = $lblEmptyErr; BtnEmptyPri = $btnEmptyPri; BtnEmptySec = $btnEmptySec
             List = $lv; DetailCard = $detCard; LblDetTitle = $lblDetTitle; LblDetSub = $lblDetSub
@@ -1515,7 +1519,7 @@ function Initialize-InboxWindow {
     }
     $form.Tag = $ctx
     $miSignOut.Tag = $ctx
-    foreach ($mi in $miFilter,$miHandled,$miLog,$miReports,$miDelete) {
+    foreach ($mi in $miFilter,$miHandled,$miLog,$miReports,$miAgain,$miDelete) {
         $mi.Tag = $ctx
         $mi.Add_Click({param($s) $ctx=$s.Tag; Invoke-InboxSafe $ctx { Invoke-InboxMore $ctx $s } })
     }
@@ -1593,6 +1597,7 @@ function Initialize-InboxWindow {
         $tm.Add_Tick({ param($s); if ($s.Tag) { $ctx = $s.Tag; Invoke-InboxSafe $ctx { Step-InboxLiveTick $ctx } } })
         $ctx.LocalTimer = $tm; $tm.Start()
     }
+    Clear-QraPartialFile $Incoming   # nothing is downloading yet
     Sync-InboxView $ctx
     $ctx
 }

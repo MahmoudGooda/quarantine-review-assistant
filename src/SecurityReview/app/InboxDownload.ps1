@@ -8,32 +8,60 @@ function Test-InboxDownloadable($Ctx, $Row) {
         $Ctx.Phase -ne 'SessionExpired' -and (Test-RrIdentity ([string]$Row.Identity)))
 }
 
-function Request-InboxDownload($Ctx, [object[]]$Rows) {
+function Request-InboxDownload($Ctx, [object[]]$Rows, [switch]$Again) {
     if ($Ctx.Work) { $Ctx.BannerText = 'Wait for the current request to finish.'; Sync-InboxDetail $Ctx; return }
     $items = @(foreach ($row in $Rows) {
-        if ($row.HasLocalPackage) { continue }
+        if ($row.HasLocalPackage -and -not $Again) { continue }
         $known = @($Ctx.InboxState | Where-Object { $_.identity_hash -eq $row.IdentityHash }) | Select-Object -First 1
         @{ Identity = [string]$row.Identity; IdentityHash = [string]$row.IdentityHash; Received = $row.Received; Subject = [string]$row.Subject
-           KnownName = [string]$known.file_name; KnownHash = [string]$known.sha256 }
+           KnownName = $(if ($Again) { '' } else { [string]$known.file_name }); KnownHash = $(if ($Again) { '' } else { [string]$known.sha256 })
+           Replaces = $(if ($Again) { [string]$row.Sha256 } else { '' }) }
     })
-    $local = @(foreach ($row in $Rows) { if ($row.HasLocalPackage) { [pscustomobject]@{ file_name = $row.FileName; sha256 = $row.Sha256 } } })
+    $local = @(foreach ($row in $Rows) { if ($row.HasLocalPackage -and -not $Again) { [pscustomobject]@{ file_name = $row.FileName; sha256 = $row.Sha256 } } })
     if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }
     $Ctx.DownloadPlan = @{ Items = $items; Local = $local }
     if ($Ctx.DownloadPassword) { Invoke-InboxDownloadStart $Ctx; return }
+    Show-InboxPasswordScreen $Ctx ''
+}
+
+function Show-InboxPasswordScreen($Ctx, [string]$Line) {
     if (-not $Ctx.DownloadUi) { Initialize-InboxDownloadView $Ctx }
-    $Ctx.PasswordVisible = $true
-    $Ctx.DownloadUi.Password.Clear(); $Ctx.DownloadUi.ShowPassword.Checked = $false
+    $v = $Ctx.DownloadUi
+    if ($Ctx.SetupVisible) { Hide-InboxSetup $Ctx }
+    if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }
+    if ($Ctx.BlockVisible) { Hide-InboxBlockView $Ctx }
+    $Ctx.PasswordVisible = $true; $Ctx.DownloadedVisible = $false
+    Clear-InboxPasswordBox $Ctx
+    $v.ShowPassword.Checked = $false
+    $v.Mismatch.Text = $Line
     Show-InboxDownloadScreen $Ctx 'Download password'
-    [void]$Ctx.DownloadUi.Password.Focus()
+    [void]$v.Password.Focus()
+}
+
+function Clear-InboxPasswordBox($Ctx) {
+    foreach ($box in $Ctx.DownloadUi.Password, $Ctx.DownloadUi.Repeat) { $box.Clear(); $box.ClearUndo() }
+}
+
+# The host cannot check the password, so a typing mistake is caught by typing it twice.
+function Test-InboxPasswordMatch($Ctx) {
+    $v = $Ctx.DownloadUi
+    [bool]($v.Password.Text.Length -and [string]::Equals($v.Password.Text, $v.Repeat.Text, [StringComparison]::Ordinal))
+}
+
+function Sync-InboxPasswordMatch($Ctx) {
+    $v = $Ctx.DownloadUi
+    $match = Test-InboxPasswordMatch $Ctx
+    $v.Continue.Enabled = $match
+    $v.Mismatch.Text = if (-not $match -and $v.Repeat.Text.Length) { 'The two passwords differ.' } else { '' }
+    if ($Ctx.PasswordVisible) { Sync-InboxDownloadLayout $Ctx }
 }
 
 function Confirm-InboxPassword($Ctx) {
-    $box = $Ctx.DownloadUi.Password
-    if (-not $box.Text.Length -or -not $Ctx.DownloadPlan) { return }
+    if (-not (Test-InboxPasswordMatch $Ctx) -or -not $Ctx.DownloadPlan) { return }
     $secret = New-Object System.Security.SecureString
-    foreach ($character in $box.Text.ToCharArray()) { $secret.AppendChar($character) }
+    foreach ($character in $Ctx.DownloadUi.Password.Text.ToCharArray()) { $secret.AppendChar($character) }
     $secret.MakeReadOnly()
-    $box.Clear(); $box.ClearUndo()
+    Clear-InboxPasswordBox $Ctx
     $Ctx.DownloadPassword = $secret
     Hide-InboxDownloadScreen $Ctx
     Invoke-InboxDownloadStart $Ctx
@@ -42,7 +70,7 @@ function Confirm-InboxPassword($Ctx) {
 function Invoke-InboxDownloadStart($Ctx) {
     $plan = $Ctx.DownloadPlan
     $Ctx.DownloadPlan = $null
-    $Ctx.Download = @{ Items = $plan.Items; Local = $plan.Local; Index = 0; Saved = @(); Failed = @(); Stop = [hashtable]::Synchronized(@{ Stopped = $false }) }
+    $Ctx.Download = @{ Items = $plan.Items; Local = $plan.Local; Index = 0; Saved = @($plan.Saved | Where-Object { $_ }); Failed = @($plan.Failed | Where-Object { $_ }); Stop = [hashtable]::Synchronized(@{ Stopped = $false; Saved = $null }) }
     $Ctx.BannerText = ''; $Ctx.Phase = 'Downloading'
     Invoke-InboxDownloadStep $Ctx
 }
@@ -53,11 +81,11 @@ function Invoke-InboxDownloadStep($Ctx) {
     $Ctx.DownloadText = 'Downloading {0} of {1}...' -f ($batch.Index + 1), $batch.Items.Count
     $variables = @{
         RrIdentity = $item.Identity; RrReceived = [datetime]$item.Received; RrPassword = $Ctx.DownloadPassword; RrIncoming = [string]$Ctx.Incoming
-        RrKnownName = $item.KnownName; RrKnownHash = $item.KnownHash; RrStop = $batch.Stop
+        RrKnownName = $item.KnownName; RrKnownHash = $item.KnownHash; RrStop = $batch.Stop; RrSubject = $item.Subject
     }
     try {
         $Ctx.Work = Invoke-RrStep $Ctx.Session {
-            Save-RrDownload -Identity $RrIdentity -Received $RrReceived -Password $RrPassword -Incoming $RrIncoming -KnownName $RrKnownName -KnownHash $RrKnownHash -Stop $RrStop
+            Save-RrDownload -Identity $RrIdentity -Received $RrReceived -Password $RrPassword -Incoming $RrIncoming -KnownName $RrKnownName -KnownHash $RrKnownHash -Stop $RrStop -Subject $RrSubject
         } $variables
         $Ctx.WorkKind = 'download'; $Ctx.WorkSessionGen = $Ctx.SessionGen
     } catch {
@@ -73,8 +101,15 @@ function Add-InboxDownloadLink($Ctx, $Item, $Result) {
     try {
         $entries = @(Read-QraInboxState -Path $path)
         $entry = @($entries | Where-Object { $_.identity_hash -eq $Item.IdentityHash }) | Select-Object -First 1
-        if ($entry) { $entry.file_name = $Result.FileName; $entry.sha256 = $Result.Sha256 }
-        else { $entries += [pscustomobject]@{ identity_hash = $Item.IdentityHash; file_name = $Result.FileName; sha256 = $Result.Sha256; header_verdict = '' } }
+        if (-not $entry) { $entry = [pscustomobject]@{ identity_hash = $Item.IdentityHash; file_name = ''; sha256 = ''; header_verdict = '' }; $entries += $entry }
+        $entry.file_name = $Result.FileName; $entry.sha256 = $Result.Sha256
+        # Download again: the old file stays in Incoming, but it is no longer a row or a queued file.
+        if ($Item.Replaces -and $Item.Replaces -ne $Result.Sha256) {
+            $replaced = @(@($entry.replaced) + $Item.Replaces | Where-Object { $_ } | Select-Object -Unique)
+            $entry | Add-Member -NotePropertyName replaced -NotePropertyValue $replaced -Force
+            $queue = Read-QraQueue $Ctx.QueuePaths.Queue
+            if ($queue.Valid) { Write-QraQueueFile $Ctx.QueuePaths.Queue @($queue.Items | Where-Object { $_.sha256 -ne $Item.Replaces }) }
+        }
         Write-QraInboxState -Path $path -Entries $entries
         $Ctx.InboxState = @(Read-QraInboxState -Path $path)
         $Ctx.InboxStateSig = Get-InboxFileSig $path
@@ -103,9 +138,18 @@ function Complete-InboxDownload($Ctx, $Result) {
         $Ctx.BannerText = 'Your role cannot download here. Download it in Defender, then choose Add files.'
         Sync-InboxRow $Ctx; return
     }
+    $batch.Stop.Saved = $null   # this item's result is handled below
+    if ($answer.Status -eq 'Password') {
+        # Refused by Exchange: forget it and ask again, then go on with this message.
+        $Ctx.DownloadPlan = @{ Items = @($batch.Items[$batch.Index..($batch.Items.Count - 1)]); Local = $batch.Local; Saved = $batch.Saved; Failed = $batch.Failed }
+        $Ctx.Download = $null; $Ctx.DownloadText = ''; $Ctx.Phase = 'Ready'
+        $Ctx.DownloadPassword.Dispose(); $Ctx.DownloadPassword = $null
+        Sync-InboxRow $Ctx
+        Show-InboxPasswordScreen $Ctx 'Exchange did not accept that password. Type another one.'
+        return
+    }
     if ($answer.Status -in 'Saved', 'Present') {
-        Add-InboxDownloadLink $Ctx $item $answer
-        $batch.Saved += @{ Subject = $item.Subject; Entry = [pscustomobject]@{ file_name = $answer.FileName; sha256 = $answer.Sha256 } }
+        Add-InboxDownloadSaved $Ctx $batch $item $answer
     } else {
         $reason = if ($answer.Message) { [string]$answer.Message } elseif ($Result.Error) { [string]$Result.Error } else { 'The download returned no result.' }
         $batch.Failed += @{ Subject = $item.Subject; Reason = $reason }
@@ -120,10 +164,20 @@ function Complete-InboxDownload($Ctx, $Result) {
     if (Test-QraShowDownloadedPanel -SavedCount $batch.Saved.Count -FailedCount $batch.Failed.Count) { Show-InboxDownloaded $Ctx $batch }
 }
 
+function Add-InboxDownloadSaved($Ctx, $Batch, $Item, $Answer) {
+    Add-InboxDownloadLink $Ctx $Item $Answer
+    $Batch.Saved += @{ Subject = $Item.Subject; Entry = [pscustomobject]@{ file_name = $Answer.FileName; sha256 = $Answer.Sha256 } }
+}
+
 # Stops a running batch. Saved files stay; the worker writes nothing after the stop flag.
+# A file it renamed just before the flag is linked to its request here, because its result is now ignored.
 function Close-InboxDownload($Ctx) {
-    if (-not $Ctx.Download) { return }
-    $Ctx.Download.Stop.Stopped = $true
+    $batch = $Ctx.Download
+    if (-not $batch) { return }
+    $stop = $batch.Stop
+    [System.Threading.Monitor]::Enter($stop.SyncRoot)
+    try { $stop.Stopped = $true; $late = $stop.Saved; $stop.Saved = $null } finally { [System.Threading.Monitor]::Exit($stop.SyncRoot) }
+    if ($late) { Add-InboxDownloadSaved $Ctx $batch $batch.Items[$batch.Index] $late }
     $work = $Ctx.Work
     if ($Ctx.WorkKind -eq 'download' -and $work -and -not $work.Cancelled) {
         $work.Cancelled = $true
@@ -134,9 +188,10 @@ function Close-InboxDownload($Ctx) {
 }
 
 function Invoke-InboxDownloadCancel($Ctx) {
-    if (-not $Ctx.Download) { return }
-    $count = $Ctx.Download.Saved.Count
+    $batch = $Ctx.Download
+    if (-not $batch) { return }
     Close-InboxDownload $Ctx
+    $count = $batch.Saved.Count
     $Ctx.BannerText = 'Download cancelled. {0} {1} saved to Incoming.' -f $count, $(if ($count -eq 1) { 'file' } else { 'files' })
     Sync-InboxRow $Ctx
 }
@@ -147,6 +202,49 @@ function Clear-InboxPassword($Ctx) {
     $Ctx.DownloadPlan = $null
     if ($Ctx.PasswordVisible -or $Ctx.DownloadedVisible) { Hide-InboxDownloadScreen $Ctx }
     if ($Ctx.DownloadPassword) { $Ctx.DownloadPassword.Dispose(); $Ctx.DownloadPassword = $null }
+}
+
+# Recovery for a forgotten password: one selected request whose file is here and not decided.
+function Get-InboxAgainRow($Ctx) {
+    $rows = @($Ctx.Rows | Where-Object { $Ctx.SelectedKeys -contains $_.Key })
+    if ($rows.Count -ne 1) { return }
+    $row = $rows[0]
+    if (-not $row.IsLocal -and $row.HasLocalPackage -and $row.Status -notin 'Decided', 'Released', 'Denied' -and
+        $Ctx.SignedIn -and $Ctx.Session -and $Ctx.Capabilities.Export -and $Ctx.Phase -ne 'SessionExpired' -and (Test-RrIdentity ([string]$row.Identity))) { $row }
+}
+
+function Sync-InboxAgainItem($Ctx) {
+    $item = $Ctx.Ctl.MenuAgain
+    if (-not $item) { return }
+    $item.Available = [bool](Get-InboxAgainRow $Ctx)
+    $reason = if ($Ctx.SandboxSession.Running -or $Ctx.SandboxSession.Starting -or $Ctx.QueuePending -or $Ctx.QueueRefreshPending) { 'Close Windows Sandbox first.' }
+        elseif ($Ctx.Work) { 'Wait for the current request to finish.' }
+    $item.Enabled = -not $reason
+    $item.ToolTipText = [string]$reason
+}
+
+function Invoke-InboxDownloadAgain($Ctx) {
+    Sync-InboxAgainItem $Ctx
+    $row = Get-InboxAgainRow $Ctx
+    if (-not $row -or -not $Ctx.Ctl.MenuAgain.Enabled) { return }
+    if ($Ctx.DownloadPassword) { $Ctx.DownloadPassword.Dispose(); $Ctx.DownloadPassword = $null }
+    Request-InboxDownload $Ctx @($row) -Again
+}
+
+# Temporary files left by a download that was killed. Only QRA's own names, and never through a linked folder.
+function Clear-QraPartialFile([string]$Directory) {
+    try {
+        $root = [IO.DirectoryInfo]::new($Directory)
+        if (-not $root.Exists) { return }
+        for ($folder = $root; $folder; $folder = $folder.Parent) {
+            if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+        }
+        foreach ($file in $root.GetFiles('*.qra-part')) {
+            if ($file.Name -cnotmatch '\A(?:qra-|\d{8}-\d{4}-[0-9a-f]{10}(?:-[2-9])?\.zip\.)[0-9a-f]{32}\.qra-part\z' -or
+                ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            try { $file.Delete() } catch { $null = $_ } # in use: it goes next time
+        }
+    } catch { $null = $_ }
 }
 
 function Show-InboxDownloaded($Ctx, $Batch) {
@@ -186,13 +284,23 @@ function Initialize-InboxDownloadView($Ctx) {
     $v.Ask = & $label $card 'Choose a download password.' 12 'Bold' $C.Text
     $v.NotSignIn = & $label $card 'Do not use your sign-in password.' 9.5 'Bold' $C.Warning
     $v.Caption = & $label $card 'Password' 9.5 'Regular' $C.Text
-    $password = [Windows.Forms.TextBox]::new(); $password.UseSystemPasswordChar = $true; $password.MaxLength = 256
-    $password.AccessibleName = 'Download password'; $password.Font = New-Font 9.5
+    $box = {
+        param($name)
+        $new = [Windows.Forms.TextBox]::new(); $new.UseSystemPasswordChar = $true; $new.MaxLength = 256
+        $new.AccessibleName = $name; $new.Font = New-Font 9.5
+        $new
+    }
+    $password = & $box 'Download password'
     $show = [Windows.Forms.CheckBox]::new(); $show.Text = 'Show'; $show.BackColor = $C.Card; $show.ForeColor = $C.Text; $show.Font = New-Font 9.5
     $card.Controls.AddRange(@($password, $show))
+    $v.RepeatCaption = & $label $card 'Type it again' 9.5 'Regular' $C.Text
+    $repeat = & $box 'Type the download password again'
+    $card.Controls.Add($repeat)
+    $v.Mismatch = & $label $card '' 9.5 'Bold' $C.Warning
     $v.Again = & $label $card 'Type the same password once in the Sandbox.' 9.5 'Regular' $C.Text
     $v.Memory = & $label $card 'Kept in memory until sign-out or close.' 8.5 'Regular' $C.TextMuted
     $continue = New-QraButton 'Continue' 'Primary'; $cancel = New-QraButton 'Cancel' 'Secondary'
+    $continue.Enabled = $false
     $card.Controls.AddRange(@($continue, $cancel))
 
     $v.Heading = & $label $doneCard '' 12 'Bold' $C.Text
@@ -204,8 +312,9 @@ function Initialize-InboxDownloadView($Ctx) {
     $done = New-QraButton 'Done' 'Primary'
     $doneCard.Controls.AddRange(@($details, $done))
 
-    $v.Password = $password; $v.ShowPassword = $show; $v.Continue = $continue; $v.Cancel = $cancel; $v.Details = $details; $v.Done = $done
-    $show.Add_CheckedChanged({ param($s); $ctx = $s.FindForm().Tag; $ctx.DownloadUi.Password.UseSystemPasswordChar = -not $s.Checked })
+    $v.Password = $password; $v.Repeat = $repeat; $v.ShowPassword = $show; $v.Continue = $continue; $v.Cancel = $cancel; $v.Details = $details; $v.Done = $done
+    $show.Add_CheckedChanged({ param($s); $ctx = $s.FindForm().Tag; foreach ($field in $ctx.DownloadUi.Password, $ctx.DownloadUi.Repeat) { $field.UseSystemPasswordChar = -not $s.Checked } })
+    foreach ($field in $password, $repeat) { $field.Add_TextChanged({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Sync-InboxPasswordMatch $ctx } }) }
     $continue.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Confirm-InboxPassword $ctx } })
     $cancel.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Hide-InboxDownloadScreen $ctx; $ctx.DownloadPlan = $null } })
     $done.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Hide-InboxDownloadScreen $ctx } })
@@ -234,7 +343,7 @@ function Hide-InboxDownloadScreen($Ctx) {
     $v = $Ctx.DownloadUi
     if (-not $v) { return }
     $v.Panel.Visible = $false
-    $v.Password.Clear(); $v.Names.Text = ''; $v.Detail.Text = ''; $v.Reasons = ''
+    Clear-InboxPasswordBox $Ctx; $v.Names.Text = ''; $v.Detail.Text = ''; $v.Reasons = ''
     $Ctx.Form.Text = "Quarantine Review Assistant $script:InboxVersion - Inbox"
     $Ctx.Ctl.Title.Text = 'Inbox'
     foreach ($name in 'BtnRefresh', 'BtnMore', 'BtnAddFiles', 'LblAuth', 'LinkSetup') { $Ctx.Ctl[$name].Visible = $true }
@@ -258,7 +367,12 @@ function Sync-InboxDownloadLayout($Ctx) {
         $y = Move-QraHeaderLine $v.Caption $x ($y + (S 10)) $inner
         $v.Password.SetBounds($x, ($y + (S 2)), ($inner - (S 90)), (S 24))
         $v.ShowPassword.SetBounds(($x + $inner - (S 72)), ($y + (S 2)), (S 72), (S 26))
-        $y = Move-QraHeaderLine $v.Again $x ($v.Password.Bottom + (S 14)) $inner
+        $y = Move-QraHeaderLine $v.RepeatCaption $x ($v.Password.Bottom + (S 8)) $inner
+        $v.Repeat.SetBounds($x, ($y + (S 2)), ($inner - (S 90)), (S 24))
+        $y = $v.Repeat.Bottom
+        $v.Mismatch.Visible = [bool]$v.Mismatch.Text
+        if ($v.Mismatch.Visible) { $y = Move-QraHeaderLine $v.Mismatch $x ($y + (S 6)) $inner }
+        $y = Move-QraHeaderLine $v.Again $x ($y + (S 14)) $inner
         $y = Move-QraHeaderLine $v.Memory $x ($y + (S 2)) $inner
         $y += S 18
         $v.Continue.SetBounds($x, $y, (S 118), (S 36)); $v.Cancel.SetBounds(($x + (S 130)), $y, (S 100), (S 36))

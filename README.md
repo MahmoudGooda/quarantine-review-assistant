@@ -162,7 +162,8 @@ portal rights and PowerShell cmdlets differ. **Recommended least-privilege setup
 (`Get-QuarantineMessage`), read headers (`Get-QuarantineMessageHeader`) and read accepted domains (`Get-AcceptedDomain`), paired
 with downloading the message in the Defender portal and choosing **Add files** in QRA. Role groups that carry
 `Export-QuarantineMessage` in PowerShell are **Security Administrator**, **Hygiene Management** and **Organization Management**;
-they can also change settings, so nobody should receive a higher role just for QRA. **Security Operator** carries no quarantine
+they can also change settings, so nobody should receive a higher role just for QRA. Carrying the cmdlet does not prove access to
+all users' messages: in one test, **Hygiene Management** on its own did not list them. The cause is not confirmed. **Security Operator** carries no quarantine
 cmdlet in PowerShell (it can still preview and download in the Defender portal). **No release rights are needed.** Tested in one
 tenant (without Defender for Office 365, PowerShell 7.6.11 and Windows PowerShell 5.1) on **2026-12-24**; verify permissions in
 your own tenant, because roles and quarantine policies differ.

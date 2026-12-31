@@ -600,3 +600,61 @@ Describe 'Handled requests with a block decision' {
         $blocked.DetailLines | Should -Contain 'No blockable values (all protected or none found).'
     }
 }
+
+Describe 'InboxState: a single request with unchecked headers' {
+    BeforeAll {
+        $script:Caps = [pscustomobject]@{ List = $true; Header = $true; Export = $true; AcceptedDomains = $true }
+        $script:One = [pscustomobject]@{ ExportIdentity = $script:SampleId; Received = [datetime]'2026-12-24 09:47'; Expires = [datetime]'2027-01-08'; Sender = 'a@x.example'; Subject = 'S'; QuarantineTypes = 'Phish'; Recipients = @('u@corp.example') }
+        function Get-View($Queue = '', $Caps = $script:Caps, [switch]$Blocking) {
+            $state = @{}; if ($Queue) { $state[$script:SampleId] = $Queue }
+            $rows = @(Merge-QraInboxRow -Requests @($script:One) -QueueState $state)
+            Get-QraInboxViewState -SignedIn $true -Capabilities $Caps -Rows $rows -SelectedKeys @($rows[0].Key) -SetupBlocking ([bool]$Blocking)
+        }
+    }
+    It 'keeps Check headers first and offers Analyze in Sandbox second' {
+        $v = Get-View
+        $v.PrimaryAction | Should -Be 'Check headers'
+        $v.SecondaryActions | Should -Contain 'Analyze in Sandbox'
+        $v.QueueableKeys | Should -Be @($script:SampleId)
+    }
+    It 'offers no Analyze without export, or before setup is finished' {
+        $noExport = [pscustomobject]@{ List = $true; Header = $true; Export = $false; AcceptedDomains = $true }
+        (Get-View -Caps $noExport).SecondaryActions | Should -Not -Contain 'Analyze in Sandbox'
+        (Get-View -Blocking).SecondaryActions | Should -Not -Contain 'Analyze in Sandbox'
+    }
+    It 'offers no Check headers while the message is <_>' -ForEach 'Starting', 'Waiting', 'Analyzing', 'Ready' {
+        $v = Get-View -Queue $_
+        @($v.PrimaryAction) + @($v.SecondaryActions) | Should -Not -Contain 'Check headers'
+    }
+}
+
+Describe 'InboxState: an empty list after sign-in' {
+    It 'says that only requested messages are listed, in one short line' {
+        $caps = [pscustomobject]@{ List = $true; Header = $true; Export = $true; AcceptedDomains = $true }
+        $v = Get-QraInboxViewState -SignedIn $true -Capabilities $caps -Rows @()
+        $v.DetailLines[1] | Should -BeExactly 'Only messages with a release request are shown.'
+        Measure-QraWordCount $v.DetailLines[1] | Should -BeLessOrEqual 20
+    }
+}
+
+Describe 'InboxState: a file that was downloaded again' {
+    BeforeAll {
+        $script:Old = 'd' * 64; $script:New = 'e' * 64
+        $script:Request = [pscustomobject]@{ ExportIdentity = $script:SampleId; Received = [datetime]'2026-12-24 09:47'; Expires = $null; Sender = 'a@x.example'; Subject = 'S'; QuarantineTypes = 'Phish'; Recipients = @() }
+        $script:Path = Join-Path $TestDrive 'replaced\inbox.json'
+        Write-QraInboxState -Path $script:Path -Entries @([pscustomobject]@{ identity_hash = (Get-QraIdentityHash $script:SampleId); file_name = 'new.zip'; sha256 = $script:New; header_verdict = ''; replaced = @($script:Old, 'not-a-hash') })
+    }
+    It 'saves the replaced hashes and reads them back' {
+        $entry = @(Read-QraInboxState -Path $script:Path)[0]
+        @($entry.replaced) | Should -Be @($script:Old)
+    }
+    It 'shows one row and no row for the old file' {
+        $files = @(
+            [pscustomobject]@{ Name = 'new.zip'; LastWriteTime = Get-Date; Sha256 = $script:New }
+            [pscustomobject]@{ Name = 'old.zip'; LastWriteTime = Get-Date; Sha256 = $script:Old }
+        )
+        $rows = @(Merge-QraInboxRow -Requests @($script:Request) -LocalFiles $files -InboxState @(Read-QraInboxState -Path $script:Path))
+        $rows.Count | Should -Be 1
+        $rows[0].FileName | Should -Be 'new.zip'
+    }
+}

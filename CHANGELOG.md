@@ -12,6 +12,11 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - A single saved file goes straight to Starting. A Downloaded panel shows when several files were saved or one failed.
 - A downloaded file and its request stay one row, also after the inbox is reopened. An unchanged file is not downloaded again.
 - A file already in Incoming is never overwritten. A new download gets a numbered name.
+- A downloaded file is named with the received date and time, the cleaned subject and a short identity hash. Older files keep their names.
+- The password is typed twice. If Exchange refuses it, it is cleared and asked again.
+- **Download again** in More saves a new file for a request whose password was forgotten. The old file stays until **Delete downloads**.
+- A file saved just as a download stops is still linked to its request and counted.
+- Temporary files left by an interrupted download are removed when the inbox starts and in **Delete downloads**.
 
 ### Review window
 - **Continue** checks the download password before Analyze opens. A wrong password stays on step 2. Green means the password was proven. Large ZipCrypto files show **Checked during analysis**.
@@ -21,6 +26,12 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - After recording, changing the decision, note, reviewer name or a check answer makes **Record decision** primary again.
 - The finished view has no **Close window** button. Close the Sandbox or add more in the inbox.
 - A queue file that cannot be read for a moment keeps the last queue and the proven password, and is read again.
+- After an analysis, step 1 shows the message subject under the file name.
+
+### Test inbox
+- A request with unchecked headers offers **Analyze in Sandbox** beside **Check headers**.
+- Messages that are starting, waiting, analyzing or ready no longer offer **Check headers**.
+- An empty list says that only messages with a release request are shown.
 
 ### Fixed
 - On PowerShell 7, a window moved between screens with different scaling is resized too, not only its text.

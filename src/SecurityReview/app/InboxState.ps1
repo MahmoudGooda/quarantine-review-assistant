@@ -66,12 +66,15 @@ function Read-QraInboxState {
             $vOk = (-not $verdict) -or (@('problems','look_closer','no_flags') -ccontains $verdict)
             if (-not $idOk -or -not $shaOk -or -not $vOk) { continue }
             if (-not $idHash -and -not $sha) { continue }
-            $list.Add([pscustomobject]@{
+            $entry = [pscustomobject]@{
                 identity_hash  = $idHash
                 file_name      = $fileName
                 sha256         = $sha
                 header_verdict = $verdict
-            })
+            }
+            $replaced = @($item.replaced | Where-Object { [string]$_ -cmatch '\A[0-9a-f]{64}\z' })
+            if ($replaced.Count) { $entry | Add-Member -NotePropertyName replaced -NotePropertyValue $replaced }
+            $list.Add($entry)
         }
         $list.ToArray()
     } catch {
@@ -103,12 +106,16 @@ function Write-QraInboxState {
             continue
         }
         # Allow-list fields strictly: no subjects, senders, recipients, or raw header text on disk.
-        $clean.Add([pscustomobject][ordered]@{
+        $entry = [pscustomobject][ordered]@{
             identity_hash  = $idHash
             file_name      = $fileName
             sha256         = $sha
             header_verdict = $verdict
-        })
+        }
+        # Hashes of files that Download again superseded.
+        $replaced = @($item.replaced | Where-Object { [string]$_ -cmatch '\A[0-9a-f]{64}\z' })
+        if ($replaced.Count) { $entry | Add-Member -NotePropertyName replaced -NotePropertyValue $replaced }
+        $clean.Add($entry)
     }
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) {
@@ -191,6 +198,8 @@ function Merge-QraInboxRow {
         $localByName[$nm.ToLowerInvariant()] = $f
         if ($f.Sha256) { $localBySha[([string]$f.Sha256).ToLowerInvariant()] = $f }
     }
+    $superseded = @{}
+    foreach ($entry in $stateById.Values) { foreach ($old in @($entry.replaced)) { if ($old) { $superseded[[string]$old] = $true } } }
     $matchedLocal = @{}
     $rows = New-Object System.Collections.Generic.List[object]
 
@@ -267,6 +276,7 @@ function Merge-QraInboxRow {
     foreach ($lf in $realLocals) {
         $nm = [string]$lf.Name
         if ($matchedLocal.ContainsKey($nm.ToLowerInvariant())) { continue }
+        if ($lf.Sha256 -and $superseded.ContainsKey(([string]$lf.Sha256).ToLowerInvariant())) { continue }
         $sha = if ($lf.Sha256) { ([string]$lf.Sha256).ToLowerInvariant() } else { '' }
         $decision = ''
         $decRec = $null
@@ -544,8 +554,9 @@ function Get-QraInboxViewState {
             $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
             $details.Add('Header analysis only. Message content was not inspected.')
         }
-        # A read-only header check is offered for any one remote request with a usable identity, handled or not.
-        $checkable = $headerCheckEnabled -and -not $row.IsLocal -and $row.Identity -and
+        # A read-only header check is offered for any one remote request with a usable identity, handled or not,
+        # but not while the message is on its way into the Sandbox or open there.
+        $checkable = $headerCheckEnabled -and -not $row.IsLocal -and $row.Identity -and $row.Status -notin 'Starting', 'Waiting', 'Analyzing', 'Ready' -and
             (-not (Get-Command Test-RrIdentity -ErrorAction SilentlyContinue) -or (Test-RrIdentity ([string]$row.Identity)))
         if (-not $checkable) {
             if ($primary -eq 'Check headers') {
@@ -556,6 +567,11 @@ function Get-QraInboxViewState {
             [void]$secondary.Remove('Check headers')
         } elseif ($primary -ne 'Check headers' -and $secondary -notcontains 'Check headers') {
             $secondary.Add('Check headers')
+        }
+        # Unchecked headers: Check headers stays first, and the message can still go straight to the Sandbox.
+        if ($primary -eq 'Check headers' -and -not $SetupBlocking -and $eligible.Queueable.Count) {
+            $secondary.Add('Analyze in Sandbox')
+            $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
         }
         if ($noList) {
             if ($primary -ne 'Open Defender quarantine') { $secondary.Add('Open Defender quarantine') }
@@ -589,6 +605,7 @@ function Get-QraInboxViewState {
     } elseif ($rowList.Count -eq 0) {
         $primary = 'Refresh'
         $details.Add("No release requests in the last $spanDays $dayWord.")
+        $details.Add('Only messages with a release request are shown.')
     }
 
     if ($SetupBlocking -and -not $SandboxRunning -and $primary -in 'Analyze in Sandbox','Reopen Sandbox' -and $queueableKeys.Count) {
