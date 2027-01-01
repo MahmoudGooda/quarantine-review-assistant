@@ -38,9 +38,15 @@ function Get-QraInboxHeaderChip([string]$Verdict) {
     }
 }
 
-function Test-QraShowDownloadedPanel {
-    param([int]$SavedCount = 0, [int]$FailedCount = 0)
-    [bool]($FailedCount -gt 0 -or $SavedCount -gt 1)
+# One fixed priority decides what the bar shows.
+function Get-QraBarState {
+    param($Running, $Warning, $Result, $Sandbox)
+    foreach ($pair in @(@('Running', $Running), @('Warning', $Warning), @('Result', $Result), @('Sandbox', $Sandbox))) {
+        if ($pair[1] -and $pair[1].Text) {
+            return [pscustomobject]@{ Kind = $pair[0]; Text = [string]$pair[1].Text; Actions = @($pair[1].Actions | Where-Object { $_ }) }
+        }
+    }
+    [pscustomobject]@{ Kind = 'None'; Text = ''; Actions = @() }
 }
 
 function Read-QraInboxState {
@@ -177,7 +183,8 @@ function Merge-QraInboxRow {
         [hashtable]$QueueState = @{},
         [bool]$ExportOn = $true,
         [string]$ConfigPath = '',
-        [string[]]$ConfiguredDomains
+        [string[]]$ConfiguredDomains,
+        [hashtable]$Transfer = @{}
     )
     if ($ConfigPath -and -not $PSBoundParameters.ContainsKey('ConfiguredDomains') -and (Get-Command Get-QraConfiguredDomain -ErrorAction SilentlyContinue)) {
         $ConfiguredDomains = @(Get-QraConfiguredDomain $ConfigPath)
@@ -248,6 +255,10 @@ function Merge-QraInboxRow {
         $status = if ($handled) { $req.Status } else {
             Get-QraInboxRowStatus -QueueStatus $qState -Decision $decision -HeaderChecked ($verdict -in $script:QraInboxVerdicts) -ExportOn $ExportOn
         }
+        # A linked file that is not queued or decided reads "Saved"; a running or failed download says so.
+        if ($localMatch -and $status -in 'New', 'Headers checked') { $status = 'Saved' }
+        $move = if ($idHash -and -not $handled) { $Transfer[$idHash] }
+        if ($move) { $status = [string]$move.Status }
         $rows.Add([pscustomobject]@{
             Key          = if ($id) { $id } else { $fileName }
             Identity     = $id
@@ -267,6 +278,7 @@ function Merge-QraInboxRow {
             CopiesText  = if ($handled) { '' } else { [string]$req.CopiesText }
             HeaderChip   = Get-QraInboxHeaderChip $verdict
             Status       = $status
+            Note         = [string]$move.Note
             Decision     = $decision
             CanCopyBlock = $canBlock
             BlockReason  = $blockReason
@@ -371,9 +383,7 @@ function Get-QraInboxViewState {
         [object[]]$Rows = @(),
         [string[]]$SelectedKeys = @(),
         [int]$Days = 16,
-        [int]$RawPending = 0,
-        [bool]$HeaderShape = $false,
-        [string]$ProgressText = ''
+        [int]$RawPending = 0
     )
     $caps = if ($Capabilities) { $Capabilities } else {
         [pscustomobject]@{ List = $SignedIn; Header = $SignedIn; Export = $SignedIn; AcceptedDomains = $SignedIn }
@@ -395,52 +405,27 @@ function Get-QraInboxViewState {
     $noList = [bool]($SignedIn -and -not $caps.List)
     $capNotice = if ($RawPending -ge 1000) { 'Showing the first 1000 requests.' } else { '' }
     $localSelected = ($selected.Count -eq 1 -and $selected[0].IsLocal) -or ($selected.Count -gt 1 -and @($selected | Where-Object { -not $_.IsLocal }).Count -eq 0)
-    $noticeText = ''
-    $noticeActions = New-Object System.Collections.Generic.List[string]
-    switch ($Phase) {
-        'SigningIn'      { $noticeText = 'Waiting for you to sign in...'; $noticeActions.Add('Show sign-in window'); $noticeActions.Add('Cancel') }
-        'SignInFailed'   { $noticeText = 'Could not sign in. Try again.'; $noticeActions.Add('Sign in') }
-        'SessionExpired' { $noticeText = 'Your sign-in session expired. Sign in again.'; $noticeActions.Add('Sign in') }
-        'ListFailed'     { $noticeText = 'Warning: Could not load messages.'; $noticeActions.Add('Try again') }
-    }
     if ($localSelected -and $Phase -in @('SigningIn', 'SignInFailed', 'SessionExpired')) { $hideHeaderSignIn = $true }
 
-    if ($Phase -eq 'Loading') {
-        $primary = 'Cancel'
-        $details.Add('Loading messages...')
-    } elseif ($Phase -eq 'Downloading') {
-        $primary = 'Cancel'
-        $details.Add($ProgressText)
-    } elseif ($Phase -eq 'HeaderLoading') {
-        $primary = 'Cancel'
-        $details.Add('Reading headers...')
-    } elseif ($Phase -eq 'HeaderFailed') {
-        $primary = 'Try again'
-        $details.Add('Warning: Could not get this header.')
-        if ($HeaderShape) { $secondary.Add('Copy report') }
-    } elseif (-not $localSelected -and $Phase -eq 'ListFailed') {
-        $primary = 'Try again'
-        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
-    } elseif (-not $localSelected -and $Phase -eq 'SessionExpired') {
-        $primary = 'Sign in'
+    if ($Phase -eq 'Loading' -and $rowList.Count -eq 0) {
+        $details.Add('Checking quarantine for release requests...')
+    } elseif (-not $localSelected -and $Phase -eq 'ListFailed' -and $rowList.Count -eq 0) {
+        $details.Add('No messages to show.')
+    } elseif (-not $localSelected -and $Phase -eq 'SessionExpired' -and -not ($selected.Count -eq 1 -and $selected[0].HasLocalPackage)) {
         $hideHeaderSignIn = $true
-        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
+        $details.Add($(if ($selected.Count) { 'Sign in to download this message.' } else { 'Sign in to see release requests.' }))
     } elseif (-not $localSelected -and $Phase -eq 'SigningIn') {
-        $primary = 'Show sign-in window'
-        $secondary.Add('Cancel')
         $hideHeaderSignIn = $true
-        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
+        $details.Add('Complete sign-in in the Microsoft window.')
         if ($rowList.Count -eq 0) { $showColumns = $false }
     } elseif (-not $localSelected -and $Phase -eq 'SignInFailed') {
-        $primary = 'Sign in'
-        $details.Add($noticeText); $noticeText = ''; $noticeActions.Clear()
+        $details.Add('Sign in to see release requests.')
         if ($rowList.Count -eq 0) { $hideHeaderSignIn = $true; $secondary.Add('Add files'); $showColumns = $false }
     } elseif ($selected.Count -gt 1) {
         $canExport = [bool]($SignedIn -and $caps.Export -and $Phase -ne 'SessionExpired')
         $split = Get-QraQueueableSelection -SelectedRows $selected -CanExport $canExport
         $queueableKeys = @($split.Queueable | ForEach-Object { [string]$_.Key })
         $heading = '{0} messages selected' -f $selected.Count
-        if ($noList) { $details.Add('Your role cannot list messages here.') }
         if ($split.Queueable.Count -gt 0) {
             $primary = 'Analyze in Sandbox'
             if ($noList) {
@@ -480,10 +465,10 @@ function Get-QraInboxViewState {
         }
     } elseif ($selected.Count -eq 1) {
         $row = $selected[0]
-        if ($noList) { $details.Add('Your role cannot list messages here.') }
         $eligible = Get-QraQueueableSelection -SelectedRows $selected -CanExport ([bool]($SignedIn -and $caps.Export -and $Phase -ne 'SessionExpired'))
         if ($row.Status -in 'Released','Denied') {
             $details.Add("Request already $($row.Status.ToLowerInvariant()).")
+            if ($SignedIn -and -not $caps.Header) { $details.Add('Your role cannot read message headers.') }
             $primary = 'Open Defender quarantine'
             # A handled request still needs its block list when the decision asked for one.
             if ($row.Decision -eq 'Delete and block') {
@@ -496,23 +481,16 @@ function Get-QraInboxViewState {
         } elseif ($row.Status -eq 'Open' -and $ExportOn) {
             $details.Add('This message is already open in the Sandbox.')
         } elseif (-not $ExportOn -and $row.Status -eq 'Open') {
-            $details.Add('Sandbox open. Report export is off.')
             $details.Add('Decisions made in the Sandbox will not appear here.')
         } elseif ($row.Status -eq 'Not reviewed') {
-            $left = @($rowList | Where-Object { $_.Status -eq 'Not reviewed' }).Count
             $primary = 'Reopen Sandbox'
             $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
-            $w = if ($left -eq 1) { 'message' } else { 'messages' }
-            $details.Add("Sandbox closed with $left $w left.")
         } elseif ($row.Status -eq 'Starting') {
-            $details.Add($(if ($SandboxRunning) { 'Adding to the Sandbox queue.' } else { 'Starting Windows Sandbox.' }))
             if (-not $SandboxRunning -and $row.FileName -notlike '*.eml') { $details.Add('Type the same password in the Sandbox.') }
-        } elseif ($row.Status -eq 'Analyzing') {
-            $waiting = @($rowList | Where-Object { $_.Status -eq 'Waiting' }).Count
-            $w = if ($waiting -eq 1) { 'message' } else { 'messages' }
-            $details.Add("Analyzing. $waiting $w waiting.")
+        } elseif ($row.Status -in 'Analyzing', 'Downloading', 'Queued') {
+            # the bar and the Status column say it
         } elseif ($row.Status -eq 'Waiting') {
-            $details.Add('Waiting in the Sandbox queue.')
+            $details.Add('Opens after the messages before it.')
         } elseif ($row.Status -eq 'Ready') {
             $details.Add('Record your decision in the Sandbox.')
         } elseif ($row.Status -eq 'Decided') {
@@ -530,6 +508,11 @@ function Get-QraInboxViewState {
                 $primary = 'Open Defender quarantine'
                 $details.Add('Act on this message in Defender.')
             }
+        } elseif ($row.Status -eq 'Not saved') {
+            $primary = 'Analyze in Sandbox'
+            $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
+            if ((Measure-QraWordCount $row.Note) -le 20) { $details.Add([string]$row.Note) }
+            else { $details.Add('Point here to see why this message was not saved.'); $detailTip = [string]$row.Note }
         } elseif ($row.IsLocal -or $row.HasLocalPackage) {
             $primary = 'Analyze in Sandbox'
             $queueableKeys = @($eligible.Queueable | ForEach-Object { [string]$_.Key })
@@ -601,7 +584,6 @@ function Get-QraInboxViewState {
     } elseif ($noList) {
         $primary = 'Open Defender quarantine'
         $secondary.Add('Add files')
-        $details.Add('Your role cannot list messages here.')
     } elseif ($rowList.Count -eq 0) {
         $primary = 'Refresh'
         $details.Add("No release requests in the last $spanDays $dayWord.")
@@ -619,6 +601,9 @@ function Get-QraInboxViewState {
         if ($details.Count -gt 1) { $details[1] = 'Decisions made in the Sandbox will not appear here.' }
         else { $details.Add('Decisions made in the Sandbox will not appear here.') }
     }
+
+    # While something runs, the bar holds the only action.
+    if ($Phase -in 'Loading', 'HeaderLoading', 'Downloading') { $primary = ''; $secondary.Clear(); $queueableKeys = @() }
 
     # Count visible UI words (shell chrome + toolbar + columns + unique visible chips + actions + detail lines).
     $parts = New-Object System.Collections.Generic.List[string]
@@ -641,8 +626,6 @@ function Get-QraInboxViewState {
     foreach ($s in $secondary) { $parts.Add($s) }
     foreach ($d in $details) { $parts.Add($d) }
     if ($capNotice) { $parts.Add($capNotice) }
-    if ($noticeText) { $parts.Add($noticeText) }
-    foreach ($na in $noticeActions) { $parts.Add($na) }
     $wordCount = 0
     foreach ($p in $parts) { $wordCount += (Measure-QraWordCount $p) }
 
@@ -653,8 +636,6 @@ function Get-QraInboxViewState {
         DetailLines        = $details.ToArray()
         DetailTooltip      = $detailTip
         CapNotice          = $capNotice
-        NoticeText         = $noticeText
-        NoticeActions      = $noticeActions.ToArray()
         HideHeaderSignIn   = $hideHeaderSignIn
         HeaderCheckEnabled = $headerCheckEnabled
         LocalFilesEnabled  = $localEnabled

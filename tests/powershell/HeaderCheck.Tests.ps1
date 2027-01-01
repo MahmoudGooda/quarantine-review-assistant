@@ -16,9 +16,9 @@ BeforeAll {
         $row.Decision = $Decision
         $row
     }
-    function Get-View($Row, $Header = $true, $Export = $true, $Phase = 'Ready', [switch]$Blocking, [switch]$Shape) {
+    function Get-View($Row, $Header = $true, $Export = $true, $Phase = 'Ready', [switch]$Blocking) {
         $caps = [pscustomobject]@{ List = $true; Header = $Header; Export = $Export; AcceptedDomains = $true }
-        Get-QraInboxViewState -SignedIn $true -Capabilities $caps -Phase $Phase -Rows @($Row) -SelectedKeys @($Row.Key) -SetupBlocking ([bool]$Blocking) -HeaderShape ([bool]$Shape)
+        Get-QraInboxViewState -SignedIn $true -Capabilities $caps -Phase $Phase -Rows @($Row) -SelectedKeys @($Row.Key) -SetupBlocking ([bool]$Blocking)
     }
 }
 
@@ -54,12 +54,9 @@ Describe 'Check headers offers' {
         $v.SecondaryActions | Should -Not -Contain 'Check headers'
     }
 
-    It 'shows Cancel while reading and Try again after a failure' {
-        (Get-View (Get-TestRow) -Phase 'HeaderLoading').PrimaryAction | Should -Be 'Cancel'
-        $v = Get-View (Get-TestRow) -Phase 'HeaderFailed'
-        $v.PrimaryAction | Should -Be 'Try again'
-        $v.SecondaryActions | Should -Not -Contain 'Copy report'
-        (Get-View (Get-TestRow) -Phase 'HeaderFailed' -Shape).SecondaryActions | Should -Contain 'Copy report'
+    It 'leaves the card without an action while reading: Cancel is in the bar' {
+        (Get-View (Get-TestRow) -Phase 'HeaderLoading').PrimaryAction | Should -Be ''
+        (Get-View (Get-TestRow) -Phase 'HeaderFailed').SecondaryActions | Should -Not -Contain 'Copy report'
     }
 }
 
@@ -151,7 +148,7 @@ function Get-Snap {
     [pscustomobject]@{
         Phase = [string]`$ctx.Phase; Pri = [string]`$ctx.LastView.PrimaryAction; Sec = @(`$ctx.LastView.SecondaryActions) -join ','
         Chip = [string]@(`$ctx.Rows | Where-Object { `$_.Key -eq `$one })[0].HeaderChip.Code
-        Detail = @(`$ctx.LastView.DetailLines) -join ' '; Held = [bool]`$ctx.HeaderView; Calls = Get-Calls
+        Detail = @(`$ctx.LastView.DetailLines) -join ' '; Bar = [string]`$ctx.LastBar.Text; Buttons = @(`$ctx.LastBar.Actions) -join ','; Held = [bool]`$ctx.HeaderView; Calls = Get-Calls
     }
 }
 function Invoke-Check(`$mode) {
@@ -237,7 +234,7 @@ Close-InboxContext `$ctx
     It 'reads once, shows progress, and saves the verdict' {
         $R.Before.Pri | Should -Be 'Check headers'
         $R.During.Phase | Should -Be 'HeaderLoading'
-        $R.During.Pri | Should -Be 'Cancel'
+        $R.During.Buttons | Should -Be 'Cancel'
         $R.Ok.Calls | Should -Be 1
         $R.Ok.Phase | Should -Be 'Ready'
         $R.Ok.Chip | Should -Be 'problems'
@@ -261,14 +258,14 @@ Close-InboxContext `$ctx
 
     It 'fails closed on <_> results' -ForEach 'zero', 'two', 'other', 'org', 'transient', 'shape' {
         $R.$_.Phase | Should -Be 'HeaderFailed'
-        $R.$_.Pri | Should -Be 'Try again'
+        $R.$_.Buttons | Should -Match '^Try again'
         $R.$_.Held | Should -BeFalse
         $R.$_.Detail | Should -Not -Match 'SENTINEL'
     }
 
     It 'offers a names-and-types report only for an unexpected object' {
-        $R.shape.Sec | Should -Match 'Copy report'
-        $R.transient.Sec | Should -Not -Match 'Copy report'
+        $R.shape.Buttons | Should -Match 'Copy report'
+        $R.transient.Buttons | Should -Not -Match 'Copy report'
         $R.Clip | Should -Match 'Lines: System\.String'
         $R.Clip | Should -Not -Match 'SENTINEL|aaaaaaaa'
         $R.Retry.Phase | Should -Be 'Ready'
@@ -289,7 +286,7 @@ Close-InboxContext `$ctx
         $R.DeniedCaps | Should -BeFalse
         $R.Denied.Detail | Should -Match 'Your role cannot read message headers\.'
         $R.Expired.Phase | Should -Be 'SessionExpired'
-        $R.Expired.Pri | Should -Be 'Sign in'
+        $R.Expired.Buttons | Should -Be 'Sign in'
         $R.Expired.Held | Should -BeFalse
         $R.ExpiredAuth | Should -Be 'Session expired'
     }

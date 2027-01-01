@@ -5,6 +5,16 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+### Test inbox: one bar for progress and results
+- One slim bar above the list shows progress, then warnings, then results, then the open Sandbox. Its place is reserved, so rows do not move.
+- Warnings and results stay until **Dismiss**, a result also until the next action. A warning hidden by running work comes back afterwards.
+- The Status column shows **Queued**, **Downloading**, **Saved** and **Not saved**. **Saved** also shows after a restart.
+- A message that was not saved shows the reason in its card until it is tried again or the list is refreshed.
+- The card no longer repeats the bar. Sign-in, loading, header and download actions are in the bar.
+- The Downloaded panel is removed. The inbox stays in view after a download.
+- The filter line moved into the toolbar row, so the list does not move when a filter is set.
+- The bar is announced to screen readers. A warning carries a symbol and the word "Warning", not only a color.
+
 ### Setup: reviewer name and organization domains
 - Setup has a **Reviewer name** box. It is saved when the box loses focus and when Setup closes. The Review window starts with it.
 - **Organization domains** in Setup loads the accepted domains of the signed-in tenant. Nothing is written until **Save domains**.
@@ -16,7 +26,7 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 - With an account that can export, **Analyze in Sandbox** on a request without a file downloads it first. Several requests can be selected.
 - The download password is asked once and kept in memory until sign-out or close. The same password is typed once in the Sandbox.
 - A download shows its progress and can be cancelled. Saved files stay. A failed message does not stop the others.
-- A single saved file goes straight to Starting. A Downloaded panel shows when several files were saved or one failed.
+- Saved files go straight to Starting.
 - A downloaded file and its request stay one row, also after the inbox is reopened. An unchanged file is not downloaded again.
 - A file already in Incoming is never overwritten. A new download gets a numbered name.
 - A downloaded file is named with the received date and time, the cleaned subject and a short identity hash. Older files keep their names.

@@ -103,8 +103,8 @@ foreach (`$m in `$modes) {
         if (`$st -eq 'no-list') {
             `$ctx.SelectedKeys = @()
             Sync-InboxView `$ctx
-            if (`$ctx.Ctl.BtnNotice.Variant.ToString() -ne 'Primary') { `$issues.Add("`$(`$m.Name)/`${st}: NOTICE_NOT_PRIMARY") }
-            if (`$ctx.Ctl.BtnPrimary.Visible) { `$issues.Add("`$(`$m.Name)/`${st}: DUP_PRIMARY") }
+            if (`$ctx.Ctl.BtnNotice.Visible) { `$issues.Add("`$(`$m.Name)/`${st}: BAR_BUTTON") }
+            if (-not `$ctx.Ctl.BtnPrimary.Visible) { `$issues.Add("`$(`$m.Name)/`${st}: NO_PRIMARY") }
             Sync-InboxDemoState `$ctx 'no-list'
         }
         `$queue = New-Object System.Collections.Queue
@@ -576,7 +576,7 @@ Close-InboxContext `$ctx
         $r.MaxGapMs | Should -BeLessThan 750
     }
 
-    It 'persists error text across timer ticks in both list and empty-card layouts until cleared' {
+    It 'persists error text across timer ticks in both list and empty-card layouts until dismissed' {
         $work = Join-Path $TestDrive ('iw-err-' + [guid]::NewGuid().ToString('N'))
         $inc = Join-Path $work 'Incoming'
         $rep = Join-Path $work 'Reports'
@@ -597,8 +597,8 @@ Add-Type -AssemblyName System.Drawing
 Invoke-InboxSafe `$ctx { throw 'boom-empty' }
 `$sw = [Diagnostics.Stopwatch]::StartNew()
 while (`$sw.ElapsedMilliseconds -lt 1200) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 25 }
-`$emptyErr = [string]`$ctx.Ctl.LblEmptyErr.Text
-`$emptyErrVis = [bool]`$ctx.Ctl.LblEmptyErr.Visible
+`$emptyErr = [string]`$ctx.Ctl.LblNotice.Text
+`$emptyErrVis = [bool]`$ctx.Ctl.NoticeBar.Visible
 # Switch to list mode with 2 rows and test error persistence + clear on selection change
 `$ctx.RemoteRows = @(
     [pscustomobject]@{ ExportIdentity = '11111111-1111-4111-8111-111111111111\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Received = [datetime]'2026-12-24 09:00'; Expires = [datetime]'2027-01-08'; Sender = 'a@x.example'; Subject = 'One'; QuarantineTypes = 'Spam'; Recipients = @('u@corp.example'); CopiesText = '1 pending' }
@@ -608,20 +608,23 @@ Sync-InboxRow `$ctx
 Invoke-InboxSafe `$ctx { throw 'boom-list' }
 `$sw.Restart()
 while (`$sw.ElapsedMilliseconds -lt 1200) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 25 }
-`$listErr = [string]`$ctx.Ctl.LblDetail2.Text
-# User selection change clears banner error
+`$listErr = [string]`$ctx.Ctl.LblNotice.Text
+# A warning outlives a selection change and goes with Dismiss
 `$ctx.Ctl.List.Items[0].Selected = `$true
 [System.Windows.Forms.Application]::DoEvents()
-`$listErrAfterSel = [string]`$ctx.Ctl.LblDetail2.Text
+`$listErrAfterSel = [string]`$ctx.Ctl.LblNotice.Text
+`$ctx.Ctl.BtnNotice.PerformClick()
+`$afterDismiss = [string]`$ctx.Ctl.LblNotice.Text
 Close-InboxContext `$ctx
 `$f.Dispose()
-[pscustomobject]@{ EmptyErr = `$emptyErr; EmptyErrVis = `$emptyErrVis; ListErr = `$listErr; ListErrAfterSel = `$listErrAfterSel } | ConvertTo-Json -Compress
+[pscustomobject]@{ EmptyErr = `$emptyErr; EmptyErrVis = `$emptyErrVis; ListErr = `$listErr; ListErrAfterSel = `$listErrAfterSel; AfterDismiss = `$afterDismiss } | ConvertTo-Json -Compress
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
         $r.EmptyErrVis | Should -BeTrue
         $r.EmptyErr | Should -Match 'Could not complete'
         $r.ListErr | Should -Match 'Could not complete'
-        $r.ListErrAfterSel | Should -Not -Match 'Could not complete'
+        $r.ListErrAfterSel | Should -Match 'Could not complete'
+        $r.AfterDismiss | Should -Not -Match 'Could not complete'
     }
 
     It 'routes Enter to a focused button instead of Primary, and to Primary when List is focused' {
@@ -739,13 +742,13 @@ function Wait-Until([scriptblock]`$Cond, [int]`$Ms = 6000) {
 `$ctx.ConnectScript = { throw 'authentication_canceled: User canceled authentication.' }
 Invoke-InboxConnect `$ctx
 `$null = Wait-Until { -not `$ctx.Work }
-`$afterCancel = [pscustomobject]@{ SignedIn = `$ctx.SignedIn; Phase = `$ctx.Phase; Banner = `$ctx.BannerText }
+`$afterCancel = [pscustomobject]@{ SignedIn = `$ctx.SignedIn; Phase = `$ctx.Phase; Banner = `$ctx.Warning.Text }
 
 # 2. Sign-in blocked by policy (AADSTS53003) -> SignInFailed (NOT SessionExpired)
 `$ctx.ConnectScript = { throw 'AADSTS53003: Access blocked by Conditional Access.' }
 Invoke-InboxConnect `$ctx
 `$null = Wait-Until { -not `$ctx.Work }
-`$afterPolicy = [pscustomobject]@{ SignedIn = `$ctx.SignedIn; Phase = `$ctx.Phase; Msg = (`$ctx.LastView.DetailLines -join ' '); Pri = `$ctx.LastView.PrimaryAction }
+`$afterPolicy = [pscustomobject]@{ SignedIn = `$ctx.SignedIn; Phase = `$ctx.Phase; Msg = `$ctx.LastBar.Text; Pri = `$ctx.Ctl.BtnNotice.Text }
 
 # 3. Sign-in success (tenant A, Full caps) + list load merges with local files while preserving sort, multi-select, and scroll
 `$lv = `$ctx.Ctl.List
@@ -810,7 +813,7 @@ Invoke-InboxListLoad `$ctx
 `$ctx.ListScript = { throw 'HTTP 401 Unauthorized: access token has expired.' }
 Invoke-InboxListLoad `$ctx
 `$null = Wait-Until { -not `$ctx.Work }
-`$afterExpiry = [pscustomobject]@{ Phase = `$ctx.Phase; Msg = [string]`$ctx.LastView.NoticeText; KeptRows = `$ctx.RemoteRows.Count }
+`$afterExpiry = [pscustomobject]@{ Phase = `$ctx.Phase; Msg = [string]`$ctx.LastBar.Text; KeptRows = `$ctx.RemoteRows.Count }
 
 # 6. Tenant switch to tenant B clears tenant A rows immediately before tenant B loads
 `$ctx.ConnectScript = {
@@ -1173,7 +1176,7 @@ try {
     `$count = `$ctx.Rows.Count
     [IO.File]::WriteAllText(`$paths[0], 'changed')
     Import-InboxFile `$ctx @(`$paths[0])
-    [pscustomobject]@{ Sub = `$sub; Count = `$count; Copy = [IO.File]::ReadAllText('$TestDrive\Incoming\one.zip'); Warning = `$ctx.BannerText } | ConvertTo-Json -Compress
+    [pscustomobject]@{ Sub = `$sub; Count = `$count; Copy = [IO.File]::ReadAllText('$TestDrive\Incoming\one.zip'); Warning = `$ctx.Warning.Text } | ConvertTo-Json -Compress
 } finally { Close-InboxContext `$ctx; `$ctx.Form.Dispose() }
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
@@ -1408,7 +1411,7 @@ Close-InboxContext `$ctx
 [pscustomobject]@{ NoticeText = `$noticeTxt; NoticeTip = `$noticeTip; LastErr = `$lastErr } | ConvertTo-Json -Compress
 "@
         $r = Get-InboxChildJson (Invoke-InboxChild $body)
-        $r.NoticeText | Should -Be 'Could not sign in. Try again.'
+        $r.NoticeText | Should -Match 'Could not sign in\. Try again\.$'
         $r.LastErr | Should -Match 'WAM_WINDOW_HANDLE_MISSING'
         $r.NoticeTip | Should -Match 'WAM_WINDOW_HANDLE_MISSING'
     }

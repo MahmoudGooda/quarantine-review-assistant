@@ -215,7 +215,8 @@ Options: `--json-out <file>`, `--text-out <file>`, `--secrets-stdin` (one JSON l
 | `app\BlockList.ps1` | Verifies a decision and prepares block values for the host |
 | `app\InboxBlockView.ps1` | The block list screen of the test inbox |
 | `app\InboxHeaderView.ps1` | The Header check screen of the test inbox |
-| `app\InboxDownload.ps1` | Download from the test inbox: password screen, download, Downloaded panel |
+| `app\InboxBar.ps1` | The test inbox bar for progress, warnings, results and the open Sandbox |
+| `app\InboxDownload.ps1` | Download from the test inbox: password screen and download |
 | `Incoming\` | Put Defender downloads here; nothing else |
 | `config\organization.json` | Your domains, executives, tenants, partners (created by the launcher) |
 | `Reports\`, `Profiles\`, `Tools\Python\` | Created by the launcher |

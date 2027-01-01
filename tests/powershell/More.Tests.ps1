@@ -36,7 +36,7 @@ Describe 'More' {
     }
     It 'measures visible header, information, buttons, errors and dynamic text' {
         foreach ($stateName in 'signedout','module-missing','full','no-export','no-list','loading','error','session-expired','signin-failed','signing-in') {
-            $ctx.BannerText='Synthetic error'
+            Add-InboxWarning $ctx 'action' 'Synthetic error'
             Sync-InboxDemoState $ctx $stateName
             $shown=@(Get-RenderedLabel $ctx.Form)
             foreach ($ctl in $shown) {

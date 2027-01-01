@@ -20,7 +20,7 @@ $src = Join-Path $repo 'src\SecurityReview'
 # The release allow-list: nothing else is ever packed (no reports, profiles, tools, samples or caches).
 $runtimeFiles = @(
     'Start-Here.cmd', 'Start-Review.cmd', 'README.md',
-    'app\Launcher.ps1', 'app\HostSetup.ps1', 'app\QuarantineReview.ps1', 'app\Enable-Sandbox.ps1', 'app\QraUi.ps1', 'app\ReleaseRequests.ps1', 'app\PowerShellEngine.ps1', 'app\InboxState.ps1', 'app\InboxWindow.ps1', 'app\InboxHeaderView.ps1', 'app\InboxBlockView.ps1', 'app\BlockList.ps1', 'app\SandboxQueue.ps1', 'app\InboxSandbox.ps1', 'app\InboxDownload.ps1', 'app\InboxDomainsView.ps1',
+    'app\Launcher.ps1', 'app\HostSetup.ps1', 'app\QuarantineReview.ps1', 'app\Enable-Sandbox.ps1', 'app\QraUi.ps1', 'app\ReleaseRequests.ps1', 'app\PowerShellEngine.ps1', 'app\InboxState.ps1', 'app\InboxWindow.ps1', 'app\InboxHeaderView.ps1', 'app\InboxBlockView.ps1', 'app\BlockList.ps1', 'app\SandboxQueue.ps1', 'app\InboxSandbox.ps1', 'app\InboxDownload.ps1', 'app\InboxDomainsView.ps1', 'app\InboxBar.ps1',
     'app\inspect_eml.py', 'app\attachment_explain.py', 'app\header_analysis.py', 'app\HeaderAnalysis.ps1', 'app\assets\splash.jpg',
     'Incoming\PLACE_ZIP_HERE.txt'
 )

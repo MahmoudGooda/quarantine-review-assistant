@@ -128,12 +128,11 @@ function Get-Again { [ordered]@{ Offered = [bool]$ctx.Ctl.MenuAgain.Available; E
 # A method call, because PowerShell hides the exception of a property read on a disposed object.
 function Get-Disposed($secure) { if (-not $secure) { return 'none' }; try { $secure.Copy().Dispose(); $false } catch { $true } }
 function Get-Snap {
-    $ui = $ctx.DownloadUi
     [ordered]@{
-        Phase = $ctx.Phase; Password = [bool]$ctx.PasswordVisible; Panel = [bool]$ctx.DownloadedVisible
+        Phase = $ctx.Phase; Password = [bool]$ctx.PasswordVisible
         Kept = [bool]$ctx.DownloadPassword; Exports = (Get-Exports); Queue = @($ctx.QueuePending | ForEach-Object { $_.file_name })
-        Banner = $ctx.BannerText; Title = $ctx.Ctl.Title.Text
-        Heading = [string]$ui.Heading.Text; Names = [string]$ui.Names.Text; Warning = $(if ($ctx.DownloadedVisible -and $ui.Warning.Visible) { $ui.Warning.Text } else { '' })
+        Warning = [string]$ctx.Warning.Text; Result = [string]$ctx.Result.Text; Title = $ctx.Ctl.Title.Text
+        Statuses = @($ctx.Rows | ForEach-Object { '{0}={1}' -f $_.Subject, $_.Status })
         Files = @(Get-ChildItem -LiteralPath $incoming -File | Sort-Object Name | ForEach-Object { $_.Name })
         Primary = [string]$ctx.LastView.PrimaryAction; Notice = [string]$ctx.Ctl.LblNotice.Text; NoticeAction = [string]$ctx.Ctl.BtnNotice.Text
     }
@@ -186,7 +185,6 @@ $o.Present = Get-Snap
 Request-Rows 2, 3
 Wait-Idle
 $o.Several = Get-Snap
-$ctx.DownloadUi.Done.PerformClick()
 $o.Done = Get-Snap
 
 # One failure among several, then a retry without typing the password
@@ -194,10 +192,9 @@ Set-Mode 4 'fail'
 Request-Rows 4, 5
 Wait-Idle
 $o.Partial = Get-Snap
-$ctx.DownloadUi.Details.PerformClick()
-$o.Partial.DetailText = [string]$ctx.DownloadUi.Detail.Text
-$o.Partial.DetailBelow = [bool]($ctx.DownloadUi.Detail -and $ctx.DownloadUi.Detail.Top -ge $ctx.DownloadUi.Warning.Bottom)
-$ctx.DownloadUi.Done.PerformClick()
+Get-Select 4
+$o.Partial.Card = [string]$ctx.Ctl.LblDetail1.Text
+$o.Partial.CardAction = [string]$ctx.Ctl.BtnPrimary.Text
 Set-Mode 4 ''
 Request-Rows 4
 $o.RetryAsked = [bool]$ctx.PasswordVisible
@@ -211,7 +208,6 @@ Request-Rows 6, 7, 8
 Wait-Idle
 $o.Match = Get-Snap
 $o.Match.NewExports = (Get-Exports) - $before
-$ctx.DownloadUi.Done.PerformClick()
 
 # Cancel in the middle
 Set-Mode 10 'slow'
@@ -297,7 +293,6 @@ Enter-Password
 Wait-Idle
 $o.Refused.After = Get-Snap
 $o.Refused.Exports = @(Get-CallLog | Where-Object { $_ -like 'export *' }).Count
-$ctx.DownloadUi.Done.PerformClick()
 
 # Download again: new password, new file, the old one leaves the queue but stays
 Get-Select 2
@@ -330,7 +325,7 @@ Request-Rows 6
 Wait-WorkerOnly
 Invoke-InboxDownloadCancel $ctx
 Sync-InboxLocal $ctx
-$o.Race = [ordered]@{ Banner = $ctx.BannerText; Linked = Get-Linked 6; Added = @($ctx.Rows | Where-Object { $_.IsLocal -and $_.FileName -eq (Get-FileName 6) }).Count; Queue = @($ctx.QueuePending).Count }
+$o.Race = [ordered]@{ Banner = $ctx.Result.Text; Linked = Get-Linked 6; Added = @($ctx.Rows | Where-Object { $_.IsLocal -and $_.FileName -eq (Get-FileName 6) }).Count; Queue = @($ctx.QueuePending).Count }
 Wait-Idle
 Request-Rows 7
 Wait-WorkerOnly
@@ -448,14 +443,13 @@ Describe 'Download from the inbox: who and what' {
     It 'shows progress with Cancel and empties the box' {
         $s = $script:R.Downloading
         $s.Phase | Should -Be 'Downloading'
-        $s.Notice | Should -BeExactly 'Downloading 1 of 1...'
+        $s.Notice | Should -BeExactly 'Downloading 1 of 1 message...'
         $s.NoticeAction | Should -BeExactly 'Cancel'
         $s.Box | Should -BeExactly ''
     }
     It 'saves one message, links one row and goes straight to Starting' {
         $s = $script:R.One
         $name = $script:R.Ids.n1
-        $s.Panel | Should -BeFalse
         $s.Files | Should -Be @($name)
         $s.Queue | Should -Be @($name)
         $s.Status | Should -Be 'Starting'
@@ -471,33 +465,29 @@ Describe 'Download from the inbox: who and what' {
         $script:R.Present.Exports | Should -Be 1
         $script:R.Present.Queue | Should -Be @($script:R.Ids.n1)
     }
-    It 'shows the Downloaded panel for several files' {
+    It 'stays in the inbox for several files, with no message once all are saved' {
         $s = $script:R.Several
-        $s.Panel | Should -BeTrue
-        $s.Title | Should -BeExactly 'Downloaded'
-        $s.Heading | Should -BeExactly 'Saved 2 of 2 messages'
-        $s.Names | Should -Match 'Subject 2'
-        $s.Names | Should -Match 'Subject 3'
+        $s.Title | Should -BeExactly 'Inbox'
         $s.Warning | Should -BeExactly ''
         $s.Queue | Should -HaveCount 2
-        $script:R.Done.Panel | Should -BeFalse
-        $script:R.Done.Title | Should -BeExactly 'Inbox'
+        $s.Statuses | Should -Contain 'Subject 2=Starting'
     }
     It 'keeps the saved files when one of several fails, and retries without the password screen' {
         $s = $script:R.Partial
-        $s.Heading | Should -BeExactly 'Saved 1 of 2 messages'
-        $s.Warning | Should -Match '1 message was not saved\.$'
-        $s.DetailText | Should -Match 'Subject 4: .*Transient export error'
-        $s.DetailBelow | Should -BeTrue -Because 'the reason follows the warning it explains'
+        $s.Warning | Should -BeExactly '1 of 2 messages not saved. Select it and try again.'
+        $s.Statuses | Should -Contain 'Subject 4=Not saved'
+        $s.Card | Should -Match 'Transient export error'
+        $s.CardAction | Should -BeExactly 'Analyze in Sandbox'
         $s.Queue | Should -Be @($script:R.Ids.n5)
         $s.Kept | Should -BeTrue
         $script:R.RetryAsked | Should -BeFalse
         $script:R.Retry.Queue | Should -Be @($script:R.Ids.n4)
+        $script:R.Retry.Warning | Should -BeExactly '' -Because 'the retry solved it'
     }
     It 'exports nothing unless exactly the selected message is found once' {
         $s = $script:R.Match
         $s.NewExports | Should -Be 0
-        $s.Heading | Should -BeExactly 'Saved 0 of 3 messages'
+        $s.Warning | Should -BeExactly '3 of 3 messages not saved. Select them and try again.'
         $s.Queue | Should -BeNullOrEmpty
     }
 }
@@ -521,7 +511,7 @@ Describe 'Download from the inbox: typing the password' {
         $s.Kept | Should -BeFalse
         $s.Line | Should -BeExactly 'Exchange did not accept that password. Type another one.'
         $s.Files | Should -HaveCount 1
-        $s.After.Heading | Should -BeExactly 'Saved 2 of 2 messages'
+        $s.After.Warning | Should -BeExactly ''
         $s.After.Queue | Should -HaveCount 2
         $s.Exports | Should -Be 3 -Because 'the saved message is not exported twice'
     }
@@ -574,7 +564,10 @@ Describe 'Download from the inbox: leftover temporary files' {
 
 Describe 'Download from the inbox: files' {
     It 'keeps what was saved before Cancel and nothing of the rest' {
-        $script:R.Progress.Notice | Should -BeExactly 'Downloading 2 of 3...'
+        $script:R.Progress.Notice | Should -BeExactly 'Downloading 2 of 3 messages...'
+        $script:R.Progress.Statuses | Should -Contain 'Subject 9=Saved'
+        $script:R.Progress.Statuses | Should -Contain 'Subject 10=Downloading'
+        $script:R.Progress.Statuses | Should -Contain 'Subject 11=Queued'
         $s = $script:R.Cancel
         $s.Files | Should -Contain $script:R.Ids.n9
         $s.Files | Should -Not -Contain $script:R.Ids.n10
@@ -582,7 +575,7 @@ Describe 'Download from the inbox: files' {
         $s.Status9 | Should -BeTrue
         $s.Status10 | Should -BeFalse
         $s.Queue | Should -BeNullOrEmpty
-        $s.Banner | Should -BeExactly 'Download cancelled. 1 file saved to Incoming.'
+        $s.Result | Should -BeExactly 'Download cancelled. 1 file saved to Incoming.'
         $s.Kept | Should -BeTrue
     }
     It 'never overwrites a changed file' {
@@ -607,7 +600,7 @@ Describe 'Download from the inbox: files' {
     It 'keeps the files when the Sandbox cannot start and offers Analyze again' {
         $s = $script:R.NoStart
         $s.Local | Should -BeTrue
-        $s.Banner | Should -BeExactly 'Close the other Windows Sandbox first.'
+        $s.Warning | Should -BeExactly 'Close the other Windows Sandbox first.'
         $s.Primary | Should -Be 'Analyze in Sandbox'
     }
 }
@@ -618,7 +611,7 @@ Describe 'Download from the inbox: the session and the password' {
         $s.Export | Should -BeFalse
         $s.Kept | Should -BeTrue
         $s.Queue | Should -BeNullOrEmpty
-        $s.Banner | Should -Match 'Your role cannot download here'
+        $s.Warning | Should -BeExactly 'Download refused for your role.'
     }
     It 'asks again after a new sign-in' { $script:R.AfterSignIn.Password | Should -BeTrue }
     It 'stops at sign-out and disposes the password' {

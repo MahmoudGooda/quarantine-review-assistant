@@ -135,12 +135,12 @@ function Invoke-InboxSandboxLaunch($Paths, $Selected, [bool]$Compat, [long]$Seen
 
 function Request-InboxSandbox($Ctx, [string[]]$Keys) {
     if ($Ctx.QueuePending -or $Ctx.QueueWork -or $Ctx.CleanupWork -or $Ctx.Download) { return }
-    $rows = @($Ctx.Rows | Where-Object { $_.Key -in $Keys -and $_.Status -in 'New', 'Headers checked', 'Not reviewed' -and
+    $rows = @($Ctx.Rows | Where-Object { $_.Key -in $Keys -and $_.Status -in 'New', 'Headers checked', 'Saved', 'Not saved', 'Not reviewed' -and
         ($_.HasLocalPackage -or (Test-InboxDownloadable $Ctx $_)) })
     if (-not $rows.Count) { return }
+    $Ctx.Result = $null
     if (@($rows | Where-Object { $_.HasLocalPackage -and ($_.Sha256 -notmatch '\A[0-9a-f]{64}\z' -or -not (Test-QraQueueName $_.FileName)) }).Count) {
-        $Ctx.BannerText = 'Wait for the inbox to finish checking the selected files.'
-        Sync-InboxDetail $Ctx
+        Show-InboxWaitTip $Ctx 'Wait for the inbox to finish checking the selected files.'
         return
     }
     if (@($rows | Where-Object { -not $_.HasLocalPackage }).Count) { Request-InboxDownload $Ctx $rows; return }
@@ -157,7 +157,9 @@ function Step-InboxSandbox($Ctx) {
         $Ctx.QueueWork = $null
         $Ctx.QueuePending = @()
         $Ctx.QueueNeedsSetup = [bool]$outcome.Setup
-        $Ctx.BannerText = if ($result.Error -or -not $outcome) { 'Could not check Windows Sandbox. Try again.' } else { [string]$outcome.Error }
+        $problem = if ($result.Error -or -not $outcome) { 'Could not check Windows Sandbox. Try again.' } else { [string]$outcome.Error }
+        if ($problem) { Add-InboxWarning $Ctx 'sandbox' $problem $(if ($outcome.Setup) { 'Open setup' }) }
+        else { Clear-InboxWarning $Ctx 'sandbox' }
         $Ctx.LocalDirty = $true
         $Ctx.QueueRefreshPending = $true
         Sync-InboxDetail $Ctx

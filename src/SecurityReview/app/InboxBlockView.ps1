@@ -252,7 +252,7 @@ function Invoke-InboxBlockRefresh($Ctx) {
     $record = $Ctx.DecisionMap[$Ctx.Block.Hash]
     if (-not $record -or $record.final_decision -ne 'Delete and block') {
         Invoke-InboxBlockClose $Ctx
-        $Ctx.BannerText = 'The decision for this message changed.'
+        Write-InboxResult $Ctx 'The decision for this message changed.'
         Sync-InboxRow $Ctx
         return
     }
