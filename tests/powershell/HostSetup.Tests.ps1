@@ -114,7 +114,7 @@ Describe 'Setup work and display' {
                         $control.Text
                     }
                 }
-                ($labels -join ' ') | Should -Not -Match 'Reviewer name|Organization domains|Configure'
+                ($labels -join ' ') | Should -Match 'Reviewer name.*Organization domains'
                 (($labels -join ' ') -split '\s+').Count | Should -BeLessOrEqual 80
             } finally { Close-InboxContext $ctx; $ctx.Form.Dispose(); Set-QraEmulatedDpi 96 }
         }

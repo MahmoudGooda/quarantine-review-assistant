@@ -591,16 +591,7 @@ function Get-LauncherPills($checks, [bool]$checking) {
 function Initialize-OrgConfig {
     if (Test-Path -LiteralPath $ConfigFile) { return }
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
-    $tpl = @'
-{
-  "_help": "Edit the lists below, save, and close Notepad. Used to detect look-alike domains, executive impersonation and external SharePoint tenants. Read-only inside the Sandbox.",
-  "org_domains": ["example.com"],
-  "m365_tenant_names": ["example"],
-  "vip_display_names": ["First Last (CEO)", "First Last (CFO)"],
-  "trusted_partner_domains": []
-}
-'@
-    [System.IO.File]::WriteAllText($ConfigFile, $tpl, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($ConfigFile, (Get-QraOrgConfigTemplate), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 # ---------------------------------------------------------------- inside-sandbox guard

@@ -2144,6 +2144,29 @@ function Stop-QraWork($work) {
     } catch { $null = $_ } # stop wait best-effort before disposing runspace
     Remove-QraWorkRunspace $work
 }
+# The reviewer name is stored by Setup and read by the Review window. Both treat it as input.
+function ConvertTo-QraReviewerName([string]$Name) {
+    $clean = [regex]::Replace($Name, '[\p{Cc}\u061C\u200E\u200F\u2028-\u202E\u2066-\u206F]', '').Trim()
+    if ($clean.Length -gt 100) {
+        $cut = if ([char]::IsHighSurrogate($clean[99])) { 99 } else { 100 }
+        $clean = $clean.Substring(0, $cut).Trim()
+    }
+    $clean
+}
+
+# An empty name for a missing, oversized or malformed settings file. Never an error.
+function Read-QraReviewerName([string]$Path) {
+    try {
+        $file = [IO.FileInfo]::new($Path)
+        if (-not $file.Exists -or $file.Length -gt 16384) { return '' }
+        $json = [IO.File]::ReadAllText($file.FullName)
+        if (-not $json.TrimStart().StartsWith('{')) { return '' }
+        $value = ($json | ConvertFrom-Json -ErrorAction Stop).reviewer_name
+        if ($value -is [string]) { return (ConvertTo-QraReviewerName $value) }
+    } catch { $null = $_ }
+    ''
+}
+
 function Get-QraConfiguredDomain([string]$ConfigPath, [ref]$Issue) {
     if ($Issue) { $Issue.Value = '' }
     $domains = @()

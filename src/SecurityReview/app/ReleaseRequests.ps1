@@ -975,6 +975,13 @@ function Resolve-RrCapabilityOnError {
     [pscustomobject]@{ Capabilities = $next; Disabled = $true; SessionExpired = $false; Message = $text }
 }
 
+# Accepted domains of the connected organization. The capability is checked again at the time of the call.
+function Get-RrAcceptedDomain {
+    if (-not (Get-RrCapabilitySet).AcceptedDomains) { return [pscustomobject]@{ Denied = $true; Domains = @() } }
+    $domains = @(Get-AcceptedDomain -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ DomainName = [string]$_.DomainName; DomainType = [string]$_.DomainType } })
+    [pscustomobject]@{ Denied = $false; Domains = $domains }
+}
+
 function Get-RrMessageHeader {
     param([Parameter(Mandatory)][string]$Identity)
     # Guard identity strictly before calling Exchange, require one matching result, and cap in memory only.
@@ -1065,7 +1072,7 @@ function Get-RrConnectScript {
 }
 
 function Get-RrSessionFunctionNames {
-    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Get-RrExceptionChain', 'Test-RrSessionError', 'Test-RrSignInCancel', 'Get-RrConnectionTenant', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader',
+    @('Get-RrAllowedCommand', 'Test-RrIdentity', 'Get-RrCapabilitySet', 'Get-RrExceptionChain', 'Test-RrSessionError', 'Test-RrSignInCancel', 'Get-RrConnectionTenant', 'Test-RrAccessError', 'Resolve-RrCapabilityOnError', 'Get-RrMessageHeader', 'Get-RrAcceptedDomain',
         'Get-RrWindowDays', 'Get-RrQuarantineParams', 'ConvertTo-RrRow', 'Get-RrRequests', 'Get-RrCapMessage', 'Get-RrMessageKey', 'Get-RrCopyKind',
         'Get-RrCopyWeight', 'Get-RrCopyCounts', 'Format-RrCopies', 'Get-RrRecipientList', 'Group-RrRowsByKey', 'Group-RrMessages', 'Set-RrProgress', 'Get-RrMessages', 'Get-RrFileName',
         'Get-RrZipSummary', 'Test-RrZipBytes', 'Get-RrErrorText', 'New-RrResult', 'Save-RrExport', 'ConvertTo-RrDownload', 'ConvertTo-RrDownloadError', 'Get-RrFileSha256', 'Get-RrDownloadName', 'Save-RrDownload')

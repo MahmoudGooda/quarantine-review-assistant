@@ -64,6 +64,7 @@ if ($LauncherSplash.State) { $LauncherSplash.State.Status = 'Loading the interfa
 . (Join-Path $PSScriptRoot 'InboxHeaderView.ps1')
 . (Join-Path $PSScriptRoot 'InboxBlockView.ps1')
 . (Join-Path $PSScriptRoot 'InboxDownload.ps1')
+. (Join-Path $PSScriptRoot 'InboxDomainsView.ps1')
 
 if ($ScreenshotDpi -gt 0) { Set-QraEmulatedDpi $ScreenshotDpi }
 elseif ($script:QraPerMonitor -and -not $NoAutoStart) { Set-QraEmulatedDpi (Get-QraMonitorDpi) }
@@ -482,8 +483,12 @@ function Sync-InboxLayout($Ctx) {
         foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') { $k[$name].Visible = $false }
         Sync-InboxDownloadLayout $Ctx
     }
+    if ($Ctx.DomainsVisible) {
+        foreach ($name in 'BtnRefresh','BtnMore','BtnAddFiles','LblCapNotice','EmptyCard','List','DetailCard','NoticeBar') { $k[$name].Visible = $false }
+        Sync-InboxDomainLayout $Ctx
+    }
     $k.Header.SetBounds(0, 0, $cw, $hh)
-    $k.Title.SetBounds((S 20), (S 10), (S $(if ($Ctx.BlockVisible -or $Ctx.PasswordVisible) { 320 } else { 200 })), (S 32))
+    $k.Title.SetBounds((S 20), (S 10), (S $(if ($Ctx.BlockVisible -or $Ctx.PasswordVisible -or $Ctx.DomainsVisible) { 320 } else { 200 })), (S 32))
     $setupW = S 56
     $k.LinkSetup.SetBounds(($cw - $setupW - $pad), (S 13), $setupW, (S 26))
     $hdrBtnW = S 84
@@ -803,6 +808,7 @@ function Complete-InboxHeader($Ctx, $Work, $Result) {
 function Clear-InboxRemote($Ctx) {
     Clear-InboxPassword $Ctx
     Clear-InboxHeader $Ctx
+    Clear-InboxDomainResult $Ctx
     if ($Ctx.BlockVisible -and $Ctx.Block.Key -notlike 'local:*') { Hide-InboxBlockView $Ctx }
     Clear-InboxFilter $Ctx
     $Ctx.RemoteRows = @()
@@ -922,7 +928,7 @@ function Invoke-InboxConnectCancel($Ctx) {
 
 function Invoke-InboxListLoad($Ctx) {
     # A request that is still draining goes first; a header check that was waiting for it is dropped.
-    if ($Ctx.WorkKind -eq 'header' -or ($Ctx.WorkKind -in 'list', 'download' -and $Ctx.Work.Cancelled)) { Clear-InboxHeader $Ctx; $Ctx.RefreshPending = $true; Sync-InboxDetail $Ctx; return }
+    if ($Ctx.WorkKind -eq 'header' -or ($Ctx.WorkKind -in 'list', 'download', 'domains' -and $Ctx.Work.Cancelled)) { Clear-InboxHeader $Ctx; $Ctx.RefreshPending = $true; Sync-InboxDetail $Ctx; return }
     if ($Ctx.Work -or -not $Ctx.SignedIn -or -not $Ctx.Capabilities.List -or -not $Ctx.Session) { return }
     $Ctx.ListGen++; $Ctx.WorkSessionGen = $Ctx.SessionGen; $Ctx.WorkListGen = $Ctx.ListGen; $Ctx.Phase = 'Loading'; $Ctx.BannerText = ''; $Ctx.WorkKind = 'list'
     $script = if ($Ctx.ListScript) { $Ctx.ListScript } else { { Get-RrMessages -Days $RrDays -Recipient $RrRecipient -IncludeHandled:$RrHandled } }
@@ -999,8 +1005,10 @@ function Step-InboxSessionWork($Ctx) {
         else { Invoke-InboxPending $Ctx }
         return
     }
+    if ($kind -eq 'domains' -and -not $w.Cancelled -and $ws -eq $Ctx.SessionGen) { Complete-InboxDomain $Ctx $res; return }
     if ($w.Cancelled -or $ws -ne $Ctx.SessionGen -or ($kind -eq 'list' -and $wl -ne $Ctx.ListGen)) {
         Invoke-InboxPending $Ctx
+        if ($Ctx.DomainsVisible) { Sync-InboxDetail $Ctx }
         return
     }
     if ($kind -eq 'connect') {
@@ -1504,6 +1512,7 @@ function Initialize-InboxWindow {
         SignInOld = @{}; SignInSeen = @{}; SignInLatest = [int64]0; SignInUntil = $null
         ConnectScript = $null; ListScript = $null; ClipboardWriter = $null
         BlockUi = $null; Block = $null; BlockVisible = $false
+        DomainsUi = $null; DomainsVisible = $false; DomainsResult = $null; DomainsPlan = $null; DomainsStamp = ''; DomainsSaved = @(); DomainsMessage = ''; ReviewerName = ''
         DownloadUi = $null; Download = $null; DownloadPlan = $null; DownloadPassword = $null; DownloadText = ''; PasswordVisible = $false; DownloadedVisible = $false
         HeaderView = $null; HeaderKey = ''; HeaderShape = ''; HeaderPending = $false; HeaderUi = $null; HeaderVisible = $false; HeaderOpen = ''
         Ctl = @{
@@ -1564,6 +1573,10 @@ function Initialize-InboxWindow {
     $form.Add_KeyDown({
         param($s, $e)
         $ctx = $s.Tag
+        if ($ctx.DomainsVisible) {
+            if ($e.KeyCode -eq 'Escape') { $ctx.DomainsUi.Cancel.PerformClick(); $e.SuppressKeyPress = $true }
+            return
+        }
         if ($ctx.SetupVisible) {
             if ($e.KeyCode -eq 'Escape') { Hide-InboxSetup $ctx; $e.SuppressKeyPress = $true }
             if ($e.KeyCode -eq 'F5') { $ctx.Setup.Check.PerformClick(); $e.SuppressKeyPress = $true }
@@ -1604,6 +1617,7 @@ function Initialize-InboxWindow {
 
 function Close-InboxContext($Ctx) {
     if (-not $Ctx) { return }
+    if ($Ctx.SetupVisible) { Save-InboxReviewerName $Ctx }
     $Ctx.HeaderView = $null; $Ctx.HeaderShape = ''
     Clear-InboxPassword $Ctx
     Clear-InboxBlockWork $Ctx
@@ -1687,13 +1701,20 @@ function Initialize-InboxSetup($Ctx) {
         Protected=New-QraCheckBox 'Protected Client mode'
         Compat=New-QraCheckBox 'Compatibility mode (weaker isolation)'
         Progress=[Windows.Forms.ProgressBar]::new() }
+    $v.Name = [Windows.Forms.TextBox]::new(); $v.Name.MaxLength = 100; $v.Name.AccessibleName = 'Reviewer name'; $v.Name.Font = New-Font 9.5
+    $v.Configure = New-QraButton 'Configure' 'Secondary'; $v.Configure.AccessibleName = 'Configure organization domains'; $v.Configure.Font = New-Font 9.5
+    $v.Rule = [Windows.Forms.Panel]::new(); $v.Rule.BackColor = $C.Border
     $Ctx.Setup = $v
     $panel.Controls.AddRange(@($v.Back,$v.Left,$v.Right))
     $v.Left.Controls.AddRange(@($v.Check,$v.Progress))
     $v.Progress.Visible = $false
-    $v.Right.Controls.AddRange(@($v.Shortcut,$v.Reports,$v.Protected,$v.Compat))
+    $v.Right.Controls.AddRange(@($v.Name,$v.Configure,$v.Rule,$v.Shortcut,$v.Reports,$v.Protected,$v.Compat))
     $v.Pc = Add-SetupLabel $v.Left 'This PC' 12 Bold
     $v.Settings = Add-SetupLabel $v.Right 'Settings' 12 Bold
+    $v.NameLabel = Add-SetupLabel $v.Right 'Reviewer name' 9.5 Bold
+    $v.DomainsLabel = Add-SetupLabel $v.Right 'Organization domains' 9.5 Bold
+    $v.DomainsLine = Add-SetupLabel $v.Right '' 8.5
+    $v.DomainsLine.AutoEllipsis = $true
     $v.Options = Add-SetupLabel $v.Right 'Sandbox options' 9.5 Bold
     $v.Summary = Add-SetupLabel $v.Left 'Checking this PC...' 9.5 Bold
     $v.Error = Add-SetupLabel $v.Right ''
@@ -1713,6 +1734,8 @@ function Initialize-InboxSetup($Ctx) {
         $option.Add_CheckedChanged({param($s) Save-InboxOption $s.FindForm().Tag})
     }
     $v.Back.Add_Click({param($s) Hide-InboxSetup $s.FindForm().Tag})
+    $v.Name.Add_Leave({ param($s); $ctx = $s.FindForm().Tag; if ($ctx) { Invoke-InboxSafe $ctx { Save-InboxReviewerName $ctx } } })
+    $v.Configure.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Show-InboxDomainView $ctx } })
     $v.Check.Add_Click({param($s) Invoke-SetupAction $s.FindForm().Tag 'Check again'})
     $v.Shortcut.Add_Click({param($s)
         $Root = $script:InboxRoot
@@ -1742,6 +1765,32 @@ function Save-InboxOption($Ctx) {
     finally { $Ctx.SavingOptions = $false }
 }
 
+# The name is saved when its box loses focus and again when Setup closes.
+function Save-InboxReviewerName($Ctx) {
+    if (-not $Ctx.Setup) { return }
+    $v = $Ctx.Setup
+    $name = ConvertTo-QraReviewerName $v.Name.Text
+    if ($v.Name.Text -cne $name) { $v.Name.Text = $name }
+    if ($name -ceq $Ctx.ReviewerName) { return }
+    try {
+        Write-QraHostSettings $Ctx.SettingsPath $Ctx.Settings.save_reports $Ctx.Settings.protected_client -ReviewerName $name
+        $Ctx.ReviewerName = $name
+        $v.Error.Text = ''
+    } catch { $v.Error.Text = 'Could not save settings. Check folder permissions.' }
+}
+
+function Sync-SetupSetting($Ctx) {
+    $v = $Ctx.Setup
+    $Ctx.ReviewerName = Read-QraReviewerName $Ctx.SettingsPath
+    $v.Name.Text = $Ctx.ReviewerName
+    $issue = ''
+    $domains = @(Get-QraConfiguredDomain $Ctx.ConfigFile ([ref]$issue))
+    $v.DomainsLine.Text = if ($issue) { 'Invalid entry. Configure to fix.' } elseif ($domains.Count) { $domains -join ', ' } else { 'Not configured' }
+    $v.DomainsLine.ForeColor = if ($issue -or -not $domains.Count) { $C.Warning } else { $C.TextMuted }
+    $v.DomainsLine.AccessibleName = $v.DomainsLine.Text
+    $Ctx.Tip.SetToolTip($v.DomainsLine, $(if ($issue) { $issue } else { $v.DomainsLine.Text }))
+}
+
 function Sync-SetupLayout($Ctx) {
     $v = $Ctx.Setup
     $w = $Ctx.Form.ClientSize.Width; $h = $Ctx.Form.ClientSize.Height
@@ -1760,12 +1809,18 @@ function Sync-SetupLayout($Ctx) {
     $v.Right.SetBounds(($offset.X + $left + (S 32)),$top,$right,$height)
     $v.Pc.SetBounds((S 18),(S 12),($left - (S 36)),(S 24))
     $v.Settings.SetBounds((S 18),(S 12),($right - (S 36)),(S 24))
-    $v.Options.SetBounds((S 18),(S 54),($right - (S 36)),(S 24))
-    $y = 84
+    $v.NameLabel.SetBounds((S 18),(S 42),($right - (S 36)),(S 20))
+    $v.Name.SetBounds((S 18),(S 64),($right - (S 36)),(S 26))
+    $v.Configure.SetBounds(($right - (S 122)),(S 98),(S 104),(S 28))
+    $v.DomainsLabel.SetBounds((S 18),(S 100),($right - (S 146)),(S 24))
+    $v.DomainsLine.SetBounds((S 18),(S 128),($right - (S 36)),(S 20))
+    $v.Rule.SetBounds((S 18),(S 154),($right - (S 36)),1)
+    $v.Options.SetBounds((S 18),(S 162),($right - (S 36)),(S 22))
+    $y = 188
     foreach ($b in $v.Reports,$v.Protected,$v.Compat) {
-        $b.SetBounds((S 18),(S $y),($right - (S 36)),(S 28)); $y += 34
+        $b.SetBounds((S 18),(S $y),($right - (S 36)),(S 28)); $y += 30
     }
-    $v.Error.SetBounds((S 18),(S 196),($right - (S 36)),(S 72))
+    $v.Error.SetBounds((S 18),(S 280),($right - (S 36)),(S 52))
     $v.Shortcut.SetBounds((S 18),($height - (S 48)),(S 226),(S 32))
     $v.Check.SetBounds(($left - (S 138)),($height - (S 48)),(S 120),(S 32))
     $v.Summary.SetBounds((S 18),($height - (S 48)),($left - (S 162)),(S 32))
@@ -1791,6 +1846,8 @@ function Show-InboxSetup($Ctx) {
     if ($Ctx.PasswordVisible -or $Ctx.DownloadedVisible) { $Ctx.DownloadPlan = $null; Hide-InboxDownloadScreen $Ctx }
     $Ctx.PendingSetup = $false
     if (-not $Ctx.Setup) { Initialize-InboxSetup $Ctx; Sync-SetupRow $Ctx }
+    Close-InboxDomainView $Ctx
+    if (-not $Ctx.SetupVisible) { Sync-SetupSetting $Ctx }
     $Ctx.SetupVisible = $true
     $Ctx.Ctl.Title.Text = 'Setup'; $Ctx.Ctl.LinkSetup.Visible = $false
     $Ctx.Setup.Panel.Visible = $true; $Ctx.Setup.Panel.BringToFront()
@@ -1800,6 +1857,7 @@ function Show-InboxSetup($Ctx) {
 }
 
 function Hide-InboxSetup($Ctx) {
+    Save-InboxReviewerName $Ctx
     $Ctx.SetupVisible = $false
     $Ctx.Setup.Panel.Visible = $false
     $Ctx.Form.Text = "Quarantine Review Assistant $script:InboxVersion - Inbox"
@@ -1820,7 +1878,7 @@ function Sync-InboxReadiness($Ctx, $Checks, [switch]$Automatic) {
 }
 
 function Show-PendingSetup($Ctx) {
-    if (-not $Ctx.PendingSetup -or $Ctx.BlockVisible -or $Ctx.Phase -in 'SigningIn','Loading','HeaderLoading' -or $Ctx.WorkKind -in 'connect','list','header') { return }
+    if (-not $Ctx.PendingSetup -or $Ctx.BlockVisible -or $Ctx.DomainsVisible -or $Ctx.Phase -in 'SigningIn','Loading','HeaderLoading' -or $Ctx.WorkKind -in 'connect','list','header') { return }
     $Ctx.PendingSetup = $false
     if ($Ctx.SetupBlocking -and -not $Ctx.SetupVisible) { Show-InboxSetup $Ctx }
 }

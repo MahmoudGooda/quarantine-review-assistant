@@ -172,6 +172,16 @@ function Initialize-InboxHeaderView($Ctx) {
     $Ctx.HeaderUi = $v
 }
 
+# The one reason the reviewer can act on leads to where it is fixed.
+function Add-InboxSetupLink($Ctx, $Parent, [string]$Text) {
+    $link = New-QraButton $Text 'Link'
+    $link.Font = New-Font 9.5; $link.AccessibleName = $Text
+    $link.Add_Click({ param($s); $ctx = $s.FindForm().Tag; Invoke-InboxSafe $ctx { Show-InboxSetup $ctx } })
+    Add-QraDpiControl $Ctx.Form $link
+    $Parent.Controls.Add($link)
+    $link
+}
+
 function Show-InboxHeaderView($Ctx) {
     $row = @($Ctx.Rows | Where-Object { $_.Key -eq $Ctx.HeaderView.Key }) | Select-Object -First 1
     if (-not $row) { return }
@@ -181,7 +191,10 @@ function Show-InboxHeaderView($Ctx) {
     $model = Get-QraHeaderViewModel -Analysis $Ctx.HeaderView.Analysis -Header $Ctx.HeaderView.Header -HasDomains $has
     $v.Model = $model
     foreach ($label in $v.Reasons) { $label.Dispose() }
-    $v.Reasons = @(foreach ($reason in $model.Reasons) { $l = Add-QraHeaderLabel $v.Body; $l.Text = $reason; $l })
+    $v.Reasons = @(foreach ($reason in $model.Reasons) {
+        if ($reason -like '*add organization domains in Setup.') { Add-InboxSetupLink $Ctx $v.Body $reason }
+        else { $l = Add-QraHeaderLabel $v.Body; $l.Text = $reason; $l }
+    })
     $v.Subject.Text = if ($row.Subject) { [string]$row.Subject } else { '(no subject)' }
     $v.Sender.Text = $model.Sender
     $v.Verdict.Text = $model.VerdictText
@@ -256,7 +269,10 @@ function Sync-InboxHeaderLayout($Ctx, [string]$Reveal = '') {
     $y = Move-QraHeaderLine $v.Skipped $x $y $width
     $v.Line.SetBounds($x, ($y + (S 6)), $width, (S 1))
     $y += S 14
-    foreach ($label in $v.Reasons) { $y = (Move-QraHeaderLine $label $x $y $width) + (S 2) }
+    foreach ($label in $v.Reasons) {
+        $y = (Move-QraHeaderLine $label $x $y $width) + (S 2)
+        if ($label -is [Windows.Forms.Button]) { $label.Width = [Math]::Min($width, (Get-InboxTextWidth $label.Text $label.Font) + (S 16)) }
+    }
     $y += S 4
 
     foreach ($label in $v.Rows) { $label.Dispose() }

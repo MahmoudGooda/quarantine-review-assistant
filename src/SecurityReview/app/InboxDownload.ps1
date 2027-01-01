@@ -331,6 +331,7 @@ function Initialize-InboxDownloadView($Ctx) {
 
 function Show-InboxDownloadScreen($Ctx, [string]$Title) {
     $v = $Ctx.DownloadUi
+    Close-InboxDomainView $Ctx
     $v.Card.Visible = [bool]$Ctx.PasswordVisible; $v.DoneCard.Visible = [bool]$Ctx.DownloadedVisible
     $Ctx.Ctl.Title.Text = $Title; $Ctx.Ctl.Title.AutoSize = $false
     $Ctx.Form.Text = "Quarantine Review Assistant $script:InboxVersion - $Title"

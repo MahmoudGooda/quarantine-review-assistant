@@ -5,6 +5,13 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+### Setup: reviewer name and organization domains
+- Setup has a **Reviewer name** box. It is saved when the box loses focus and when Setup closes. The Review window starts with it.
+- **Organization domains** in Setup loads the accepted domains of the signed-in tenant. Nothing is written until **Save domains**.
+- All returned domains start checked. External relay domains are marked. Saved domains that Microsoft 365 did not return stay, marked **saved earlier**.
+- One invalid domain blocks the save. An empty or failed answer changes nothing. A file that changed meanwhile is read again, not overwritten.
+- Saved domains apply without a restart. The Header check line about missing domains opens Setup.
+
 ### Test inbox: download
 - With an account that can export, **Analyze in Sandbox** on a request without a file downloads it first. Several requests can be selected.
 - The download password is asked once and kept in memory until sign-out or close. The same password is typed once in the Sandbox.

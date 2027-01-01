@@ -377,6 +377,10 @@ $decChoice.DropDownStyle = 'DropDownList'
 $decRevLbl = New-Object System.Windows.Forms.Label
 $decRevLbl.Text = 'Reviewer'
 $decReviewer = New-Object System.Windows.Forms.TextBox
+# The name saved in Setup, only into an empty box. The Sandbox reads it and never writes it back.
+function Initialize-ReviewReviewerName($Box, [string]$SettingsPath) {
+    if (-not $Box.Text) { $Box.Text = Read-QraReviewerName $SettingsPath }
+}
 $decNoteLbl = New-Object System.Windows.Forms.Label
 $decNoteLbl.Text = 'Note'
 $decNote = New-Object System.Windows.Forms.TextBox
@@ -2914,6 +2918,7 @@ Add-Chip $(if ($EnvStatus.Sandbox) { 'Windows Sandbox' } else { 'NOT IN SANDBOX'
 Initialize-ResultsStage
 Initialize-VerdictPills
 Initialize-NextPanel
+Initialize-ReviewReviewerName $decReviewer (Join-Path $ReviewRoot 'State\settings.json')
 Show-PasswordState ''
 Reset-StageTracker
 Set-ResultsMode 'Empty'

@@ -338,13 +338,131 @@ function Read-QraHostSettings([string]$Path) {
     @{save_reports=$true; protected_client=$false}
 }
 
-function Write-QraHostSettings([string]$Path, [bool]$SaveReports, [bool]$ProtectedClient) {
-    $json = @{version=1;save_reports=$SaveReports;protected_client=$ProtectedClient} | ConvertTo-Json
+# Version stays 1: older builds ignore reviewer_name, and a new version would reset their options.
+function Write-QraHostSettings([string]$Path, [bool]$SaveReports, [bool]$ProtectedClient, [string]$ReviewerName) {
+    $name = if ($PSBoundParameters.ContainsKey('ReviewerName')) { ConvertTo-QraReviewerName $ReviewerName } else { Read-QraReviewerName $Path }
+    $values = @{version=1;save_reports=$SaveReports;protected_client=$ProtectedClient}
+    if ($name) { $values.reviewer_name = $name }
+    Write-QraTextFile $Path ($values | ConvertTo-Json)
+}
+
+# UTF-8 without BOM, written beside the file and then moved over it.
+function Write-QraTextFile([string]$Path, [string]$Text) {
     [void][IO.Directory]::CreateDirectory((Split-Path $Path))
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N')
     try {
-        [IO.File]::WriteAllText($tmp,$json)
+        [IO.File]::WriteAllText($tmp,$Text)
         if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp,$Path,[NullString]::Value) }
         else { [IO.File]::Move($tmp,$Path) }
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
+# ================================================================= organization domains
+function Get-QraOrgConfigTemplate {
+    @'
+{
+  "_help": "Edit the lists below, save, and close Notepad. Used to detect look-alike domains, executive impersonation and external SharePoint tenants. Read-only inside the Sandbox.",
+  "org_domains": ["example.com"],
+  "m365_tenant_names": ["example"],
+  "vip_display_names": ["First Last (CEO)", "First Last (CFO)"],
+  "trusted_partner_domains": []
+}
+'@
+}
+
+# The A-label form of one domain, or nothing. The pattern is the one Get-QraConfiguredDomain reads back.
+function ConvertTo-QraDomainName([string]$Name) {
+    $text = $Name.Trim().TrimEnd('.')
+    if ($text.StartsWith('*.')) { $text = $text.Substring(2) }
+    if (-not $text) { return }
+    if ($text -cmatch '[^\x00-\x7F]') {
+        try {
+            $idn = New-Object System.Globalization.IdnMapping
+            $labels = @(foreach ($label in $text.ToLowerInvariant().Split('.')) {
+                $ascii = if ($label -cmatch '[^\x00-\x7F]') { $idn.GetAscii($label) } else { $label }
+                # Sharp s, final sigma and joiners differ between 5.1 and 7: accept only a form that converts back unchanged.
+                if ($label -cmatch '[\u00DF\u1E9E\u03C2\u200C\u200D]' -and
+                    -not ($ascii.StartsWith('xn--') -and [string]::Equals($idn.GetUnicode($ascii), $label, [StringComparison]::Ordinal))) { return }
+                $ascii
+            })
+            if ($labels.Count -ne $text.Split('.').Count) { return }
+            $text = $labels -join '.'
+        } catch { return }
+    }
+    $text = $text.ToLowerInvariant()
+    if ($text.Length -le 253 -and $text -cmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z') { $text }
+}
+
+# organization.json as it is now: its state, a stamp of its bytes and the saved entries.
+function Get-QraOrgFile([string]$Path) {
+    $file = @{ State = 'Missing'; Stamp = ''; Saved = @(); Settings = $null }
+    if (-not (Test-Path -LiteralPath $Path)) { return $file }
+    try {
+        $json = [IO.File]::ReadAllText($Path)
+        $file.Stamp = [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($json)))
+        if (-not $json.TrimStart().StartsWith('{')) { throw 'Not an object.' }
+        $file.Settings = $json | ConvertFrom-Json -ErrorAction Stop
+        if ($file.Settings -isnot [pscustomobject]) { throw 'Not an object.' }
+        $file.Saved = @($file.Settings.org_domains | Where-Object { $_ -is [string] -and $_.Trim() })
+        $file.State = 'Ok'
+    } catch { $file.State = 'Invalid' }
+    $file
+}
+
+function ConvertTo-QraDomainRow([string]$Domain, [bool]$Valid, [string]$Note) {
+    [pscustomobject]@{ Domain = $Domain; Valid = $Valid; Checked = $Valid; Note = $Note }
+}
+
+# The checkbox list: what Microsoft 365 returned, then saved domains it did not return.
+function Get-QraDomainPlan($Returned, [string[]]$Saved) {
+    $rows = New-Object System.Collections.Generic.List[object]
+    $seen = @{ 'example.com' = $true }
+    $invalid = ''
+    foreach ($item in @($Returned | Where-Object { $_ })) {
+        $name = ConvertTo-QraDomainName ([string]$item.DomainName)
+        if (-not $name) {
+            if (-not $invalid) { $invalid = [string]$item.DomainName }
+            $rows.Add((ConvertTo-QraDomainRow ([string]$item.DomainName) $false ''))
+        } elseif (-not $seen.ContainsKey($name)) {
+            $seen[$name] = $true
+            $rows.Add((ConvertTo-QraDomainRow $name $true $(if ([string]$item.DomainType -eq 'ExternalRelay') { 'external relay' } else { '' })))
+        }
+    }
+    if ($rows.Count) {
+        foreach ($entry in @($Saved | Where-Object { $_ })) {
+            $name = ConvertTo-QraDomainName $entry
+            $key = if ($name) { $name } else { $entry }
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $rows.Add((ConvertTo-QraDomainRow $key ([bool]$name) $(if ($name) { 'saved earlier' } else { 'saved, not valid' })))
+        }
+    }
+    [pscustomobject]@{ Rows = $rows.ToArray(); Invalid = $invalid }
+}
+
+# What saving the checked domains would change.
+function Get-QraDomainEffect($Rows, [string[]]$Saved, [string[]]$Checked) {
+    $old = @($Saved | ForEach-Object { $name = ConvertTo-QraDomainName $_; if ($name) { $name } else { $_ } } | Where-Object { $_ -ne 'example.com' } | Select-Object -Unique)
+    $new = @($Checked | Where-Object { $_ })
+    $adds = @($new | Where-Object { $old -notcontains $_ }).Count
+    $removes = @($old | Where-Object { $new -notcontains $_ }).Count
+    $returned = @($Rows | Where-Object { $_.Note -notlike 'saved*' } | ForEach-Object { $_.Domain })
+    [pscustomobject]@{
+        Domains   = $new
+        Line      = "Adds $adds, removes $removes."
+        Differs   = [bool]($old.Count -and -not @($old | Where-Object { $returned -contains $_ }).Count)
+        Unchecked = [bool]@($Rows | Where-Object { $_.Valid -and $new -notcontains $_.Domain }).Count
+    }
+}
+
+# Replaces org_domains only. Returns Saved, Changed (the file is not the one the list was built from) or Invalid.
+function Save-QraOrgDomain([string]$Path, [string[]]$Domains, [string]$Stamp) {
+    if (-not @($Domains).Count) { throw 'An empty domain list is never saved.' }
+    $file = Get-QraOrgFile $Path
+    if ($file.State -eq 'Invalid') { return 'Invalid' }
+    if (-not [string]::Equals($file.Stamp, $Stamp, [StringComparison]::Ordinal)) { return 'Changed' }
+    $settings = if ($file.State -eq 'Ok') { $file.Settings } else { Get-QraOrgConfigTemplate | ConvertFrom-Json }
+    $settings | Add-Member -NotePropertyName org_domains -NotePropertyValue ([string[]]$Domains) -Force
+    Write-QraTextFile $Path (ConvertTo-Json -InputObject $settings -Depth 50)
+    'Saved'
 }
