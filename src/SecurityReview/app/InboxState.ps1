@@ -5,8 +5,25 @@ $script:QraInboxVerdicts = @('problems', 'look_closer', 'no_flags')
 
 function Get-QraIdentityHash([string]$Identity) {
     if ([string]::IsNullOrWhiteSpace($Identity)) { return '' }
-    $norm = $Identity.Trim().ToLowerInvariant()
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($norm)
+    Get-QraTextHash $Identity.Trim().ToLowerInvariant()
+}
+
+# SHA-256 of a Message-ID without spaces and angle brackets. The ID stays in memory; only this hash is saved.
+function Get-QraMessageIdHash([string]$MessageId) {
+    $id = $MessageId -replace '[\s<>]', ''
+    if ($id) { Get-QraTextHash $id } else { '' }
+}
+
+# What the Review window records for automatic linking. Nothing for several senders or a cut Message-ID.
+function Get-QraReviewMessageIdHash($Message) {
+    $id = [string]$Message.headers.'Message-ID'
+    $from = [string]$Message.headers.From -replace '"(?:\\.|[^"\\])*"', '' -replace '\([^()]*\)', ''
+    if ($Message.from_repeated -or $id.EndsWith('...[truncated]') -or $from.Split('@').Count -ne 2) { return '' }
+    Get-QraMessageIdHash $id
+}
+
+function Get-QraTextHash([string]$Text) {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $hash = $sha.ComputeHash($bytes)
@@ -80,6 +97,7 @@ function Read-QraInboxState {
             }
             $replaced = @($item.replaced | Where-Object { [string]$_ -cmatch '\A[0-9a-f]{64}\z' })
             if ($replaced.Count) { $entry | Add-Member -NotePropertyName replaced -NotePropertyValue $replaced }
+            if ($item.linked -is [bool] -and $item.linked) { $entry | Add-Member -NotePropertyName linked -NotePropertyValue $true }
             $list.Add($entry)
         }
         $list.ToArray()
@@ -121,6 +139,8 @@ function Write-QraInboxState {
         # Hashes of files that Download again superseded.
         $replaced = @($item.replaced | Where-Object { [string]$_ -cmatch '\A[0-9a-f]{64}\z' })
         if ($replaced.Count) { $entry | Add-Member -NotePropertyName replaced -NotePropertyValue $replaced }
+        # The file was added by hand and linked by its decision record.
+        if ($item.linked -is [bool] -and $item.linked) { $entry | Add-Member -NotePropertyName linked -NotePropertyValue $true }
         $clean.Add($entry)
     }
     $dir = Split-Path -Parent $Path
@@ -172,6 +192,56 @@ function Format-QraMessageText([string]$Text) {
         param($match)
         '[U+{0:X4}]' -f [int][char]$match.Value
     })
+}
+
+# Added files that can now be linked to a loaded request. The decision record is untrusted input: a link needs its
+# Message-ID hash, sender and subject to match exactly one request and exactly one added file. Anything else: no link.
+function Get-QraAutoLink {
+    param([object[]]$Requests = @(), [object[]]$LocalFiles = @(), [hashtable]$Decisions = @{}, [object[]]$InboxState = @())
+    $linkedRequests = @{}; $heldHashes = @{}; $heldNames = @{}
+    foreach ($entry in @($InboxState | Where-Object { $_ })) {
+        if ($entry.sha256 -or $entry.file_name) { $linkedRequests[[string]$entry.identity_hash] = $true }
+        foreach ($hash in @($entry.sha256) + @($entry.replaced)) { if ($hash) { $heldHashes[[string]$hash] = $true } }
+        if ($entry.file_name -and -not $entry.sha256) { $heldNames[[string]$entry.file_name] = $true }
+    }
+    # Sender and subject are compared as the host shows them.
+    $textKey = {
+        param($address, $subject)
+        $from = (Format-QraMessageText $address).Trim(); $title = (Format-QraMessageText $subject).Trim()
+        if ($from -and $title -and $from -notmatch '[,;\s]') { $from.ToLowerInvariant() + "`n" + $title }
+    }
+    $files = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
+    foreach ($file in @($LocalFiles | Where-Object { $_ -and $_.Name -and $_.Name -ne 'PLACE_ZIP_HERE.txt' })) {
+        $sha = ([string]$file.Sha256).ToLowerInvariant()
+        if (-not $sha) { return }   # a second matching file may still be unread
+        if ($heldHashes.ContainsKey($sha) -or $heldNames.ContainsKey([string]$file.Name) -or -not $Decisions.ContainsKey($sha)) { continue }
+        $record = $Decisions[$sha]
+        $id = $record.message_id_sha256
+        if ($id -isnot [string] -or $id -cnotmatch '\A[0-9a-f]{64}\z' -or $record.sender -isnot [string] -or $record.subject -isnot [string]) { continue }
+        $text = & $textKey $record.sender $record.subject
+        if (-not $text) { continue }
+        if (-not $files.ContainsKey($text)) { $files[$text] = New-Object System.Collections.Generic.List[object] }
+        $files[$text].Add(@{ Id = $id; Name = [string]$file.Name; Sha = $sha })
+    }
+    if (-not $files.Count) { return }
+    $found = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
+    foreach ($request in @($Requests | Where-Object { $_ })) {
+        $text = & $textKey $request.Sender $request.Subject
+        if (-not $text -or -not $files.ContainsKey($text)) { continue }
+        $key = (Get-QraMessageIdHash $request.MessageId) + "`n" + $text
+        if (-not $found.ContainsKey($key)) { $found[$key] = New-Object System.Collections.Generic.List[object] }
+        $found[$key].Add($request)
+    }
+    foreach ($text in $files.Keys) {
+        foreach ($group in @($files[$text] | Group-Object { $_.Id })) {
+            $key = $group.Name + "`n" + $text
+            if ($group.Count -ne 1 -or -not $found.ContainsKey($key) -or $found[$key].Count -ne 1) { continue }
+            $identity = [string]$found[$key][0].ExportIdentity
+            $hash = Get-QraIdentityHash $identity
+            if (-not $hash -or $linkedRequests.ContainsKey($hash)) { continue }
+            [pscustomobject]@{ identity_hash = $hash; identity = $identity; file_name = $group.Group[0].Name; sha256 = $group.Group[0].Sha }
+        }
+    }
 }
 
 function Merge-QraInboxRow {
@@ -267,6 +337,7 @@ function Merge-QraInboxRow {
             Sha256       = $sha
             IsLocal      = $false
             HasLocalPackage = [bool]$localMatch
+            Linked       = [bool]$stEntry.linked
             Received     = $req.Received
             ReceivedText = Format-QraInboxDate $req.Received
             Expires      = $req.Expires
@@ -559,6 +630,11 @@ function Get-QraInboxViewState {
         if ($noList) {
             if ($primary -ne 'Open Defender quarantine') { $secondary.Add('Open Defender quarantine') }
             if ($secondary -notcontains 'Add files') { $secondary.Add('Add files') }
+        }
+        # The card shows two lines: say why an added file row became this one.
+        if ($row.Linked) {
+            if ($details.Count -ge 2) { $details[0] = "$($details[0]) $($details[1])"; $details.RemoveAt(1) }
+            $details.Add('Linked to a file you added.')
         }
     } elseif (-not $SignedIn) {
         if (-not $ModuleInstalled) {

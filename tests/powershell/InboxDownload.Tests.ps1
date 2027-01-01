@@ -319,6 +319,9 @@ $o.Again.OldKept = Test-Path -LiteralPath (Join-Path $incoming $oldName)
 $o.Again.Queue = @($ctx.QueuePending | ForEach-Object { $_.file_name })
 $o.Again.OldRows = @($ctx.Rows | Where-Object { $_.FileName -eq $oldName }).Count
 $o.Again.QueueFile = [IO.File]::ReadAllText($ctx.QueuePaths.Queue)
+$o.Again.Status = @($ctx.Rows | Where-Object { $_.Identity -eq (Get-Id 2) })[0].Status
+$o.Again.Bar = $ctx.LastBar.Text
+$o.Again.Buttons = @($ctx.LastBar.Actions) -join ','
 
 # The file is renamed just as Cancel, sign-out or close happens: it still belongs to its request
 Request-Rows 6
@@ -527,6 +530,13 @@ Describe 'Download from the inbox: download again' {
         $s.Open.Offered | Should -BeTrue
         $s.Open.Enabled | Should -BeFalse
     }
+    It 'only downloads: the row reads Saved, the bar says so and no Sandbox is asked for' {
+        $s = $script:R.Again
+        $s.Status | Should -BeExactly 'Saved'
+        $s.Bar | Should -BeExactly 'Saved again. Use the new password.'
+        $s.Buttons | Should -BeExactly 'Dismiss'
+        $s.Queue | Should -HaveCount 0
+    }
     It 'asks for a new password, links the new file and leaves the old one' {
         $s = $script:R.Again
         $s.Asked | Should -BeTrue
@@ -534,7 +544,6 @@ Describe 'Download from the inbox: download again' {
         $s.Linked | Should -BeExactly ($s.OldName -replace '\.zip$', '-2.zip')
         $s.OldKept | Should -BeTrue
         $s.OldRows | Should -Be 0
-        $s.Queue | Should -Be @($s.Linked)
         $s.QueueFile | Should -Not -Match ([regex]::Escape($s.OldName))
     }
 }

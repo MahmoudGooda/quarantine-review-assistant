@@ -306,7 +306,12 @@ Describe 'ReleaseRequests: one row per message' {
         $g[2].Subject | Should -Be 'Subject of '
         $g[2].QuarantineTypes | Should -Be 'Phish'
         $g[2].Expires | Should -Be ([datetime]'2026-12-25')
-        @($g | ForEach-Object { $_.PSObject.Properties.Name } | Select-Object -Unique) | Should -Be @('Key', 'ExportIdentity', 'Received', 'Sender', 'Recipients', 'Subject', 'QuarantineTypes', 'Expires', 'Counts', 'CopiesText', 'Status', 'HasReleasedCopy', 'RecipientCount')
+        @($g | ForEach-Object { $_.PSObject.Properties.Name } | Select-Object -Unique) | Should -Be @('Key', 'ExportIdentity', 'MessageId', 'Received', 'Sender', 'Recipients', 'Subject', 'QuarantineTypes', 'Expires', 'Counts', 'CopiesText', 'Status', 'HasReleasedCopy', 'RecipientCount')
+    }
+    It 'carries the Message-ID of the rows already returned, for automatic linking' {
+        $look = @((New-Copy 'g9\x1' 'REQUESTED' '<m9@x.example>' '08:00'))
+        @(Group-RrMessages @((New-Copy 'g9\x1' 'REQUESTED' '<m9@x.example>' '08:00')) @{ '<m9@x.example>' = $look })[0].MessageId | Should -BeExactly '<m9@x.example>'
+        @(Group-RrMessages @((New-Copy 'g3\x1' 'REQUESTED' '' '08:00')) @{})[0].MessageId | Should -BeExactly ''
     }
     It 'prefers a pending copy for the export, even when the first row is not pending' {
         $rows = @((New-Copy 'g9\x1' 'RELEASED' '<m9@x.example>' '08:00' $true))

@@ -267,6 +267,7 @@ function Group-RrMessages($Rows, $CopiesByKey = @{}) {
         [pscustomobject]@{
             Key             = $key
             ExportIdentity  = [string]$exportCopy.Identity
+            MessageId       = "$(@($all | ForEach-Object { $_.MessageId } | Where-Object { $_ }) | Select-Object -First 1)"
             Received        = $(if ($received.Count) { $received[0] } else { $null })
             Sender          = [string]$own[0].Sender
             Recipients      = @(Get-RrRecipientList $all)

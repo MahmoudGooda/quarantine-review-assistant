@@ -77,6 +77,8 @@ function Show-InboxWaitTip($Ctx, [string]$Text) {
 
 function Sync-InboxBar($Ctx) {
     $k = $Ctx.Ctl
+    # A new Sandbox may close with the same messages left: that is news again.
+    if ($Ctx.SandboxSession.Managed -or $Ctx.SandboxSession.Starting) { $Ctx.ClosedSeen = '' }
     $bar = Get-QraBarState -Running (Get-InboxBarRunning $Ctx) -Warning (Get-InboxBarWarning $Ctx) -Result (Get-InboxBarResult $Ctx) -Sandbox (Get-InboxBarSandbox $Ctx)
     $Ctx.LastBar = $bar
     $busy = $bar.Kind -eq 'Running'

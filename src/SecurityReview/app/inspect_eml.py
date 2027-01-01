@@ -1621,6 +1621,7 @@ def analyze_headers(rep: Report, msg, where: str, ctx: dict) -> dict:
             'dmarc_action': auth_full.get('dmarc_action', ''), 'ipv': IPV_MEANING.get(ff.get('IPV', '').upper(), ff.get('IPV', '')),
             'direction': DIR_MEANING.get(ff.get('DIR', '').upper(), ff.get('DIR', '')), 'custom_spam': safe(h('X-CustomSpam'), 200),
             'headers': headers, 'auth': auth, 'eop': {k: safe(v, 80) for k, v in ff.items()},
+            **({'from_repeated': True} if len(raw_from) > 1 else {}),
             'bcl': bcl.group(1) if bcl else '', 'received': hops[:30], 'origin_ip': safe(origin_ip, 60),
             'from_display': safe(from_name, 200), 'from_address': safe(from_addr, 200), 'from_domain': safe(from_dom, 200),
             'eop_category': EOP_CATEGORIES.get(cat, cat) if cat else '',

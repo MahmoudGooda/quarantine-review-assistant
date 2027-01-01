@@ -5,6 +5,13 @@ the same in `Launcher.ps1`, `QuarantineReview.ps1`, `inspect_eml.py` and both RE
 
 ## [Unreleased]
 
+### Test inbox: link a file added by hand to its request
+- For accounts that cannot export: after a file added with **Add files** is analyzed and recorded, it moves to the row of its release request. The card says "Linked to a file you added."
+- A link needs the Message-ID, sender and subject to match exactly one listed request and exactly one added file. Records made before this change do not link.
+- Decision records gain `message_id_sha256`, a hash of the Message-ID.
+- **Download again** only downloads. The row reads **Saved** and the bar says to use the new password.
+- "Sandbox closed with N messages left." now also appears after a second Sandbox with the same messages left.
+
 ### Test inbox: one bar for progress and results
 - One slim bar above the list shows progress, then warnings, then results, then the open Sandbox. Its place is reserved, so rows do not move.
 - Warnings and results stay until **Dismiss**, a result also until the next action. A warning hidden by running work comes back afterwards.

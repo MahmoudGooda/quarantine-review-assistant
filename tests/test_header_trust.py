@@ -195,3 +195,10 @@ def test_missing_compauth_claims_another_server_only_when_one_is_named(tmp_path,
     finding = [f for f in result['findings'] if f['code'] == 'AUTH_NOT_MICROSOFT'][0]
     assert finding['detail'] == expected
     assert ('another server' not in finding['title']) and ('not written by' in finding['title']) == ('gateway' in top)
+
+
+def test_repeated_from_header_is_reported_only_when_repeated(tmp_path):
+    one = message(review(tmp_path, [('From', 'a@vendor.invalid')]))
+    two = message(review(tmp_path, [('From', 'a@vendor.invalid'), ('From', 'b@other.invalid')]))
+    assert 'from_repeated' not in one
+    assert two['from_repeated'] is True

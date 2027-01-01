@@ -19,7 +19,7 @@ function Request-InboxDownload($Ctx, [object[]]$Rows, [switch]$Again) {
     })
     $local = @(foreach ($row in $Rows) { if ($row.HasLocalPackage -and -not $Again) { [pscustomobject]@{ file_name = $row.FileName; sha256 = $row.Sha256 } } })
     if ($Ctx.HeaderVisible) { Clear-InboxHeader $Ctx }
-    $Ctx.DownloadPlan = @{ Items = $items; Local = $local }
+    $Ctx.DownloadPlan = @{ Items = $items; Local = $local; Again = [bool]$Again }
     if ($Ctx.DownloadPassword) { Invoke-InboxDownloadStart $Ctx; return }
     Show-InboxPasswordScreen $Ctx ''
 }
@@ -70,7 +70,7 @@ function Confirm-InboxPassword($Ctx) {
 function Invoke-InboxDownloadStart($Ctx) {
     $plan = $Ctx.DownloadPlan
     $Ctx.DownloadPlan = $null
-    $Ctx.Download = @{ Items = $plan.Items; Local = $plan.Local; Index = 0; Saved = @($plan.Saved | Where-Object { $_ }); Failed = @($plan.Failed | Where-Object { $_ }); Stop = [hashtable]::Synchronized(@{ Stopped = $false; Saved = $null }) }
+    $Ctx.Download = @{ Items = $plan.Items; Local = $plan.Local; Again = $plan.Again; Index = 0; Saved = @($plan.Saved | Where-Object { $_ }); Failed = @($plan.Failed | Where-Object { $_ }); Stop = [hashtable]::Synchronized(@{ Stopped = $false; Saved = $null }) }
     $Ctx.Result = $null; $Ctx.Phase = 'Downloading'
     foreach ($item in $plan.Items) { $Ctx.NotSaved.Remove($item.IdentityHash) }
     Invoke-InboxDownloadStep $Ctx
@@ -104,6 +104,7 @@ function Add-InboxDownloadLink($Ctx, $Item, $Result) {
         $entry = @($entries | Where-Object { $_.identity_hash -eq $Item.IdentityHash }) | Select-Object -First 1
         if (-not $entry) { $entry = [pscustomobject]@{ identity_hash = $Item.IdentityHash; file_name = ''; sha256 = ''; header_verdict = '' }; $entries += $entry }
         $entry.file_name = $Result.FileName; $entry.sha256 = $Result.Sha256
+        $entry.PSObject.Properties.Remove('linked')   # this file came from QRA itself
         # Download again: the old file stays in Incoming, but it is no longer a row or a queued file.
         if ($Item.Replaces -and $Item.Replaces -ne $Result.Sha256) {
             $replaced = @(@($entry.replaced) + $Item.Replaces | Where-Object { $_ } | Select-Object -Unique)
@@ -142,7 +143,7 @@ function Complete-InboxDownload($Ctx, $Result) {
     $batch.Stop.Saved = $null   # this item's result is handled below
     if ($answer.Status -eq 'Password') {
         # Refused by Exchange: forget it and ask again, then go on with this message.
-        $Ctx.DownloadPlan = @{ Items = @($batch.Items[$batch.Index..($batch.Items.Count - 1)]); Local = $batch.Local; Saved = $batch.Saved; Failed = $batch.Failed }
+        $Ctx.DownloadPlan = @{ Items = @($batch.Items[$batch.Index..($batch.Items.Count - 1)]); Local = $batch.Local; Again = $batch.Again; Saved = $batch.Saved; Failed = $batch.Failed }
         $Ctx.Download = $null; $Ctx.DownloadText = ''; $Ctx.Phase = 'Ready'
         $Ctx.DownloadPassword.Dispose(); $Ctx.DownloadPassword = $null
         Sync-InboxRow $Ctx
@@ -161,7 +162,9 @@ function Complete-InboxDownload($Ctx, $Result) {
 
     $Ctx.Download = $null; $Ctx.DownloadText = ''; $Ctx.Phase = 'Ready'
     $queue = @($batch.Local) + @($batch.Saved | ForEach-Object { $_.Entry })
-    if ($queue.Count) { $Ctx.QueuePending = $queue; $Ctx.QueueNeedsSetup = $false }
+    # Download again only downloads: the reviewer opens the Sandbox.
+    if ($batch.Again) { if ($batch.Saved.Count) { Write-InboxResult $Ctx 'Saved again. Use the new password.' } }
+    elseif ($queue.Count) { $Ctx.QueuePending = $queue; $Ctx.QueueNeedsSetup = $false }
     Add-InboxNotSavedWarning $Ctx $batch
     Sync-InboxRow $Ctx
 }

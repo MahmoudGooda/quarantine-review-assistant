@@ -314,8 +314,30 @@ function Sync-InboxSortHeader($Ctx) {
     }
 }
 
+# A file added by hand links to its request once its decision record names the same message.
+function Add-InboxAutoLink($Ctx) {
+    if (-not $Ctx.SignedIn -or -not @($Ctx.RemoteRows).Count -or $Ctx.Download -or $Ctx.BlockVisible) { return }
+    $find = @{ Requests = @($Ctx.RemoteRows); LocalFiles = @($Ctx.LocalItems); Decisions = $Ctx.DecisionMap }
+    if (-not @(Get-QraAutoLink @find -InboxState @($Ctx.InboxState)).Count) { return }
+    $path = Join-Path $Ctx.StateDir 'inbox.json'
+    try {
+        $entries = @(Read-QraInboxState -Path $path)
+        foreach ($link in @(Get-QraAutoLink @find -InboxState $entries)) {
+            $entry = @($entries | Where-Object { $_.identity_hash -eq $link.identity_hash }) | Select-Object -First 1
+            if (-not $entry) { $entry = [pscustomobject]@{ identity_hash = $link.identity_hash; file_name = ''; sha256 = ''; header_verdict = '' }; $entries += $entry }
+            $entry.file_name = $link.file_name; $entry.sha256 = $link.sha256
+            $entry | Add-Member -NotePropertyName linked -NotePropertyValue $true -Force
+            $Ctx.SelectedKeys = @($Ctx.SelectedKeys | ForEach-Object { if ($_ -eq "local:$($link.file_name)") { $link.identity } else { $_ } })
+        }
+        Write-QraInboxState -Path $path -Entries $entries
+        $Ctx.InboxState = @(Read-QraInboxState -Path $path)
+        $Ctx.InboxStateSig = Get-InboxFileSig $path
+    } catch { Add-InboxWarning $Ctx 'link' 'Could not link a file to its request.' }
+}
+
 function Sync-InboxRow($Ctx) {
     $Ctx.LocalItems = Build-InboxLocalItem $Ctx
+    Add-InboxAutoLink $Ctx
     $queue = @{}
     foreach ($file in $Ctx.LocalItems) {
         $item = $Ctx.QueueRows[$file.Name]

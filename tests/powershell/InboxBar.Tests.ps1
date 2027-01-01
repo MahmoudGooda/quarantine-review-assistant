@@ -152,6 +152,19 @@ Describe 'Bar: every state of the message table' {
             $ctx.LastBar.Kind | Should -BeExactly 'None'
         } finally { Close-Window $ctx }
     }
+    It 'reports a second closed Sandbox with the same messages left' {
+        $ctx = Open-Window
+        try {
+            foreach ($round in 1, 2) {
+                Invoke-InboxAction $ctx 'Reopen Sandbox'
+                $ctx.SandboxSession = @{ Managed = $true; Export = $true }
+                $ctx.Rows[0].Status = 'Analyzing'; Sync-InboxDetail $ctx
+                $ctx.SandboxSession = @{}
+                $ctx.Rows[0].Status = 'Not reviewed'; Sync-InboxDetail $ctx
+                $ctx.LastBar.Text | Should -BeExactly 'Sandbox closed with 1 message left.' -Because "round $round"
+            }
+        } finally { Close-Window $ctx }
+    }
     It 'makes Sign in the only primary button' {
         $ctx = Open-Window
         try {

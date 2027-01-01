@@ -326,6 +326,7 @@ foreach (`$w in 80, 120, 120) { [void]`$lv.Columns.Add('c', `$w) }
 
 Describe 'Review window: decision publication' {
     BeforeAll {
+        . (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\SecurityReview\app\InboxState.ps1')
         foreach ($name in 'Save-DecisionRecord', 'Invoke-SaveTargets', 'Write-DecisionTarget', 'Get-ReviewRestriction', 'Show-NodeDetails', 'Test-IncompleteReview', 'Update-DecisionOutcome', 'Get-StepsFor') {
             if ($script:ReviewFunctions.ContainsKey($name)) { Import-ReviewFunction $name }
         }
@@ -358,6 +359,17 @@ Describe 'Review window: decision publication' {
             decision = @{ title = 'Verify'; message_type = 'Mail'; confidence = 'Low' }
             input = @{ name = 'example.eml'; hashes = @{ sha256 = 'abc' } }
         }
+    }
+    It 'records the Message-ID as a hash only, for automatic linking' {
+        $script:Result.messages = @(@{ from_address = 'a@b.example'; headers = @{ From = 'a@b.example'; Subject = 'Delivery'; 'Message-ID' = '<id-1@b.example>' } })
+        Save-DecisionRecord
+        $text = Get-Content (@(Get-Records $ExportDir)[0].FullName) -Raw
+        ($text | ConvertFrom-Json).message_id_sha256 | Should -BeExactly (Get-QraMessageIdHash '<id-1@b.example>')
+        $text | Should -Not -Match 'id-1@'
+    }
+    It 'writes no Message-ID field when the message has none' {
+        Save-DecisionRecord
+        (Get-Content (@(Get-Records $ExportDir)[0].FullName) -Raw | ConvertFrom-Json).PSObject.Properties['message_id_sha256'] | Should -BeNullOrEmpty
     }
     It 'keeps original evidence in JSON and prefixes spreadsheet-sensitive cells in the audit CSV' {
         Save-DecisionRecord

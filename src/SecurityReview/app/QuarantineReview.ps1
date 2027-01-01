@@ -1360,6 +1360,8 @@ function Save-DecisionRecord {
         spoof_pair       = if (-not $incomplete) { [string]$d.spoof_pair } else { '' }
     }
     if ($blockReason) { $record.block_entries_reason = $blockReason }
+    $messageHash = Get-QraReviewMessageIdHash $m
+    if ($messageHash) { $record.message_id_sha256 = $messageHash }
     # Preserve the original timestamp and skip already-published targets on a retry of the same decision.
     $key = $record | ConvertTo-Json -Depth 6 -Compress
     if (-not $script:PendingDecision -or $key -cne $script:PendingDecision.Key) {
