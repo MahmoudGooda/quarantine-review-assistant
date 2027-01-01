@@ -1,0 +1,28 @@
+{
+  "note": "Enhanced Filtering for Connectors succeeded (X-MS-Exchange-ExternalOriginalInternetSender stamped), so no gateway-in-front warning is raised.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 203.0.113.10) smtp.mailfrom=vendor.example; dkim=pass header.d=vendor.example; dmarc=pass action=none header.from=vendor.example; compauth=pass reason=100",
+    "X-MS-Exchange-ExternalOriginalInternetSender: 203.0.113.10",
+    "X-MS-Exchange-SkipListedInternetSender: 203.0.113.10",
+    "Authentication-Results-Original: gateway.example.net; spf=pass smtp.mailfrom=vendor.example; dkim=pass header.d=vendor.example; dmarc=pass header.from=vendor.example",
+    "From: billing@vendor.example"
+  ],
+  "expected": {
+    "ownership": "external",
+    "auth": {
+      "spf": "pass",
+      "dkim": "pass",
+      "dmarc": "pass",
+      "compauth": "pass",
+      "reason": "100",
+      "reasonText": "pass: SPF or DKIM passed with aligned domains (100)",
+      "microsoft": true,
+      "skipListed": true
+    },
+    "flags": [],
+    "verdict": "no_flags"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "note": "Text inside comments or quotes is not a result.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=fail (dkim=pass) smtp.mailfrom=invoice-pay.example; x=\"compauth=pass; dmarc=pass\"; dmarc=fail action=reject header.from=invoice-pay.example;compauth=fail reason=000",
+    "From: billing@invoice-pay.example"
+  ],
+  "expected": {
+    "auth": {
+      "spf": "fail",
+      "dkim": "",
+      "dmarc": "fail",
+      "dmarcAction": "reject",
+      "compauth": "fail"
+    },
+    "flags": [
+      "DMARC_FAIL",
+      "COMPAUTH_FAIL",
+      "SPF_FAIL"
+    ]
+  }
+}

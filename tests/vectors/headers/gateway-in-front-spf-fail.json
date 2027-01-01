@@ -1,0 +1,31 @@
+{
+  "note": "Common gateway-in-front case: Microsoft topmost results hit the gateway IP (compauth=none reason=905), while the gateway's own Authentication-Results sits lower and is not used as evidence.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=softfail (sender IP is 198.51.100.20) smtp.mailfrom=vendor.example; dmarc=none action=none header.from=vendor.example; compauth=none reason=905",
+    "Authentication-Results: gateway.example.net; spf=pass smtp.mailfrom=vendor.example; dkim=pass header.d=vendor.example; dmarc=pass header.from=vendor.example",
+    "From: billing@vendor.example"
+  ],
+  "expected": {
+    "ownership": "external",
+    "auth": {
+      "spf": "softfail",
+      "dkim": "",
+      "dmarc": "none",
+      "compauth": "none",
+      "reason": "905",
+      "reasonText": "none: DMARC not enforced due to complex routing (905)",
+      "microsoft": true,
+      "gatewaySource": "gateway.example.net",
+      "skipListed": false,
+      "otherCopies": 1
+    },
+    "flags": [
+      "SPF_FAIL",
+      "GATEWAY_IN_FRONT"
+    ],
+    "verdict": "look_closer"
+  }
+}

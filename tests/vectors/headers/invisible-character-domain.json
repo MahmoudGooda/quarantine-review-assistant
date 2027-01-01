@@ -1,0 +1,19 @@
+{
+  "note": "A zero-width character inside the domain is a different domain.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: alex@corp.exa​mple"
+  ],
+  "expected": {
+    "ownership": "unknown",
+    "from": {
+      "domain": "corp.exa<U+200B>mple"
+    },
+    "flags": [
+      "IDN_SENDER"
+    ]
+  }
+}

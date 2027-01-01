@@ -1,0 +1,18 @@
+{
+  "note": "An Arabic Windows code page decodes the same on both parsers.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: =?windows-1256?B?49HNyMc=?= <alex@corp.example>",
+    "Subject: =?windows-1256?B?49HNyMc=?="
+  ],
+  "expected": {
+    "subject": "مرحبا",
+    "from": {
+      "name": "مرحبا"
+    },
+    "flags": []
+  }
+}

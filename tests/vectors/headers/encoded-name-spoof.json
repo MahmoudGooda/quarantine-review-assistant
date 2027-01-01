@@ -1,0 +1,25 @@
+{
+  "note": "Addresses are read before decoding, so an encoded name never becomes the address.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=invoice-pay.example; dkim=pass (signature check) header.d=invoice-pay.example;dmarc=pass action=none header.from=invoice-pay.example;compauth=pass reason=100",
+    "From: =?utf-8?B?YWxleEBjb3JwLmV4YW1wbGU=?=",
+    "\t<billing@invoice-pay.example>",
+    "Subject: =?utf-8?Q?Invoice_44?=",
+    " =?utf-8?Q?71_=E2=9C=93?="
+  ],
+  "expected": {
+    "ownership": "external",
+    "from": {
+      "address": "billing@invoice-pay.example",
+      "name": "alex@corp.example"
+    },
+    "subject": "Invoice 4471 ✓",
+    "flags": [
+      "DISPLAY_SPOOF"
+    ],
+    "verdict": "problems"
+  }
+}

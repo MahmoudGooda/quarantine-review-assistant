@@ -1,0 +1,17 @@
+{
+  "note": "A sender domain one character from an organization domain.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=c0rp.example; dkim=pass (signature check) header.d=c0rp.example;dmarc=pass action=none header.from=c0rp.example;compauth=pass reason=100",
+    "From: it@c0rp.example"
+  ],
+  "expected": {
+    "ownership": "external",
+    "flags": [
+      "LOOKALIKE_SENDER"
+    ],
+    "verdict": "look_closer"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "note": "SPF softfail, DKIM fail, Microsoft spam, first contact and a high bulk level.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=softfail (sender IP is 192.0.2.10) smtp.mailfrom=news.example.net; dkim=fail (signature check) header.d=news.example.net;dmarc=pass action=none header.from=news.example.net;compauth=pass reason=100",
+    "X-Forefront-Antispam-Report: CIP:192.0.2.10;CTRY:US;LANG:en;SCL:6;IPV:NLI;SFV:SPM;SFTY:9.25;CAT:SPM;DIR:INB",
+    "X-Microsoft-Antispam: BCL:8;",
+    "From: News <news@news.example.net>"
+  ],
+  "expected": {
+    "filtering": {
+      "CAT": "SPM",
+      "SFTY": "9.25",
+      "BCL": "8"
+    },
+    "flags": [
+      "SPF_FAIL",
+      "DKIM_FAIL",
+      "MS_SPAM",
+      "FIRST_CONTACT"
+    ],
+    "verdict": "look_closer"
+  }
+}

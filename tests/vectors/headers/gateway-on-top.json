@@ -1,0 +1,26 @@
+{
+  "note": "A third-party gateway wrote the topmost results. They are used, named, and flagged for a closer look.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: gateway.example.net; spf=pass smtp.mailfrom=invoice-pay.example; dkim=pass header.d=invoice-pay.example; dmarc=pass header.from=invoice-pay.example",
+    "Authentication-Results: spf=fail (sender IP is 192.0.2.10) smtp.mailfrom=invoice-pay.example; dmarc=fail action=reject header.from=invoice-pay.example;compauth=fail reason=000",
+    "From: billing@invoice-pay.example"
+  ],
+  "expected": {
+    "auth": {
+      "source": "gateway.example.net",
+      "microsoft": false,
+      "spf": "pass",
+      "dkim": "pass",
+      "dmarc": "pass",
+      "compauth": "",
+      "otherCopies": 1
+    },
+    "flags": [
+      "AUTH_NOT_MICROSOFT"
+    ],
+    "verdict": "look_closer"
+  }
+}

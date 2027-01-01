@@ -1,0 +1,18 @@
+{
+  "note": "Bytes that do not decode cleanly stay as the raw encoded word.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: =?windows-1252?Q?=81?= <alex@corp.example>",
+    "Subject: =?utf-8?B?wyg=?="
+  ],
+  "expected": {
+    "subject": "=?utf-8?B?wyg=?=",
+    "from": {
+      "name": "=?windows-1252?Q?=81?="
+    },
+    "flags": []
+  }
+}

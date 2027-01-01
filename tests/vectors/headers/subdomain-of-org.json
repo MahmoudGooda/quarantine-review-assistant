@@ -1,0 +1,15 @@
+{
+  "note": "Only an exact configured domain is internal; a subdomain is not.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=news.corp.example; dkim=pass (signature check) header.d=news.corp.example;dmarc=pass action=none header.from=news.corp.example;compauth=pass reason=100",
+    "From: News <news@news.corp.example>"
+  ],
+  "expected": {
+    "ownership": "external",
+    "flags": [],
+    "verdict": "no_flags"
+  }
+}

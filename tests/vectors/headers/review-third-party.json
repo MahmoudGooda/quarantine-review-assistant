@@ -1,0 +1,18 @@
+{
+  "note": "Synthetic third-party input",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: mx.other.example; spf=pass smtp.mailfrom=corp.example; compauth=pass reason=100",
+    "From: a@corp.example"
+  ],
+  "expected": {
+    "auth": {
+      "microsoft": false
+    },
+    "flags": [
+      "AUTH_NOT_MICROSOFT"
+    ]
+  }
+}

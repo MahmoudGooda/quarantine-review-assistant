@@ -1,0 +1,19 @@
+{
+  "note": "Two mailboxes in one From header: ownership unknown.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "From: alex@corp.example, mallory@invoice-pay.example"
+  ],
+  "expected": {
+    "ownership": "unknown",
+    "fromHeaders": 1,
+    "fromMailboxes": 2,
+    "flags": [
+      "FROM_AMBIGUOUS"
+    ],
+    "verdict": "look_closer"
+  }
+}

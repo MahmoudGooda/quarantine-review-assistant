@@ -1,0 +1,15 @@
+{
+  "note": "Synthetic method input",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: x-spf=pass smtp.mailfrom=corp.example; compauth=pass reason=100",
+    "From: a@corp.example"
+  ],
+  "expected": {
+    "auth": {
+      "spf": ""
+    }
+  }
+}

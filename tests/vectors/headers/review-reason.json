@@ -1,0 +1,20 @@
+{
+  "note": "Synthetic reason input",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass reason=100; compauth=pass reason=905",
+    "From: a@corp.example",
+    "X-MS-Exchange-ExternalOriginalInternetSender: "
+  ],
+  "expected": {
+    "auth": {
+      "reason": "905",
+      "skipListed": false
+    },
+    "flags": [
+      "GATEWAY_IN_FRONT"
+    ]
+  }
+}

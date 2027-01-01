@@ -1,0 +1,17 @@
+{
+  "note": "Non-ASCII Unicode sender matching an org domain configured in punycode: ownership is unknown (never internal, never external).",
+  "orgDomains": [
+    "xn--bro-hoa.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=xn--bro-hoa.example; dkim=pass header.d=xn--bro-hoa.example; dmarc=pass action=none header.from=xn--bro-hoa.example; compauth=pass reason=100",
+    "From: alex@büro.example"
+  ],
+  "expected": {
+    "ownership": "unknown",
+    "flags": [
+      "IDN_SENDER"
+    ],
+    "verdict": "look_closer"
+  }
+}

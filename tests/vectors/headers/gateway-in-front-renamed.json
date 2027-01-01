@@ -1,0 +1,32 @@
+{
+  "note": "Gateway-in-front with Exchange-renamed lower header (Authentication-Results-Original): topmost Microsoft results fail against the gateway IP; lower header is noted but not used as evidence.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=fail (sender IP is 198.51.100.20) smtp.mailfrom=vendor.example; dmarc=none action=none header.from=vendor.example; compauth=fail reason=001",
+    "Authentication-Results-Original: gateway.example.net; spf=pass smtp.mailfrom=vendor.example; dkim=pass header.d=vendor.example; dmarc=pass header.from=vendor.example",
+    "From: billing@vendor.example"
+  ],
+  "expected": {
+    "ownership": "external",
+    "auth": {
+      "spf": "fail",
+      "dkim": "",
+      "dmarc": "none",
+      "compauth": "fail",
+      "reason": "001",
+      "reasonText": "fail: implicit authentication failed (001)",
+      "microsoft": true,
+      "gatewaySource": "gateway.example.net",
+      "skipListed": false,
+      "otherCopies": 0
+    },
+    "flags": [
+      "COMPAUTH_FAIL",
+      "SPF_FAIL",
+      "GATEWAY_IN_FRONT"
+    ],
+    "verdict": "problems"
+  }
+}

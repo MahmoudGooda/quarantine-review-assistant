@@ -1,0 +1,16 @@
+{
+  "note": "Synthetic unknown input",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: mx.other.example; spf=pass smtp.mailfrom=corp.example; compauth=bogus",
+    "From: a@corp.example"
+  ],
+  "expected": {
+    "auth": {
+      "microsoft": false,
+      "compauth": ""
+    }
+  }
+}

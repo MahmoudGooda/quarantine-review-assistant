@@ -1,0 +1,52 @@
+{
+  "note": "Hops oldest first, delays in seconds, a clock difference counted as zero, an unreadable date left unknown.",
+  "orgDomains": [
+    "corp.example"
+  ],
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "Received: from relay.example.net (relay.example.net [198.51.100.7]) by store.corp.example with HTTPS",
+    "Received: from mx2.example.net [198.51.100.6] by mx3.corp.example with ESMTPS; Mon, 30 Nov 2026 09:00:20 +0000 (UTC)",
+    "Received: from mx1.example.net [198.51.100.5] by mx2.example.net with ESMTPS;",
+    "        Mon, 30 Nov 2026 08:59:50 +0000",
+    "Received: from out.corp.example [192.0.2.55] by mx1.example.net with ESMTPSA; Mon, 30 Nov 2026 11:00:00 +0200",
+    "From: alex@corp.example"
+  ],
+  "expected": {
+    "hops": [
+      {
+        "from": "out.corp.example",
+        "by": "mx1.example.net",
+        "ip": "192.0.2.55",
+        "timeUtc": "2026-11-30 09:00:00 UTC",
+        "delaySeconds": null,
+        "clockSkew": false
+      },
+      {
+        "from": "mx1.example.net",
+        "by": "mx2.example.net",
+        "ip": "198.51.100.5",
+        "timeUtc": "2026-11-30 08:59:50 UTC",
+        "delaySeconds": 0,
+        "clockSkew": true
+      },
+      {
+        "from": "mx2.example.net",
+        "by": "mx3.corp.example",
+        "ip": "198.51.100.6",
+        "timeUtc": "2026-11-30 09:00:20 UTC",
+        "delaySeconds": 30,
+        "clockSkew": false
+      },
+      {
+        "from": "relay.example.net",
+        "by": "store.corp.example",
+        "ip": "198.51.100.7",
+        "timeUtc": null,
+        "delaySeconds": null,
+        "clockSkew": false
+      }
+    ],
+    "flags": []
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "note": "No organization domains: ownership is unknown, never external by guess.",
+  "orgDomains": null,
+  "header": [
+    "Authentication-Results: spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=corp.example; dkim=pass (signature check) header.d=corp.example;dmarc=pass action=none header.from=corp.example;compauth=pass reason=100",
+    "X-Forefront-Antispam-Report: CIP:192.0.2.10;CTRY:US;LANG:en;SCL:1;IPV:NLI;SFV:NSPM;CAT:NONE;DIR:INB",
+    "From: alex@corp.example"
+  ],
+  "expected": {
+    "ownership": "unknown",
+    "flags": [],
+    "verdict": "no_flags"
+  }
+}
